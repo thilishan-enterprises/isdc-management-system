@@ -4,6 +4,7 @@ import { useRef, type ReactNode } from "react";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { AlertTriangle, Loader2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 
 type ConfirmationDialogProps = {
   open: boolean;
@@ -13,6 +14,7 @@ type ConfirmationDialogProps = {
   cancelLabel?: string;
   pending?: boolean;
   confirmDisabled?: boolean;
+  compact?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
   children?: ReactNode;
@@ -26,6 +28,7 @@ export function ConfirmationDialog({
   cancelLabel = "Cancel",
   pending = false,
   confirmDisabled = false,
+  compact = false,
   onConfirm,
   onCancel,
   children,
@@ -44,9 +47,10 @@ export function ConfirmationDialog({
         <AlertDialog.Viewport className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto p-4">
           <AlertDialog.Popup
             initialFocus={cancelButtonRef}
-            className="w-full max-w-md overflow-hidden rounded-xl border border-border bg-background shadow-2xl outline-none data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95"
+            className={cn("w-full max-w-md overflow-hidden rounded-xl border border-border bg-background outline-none data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95",
+              compact ? "flex max-h-[calc(100dvh-2rem)] flex-col shadow-lg" : "shadow-2xl")}
           >
-            <div className="flex items-start justify-between gap-3 border-b border-border/70 px-5 py-4">
+            <div className={cn("flex items-start justify-between gap-3 border-b border-border/70", compact ? "shrink-0 p-3 sm:p-4" : "px-5 py-4")}>
               <div className="flex min-w-0 items-center gap-3">
                 <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-destructive/10 text-destructive">
                   <AlertTriangle className="size-5" aria-hidden="true" />
@@ -71,19 +75,19 @@ export function ConfirmationDialog({
               </Button>
             </div>
 
-            <div className="space-y-4 px-5 py-5">
+            <div className={cn(compact ? "min-h-0 space-y-3 overflow-y-auto overscroll-contain p-3 sm:p-4" : "space-y-4 p-5")}>
               <AlertDialog.Description className="text-xs leading-5 text-muted-foreground">
                 {description}
               </AlertDialog.Description>
               {children}
             </div>
 
-            <div className="flex flex-wrap justify-end gap-2 border-t border-border/70 px-5 py-4">
+            <div className={cn("flex flex-wrap justify-end gap-2 border-t border-border/70", compact ? "shrink-0 bg-muted/30 p-3 sm:p-4" : "px-5 py-4")}>
               <Button
                 ref={cancelButtonRef}
                 type="button"
                 variant="outline"
-                size="lg"
+                size={compact ? "default" : "lg"}
                 onClick={onCancel}
                 disabled={pending}
               >
@@ -92,7 +96,7 @@ export function ConfirmationDialog({
               <Button
                 type="button"
                 variant="destructive"
-                size="lg"
+                size={compact ? "default" : "lg"}
                 onClick={onConfirm}
                 disabled={pending || confirmDisabled}
               >

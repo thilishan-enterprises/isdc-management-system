@@ -52,6 +52,10 @@ function DropdownMenuGroup({ ...props }: MenuPrimitive.Group.Props) {
   return <MenuPrimitive.Group data-slot="dropdown-menu-group" {...props} />
 }
 
+function DropdownMenuList({ ...props }: MenuPrimitive.List.Props) {
+  return <MenuPrimitive.List data-slot="dropdown-menu-list" {...props} />
+}
+
 function DropdownMenuLabel({
   className,
   inset,
@@ -254,6 +258,7 @@ export {
   DropdownMenuTrigger,
   DropdownMenuContent,
   DropdownMenuGroup,
+  DropdownMenuList,
   DropdownMenuLabel,
   DropdownMenuItem,
   DropdownMenuCheckboxItem,

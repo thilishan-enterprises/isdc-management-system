@@ -1,0 +1,620 @@
+"use client";
+
+import { collectionCents, collectionDay, collectionDecimal } from "@/lib/collection-money";
+import { SaleCollectionActions } from "./sale-collection-actions";
+
+import { useRef, useState } from "react";
+import { Dialog } from "@base-ui/react/dialog";
+import {
+  CalendarDays,
+  CreditCard,
+  FileText,
+  Package,
+  ReceiptText,
+  UserRound,
+  Wallet,
+  X,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { WhatsAppPhone } from "@/components/common/whatsapp-phone";
+import { getRecentSaleDetails, type RecentSaleDetails } from "../actions";
+import { calculateRecentSaleFinancials } from "../_lib/recent-sale-financials";
+
+export type RecentSaleRow = {
+  id: string;
+  billNumber: string;
+  customerName: string;
+  totalAmount: string;
+  advancePayment: string;
+  outstandingAmount: string;
+  firstInstallmentAmount: string | null;
+  saleDate: string;
+  salesmanName: string | null;
+};
+
+function formatLKR(value: string | number) {
+  return new Intl.NumberFormat("en-LK", {
+    style: "currency",
+    currency: "LKR",
+    maximumFractionDigits: 2,
+  }).format(Number(value));
+}
+
+function formatCentsLKR(cents: number | null) {
+  return cents == null ? "N/A" : formatLKR(cents / 100);
+}
+
+function formatDate(value: string) {
+  return new Intl.DateTimeFormat("en-LK", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    timeZone: "Asia/Colombo",
+  }).format(new Date(value));
+}
+
+export function StatusBadge({ status }: { status: string }) {
+  const styles =
+    status === "PAID"
+      ? "border-emerald-500/20 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+      : status === "CANCELLED" || status === "WRITTEN_OFF"
+        ? "border-destructive/20 bg-destructive/10 text-destructive"
+        : status === "COLLECTIONS_SUSPENDED"
+          ? "border-amber-500/20 bg-amber-500/10 text-amber-800 dark:text-amber-300"
+          : "border-blue-500/20 bg-blue-500/10 text-blue-700 dark:text-blue-400";
+
+  return (
+    <span
+      className={`inline-flex rounded-full border px-2.5 py-1 text-[11px] font-semibold ${styles}`}
+    >
+      {status.replaceAll("_", " ")}
+    </span>
+  );
+}
+
+function SummaryCard({
+  icon: Icon,
+  label,
+  value,
+}: {
+  icon: typeof Wallet;
+  label: string;
+  value: string;
+}) {
+  return (
+    <div className="rounded-lg border border-border/70 bg-muted/20 p-3">
+      <div className="flex items-center gap-2 text-muted-foreground">
+        <Icon className="size-3.5" aria-hidden="true" />
+        <span className="text-[11px] font-medium uppercase tracking-wide">
+          {label}
+        </span>
+      </div>
+      <p className="mt-2 text-sm font-semibold tabular-nums">{value}</p>
+    </div>
+  );
+}
+
+function DetailSection({
+  icon: Icon,
+  title,
+  children,
+}: {
+  icon: typeof Wallet;
+  title: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <section className="overflow-hidden rounded-xl border border-border/70">
+      <div className="flex items-center gap-2 border-b border-border/60 bg-muted/25 px-4 py-2.5">
+        <Icon className="size-4 text-muted-foreground" aria-hidden="true" />
+        <h3 className="text-sm font-semibold">{title}</h3>
+      </div>
+      <div className="p-4">{children}</div>
+    </section>
+  );
+}
+
+export function DetailsContent({ sale }: { sale: RecentSaleDetails }) {
+  const financials = calculateRecentSaleFinancials({
+    totalAmount: sale.totalAmount,
+    advancePayment: sale.advancePayment,
+    postedPayments: sale.payments,
+    installments: sale.installments,
+  });
+  const firstInstallment = sale.installments[0] ?? null;
+  const finalInstallment = sale.installments.at(-1) ?? null;
+  const visibleInstallments = sale.installments.slice(0, 12);
+  const applied = new Map<number, number>();
+  for (const payment of sale.payments) {
+    for (const allocation of payment.allocations) {
+      applied.set(allocation.installmentNumber,
+        (applied.get(allocation.installmentNumber) ?? 0) + (collectionCents(allocation.amount) ?? 0));
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      {sale.cancellation && (
+        <div className="rounded-xl border border-amber-500/30 bg-amber-500/8 px-4 py-3 text-sm">
+          <p className="font-semibold">
+            Cancellation {sale.cancellation.status.replaceAll("_", " ").toLowerCase()}
+          </p>
+          <p className="mt-1 text-muted-foreground">{sale.cancellation.reason}</p>
+        </div>
+      )}
+      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+        <SummaryCard
+          icon={ReceiptText}
+          label="Sale Total"
+          value={formatLKR(sale.totalAmount)}
+        />
+        <SummaryCard
+          icon={Wallet}
+          label="Down Payment"
+          value={formatLKR(sale.advancePayment)}
+        />
+        <SummaryCard
+          icon={CreditCard}
+          label={sale.status === "WRITTEN_OFF" || sale.status === "CANCELLED" ? "Historical unpaid balance" : "Outstanding"}
+          value={formatCentsLKR(financials.outstandingCents)}
+        />
+        <SummaryCard
+          icon={CalendarDays}
+          label="Monthly Installment"
+          value={formatCentsLKR(financials.regularInstallmentCents)}
+        />
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <DetailSection icon={UserRound} title="Customer details">
+          <dl className="grid gap-x-4 gap-y-3 text-xs sm:grid-cols-2">
+            <div>
+              <dt className="text-muted-foreground">Customer name</dt>
+              <dd className="mt-1 font-medium">{sale.customer.fullName}</dd>
+            </div>
+            <div>
+              <dt className="text-muted-foreground">NIC</dt>
+              <dd className="mt-1 font-medium">{sale.customer.nic}</dd>
+            </div>
+            <div>
+              <dt className="text-muted-foreground">Primary mobile</dt>
+              <dd className="mt-1 font-medium">
+                <WhatsAppPhone phone={sale.customer.mobile} />
+              </dd>
+            </div>
+            <div>
+              <dt className="text-muted-foreground">Additional mobile</dt>
+              <dd className="mt-1 font-medium">
+                <WhatsAppPhone
+                  phone={sale.customer.additionalMobile}
+                  emptyLabel="N/A"
+                />
+              </dd>
+            </div>
+            <div className="sm:col-span-2">
+              <dt className="text-muted-foreground">Address</dt>
+              <dd className="mt-1 font-medium leading-5">
+                {sale.customer.address}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-muted-foreground">Collection area</dt>
+              <dd className="mt-1 font-medium">
+                {sale.customer.area || "N/A"}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-muted-foreground">Guarantor details</dt>
+              <dd className="mt-1 whitespace-pre-wrap font-medium">
+                {sale.customer.guarantorDetails || "N/A"}
+              </dd>
+            </div>
+          </dl>
+        </DetailSection>
+
+        <DetailSection icon={FileText} title="Sale information">
+          <dl className="grid gap-x-4 gap-y-3 text-xs sm:grid-cols-2">
+            <div>
+              <dt className="text-muted-foreground">Bill number</dt>
+              <dd className="mt-1 font-semibold">{sale.billNumber}</dd>
+            </div>
+            <div>
+              <dt className="text-muted-foreground">Dispatch / sale date</dt>
+              <dd className="mt-1 font-medium">{formatDate(sale.saleDate)}</dd>
+            </div>
+            <div>
+              <dt className="text-muted-foreground">Salesman</dt>
+              <dd className="mt-1 font-medium">
+                {sale.salesEmployee?.fullName || "N/A"}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-muted-foreground">Salesman mobile</dt>
+              <dd className="mt-1 font-medium">
+                <WhatsAppPhone
+                  phone={sale.salesEmployee?.mobile}
+                  emptyLabel="N/A"
+                />
+              </dd>
+            </div>
+            <div>
+              <dt className="text-muted-foreground">Status</dt>
+              <dd className="mt-1">
+                <StatusBadge status={sale.status} />
+              </dd>
+            </div>
+            <div className="sm:col-span-2">
+              <dt className="text-muted-foreground">Notes</dt>
+              <dd className="mt-1 whitespace-pre-wrap font-medium leading-5">
+                {sale.notes || "N/A"}
+              </dd>
+            </div>
+          </dl>
+        </DetailSection>
+      </div>
+
+      <DetailSection icon={Package} title="Purchased products">
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[620px] text-left text-xs">
+            <thead className="text-muted-foreground">
+              <tr>
+                <th className="pb-2 font-medium">Product</th>
+                <th className="pb-2 font-medium">Brand</th>
+                <th className="pb-2 text-right font-medium">Quantity</th>
+                <th className="pb-2 text-right font-medium">Unit price</th>
+                <th className="pb-2 text-right font-medium">Line total</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border/60">
+              {sale.items.map((item, index) => (
+                <tr key={`${item.productName}-${index}`}>
+                  <td className="py-2.5 font-medium">{item.productName}</td>
+                  <td className="py-2.5 text-muted-foreground">
+                    {item.brandName || "N/A"}
+                  </td>
+                  <td className="py-2.5 text-right tabular-nums">
+                    {item.quantity}
+                  </td>
+                  <td className="py-2.5 text-right tabular-nums">
+                    {formatLKR(item.unitPrice)}
+                  </td>
+                  <td className="py-2.5 text-right font-medium tabular-nums">
+                    {formatLKR(item.lineTotal)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </DetailSection>
+
+      <DetailSection icon={CalendarDays} title="Installment information">
+        {sale.installments.length === 0 ? (
+          <p className="text-xs text-muted-foreground">
+            No installment schedule exists for this fully paid sale.
+          </p>
+        ) : (
+          <div className="space-y-3">
+            <dl className="grid gap-3 text-xs sm:grid-cols-4">
+              <div>
+                <dt className="text-muted-foreground">First due date</dt>
+                <dd className="mt-1 font-medium">
+                  {formatDate(firstInstallment!.dueDate)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">First amount</dt>
+                <dd className="mt-1 font-medium tabular-nums">
+                  {formatLKR(firstInstallment!.scheduledAmount)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">Installments</dt>
+                <dd className="mt-1 font-medium tabular-nums">
+                  {sale.installments.length}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">Final amount</dt>
+                <dd className="mt-1 font-medium tabular-nums">
+                  {finalInstallment
+                    ? formatLKR(finalInstallment.scheduledAmount)
+                    : "N/A"}
+                </dd>
+              </div>
+            </dl>
+            <div className="overflow-x-auto rounded-lg border border-border/60">
+              <table className="w-full min-w-[420px] text-xs">
+                <thead className="bg-muted/30 text-muted-foreground">
+                  <tr>
+                    <th className="px-3 py-2 text-left font-medium">
+                      Installment
+                    </th>
+                    <th className="px-3 py-2 text-left font-medium">
+                      Due date
+                    </th>
+                    <th className="px-3 py-2 text-right font-medium">
+                      Scheduled amount
+                    </th>
+                    <th className="px-3 py-2 text-right font-medium">{sale.status === "CANCELLED" ? "Historical unpaid" : "Remaining"}</th>
+                    <th className="px-3 py-2 text-left font-medium">Payment status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/60">
+                  {visibleInstallments.map((entry) => {
+                    const scheduled = collectionCents(entry.scheduledAmount) ?? 0;
+                    const remaining = Math.max(0, scheduled - (applied.get(entry.installmentNumber) ?? 0));
+                    return (
+                    <tr key={entry.installmentNumber}>
+                      <td className="px-3 py-2">#{entry.installmentNumber}</td>
+                      <td className="px-3 py-2">{formatDate(entry.dueDate)}</td>
+                      <td className="px-3 py-2 text-right font-medium tabular-nums">
+                        {formatLKR(entry.scheduledAmount)}
+                      </td>
+                      <td className="px-3 py-2 text-right tabular-nums">{formatLKR(collectionDecimal(remaining))}</td>
+                      <td className="px-3 py-2">{remaining === 0 ? "Paid" : remaining < scheduled ? "Part paid" : "Unpaid"}</td>
+                    </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            {sale.installments.length > visibleInstallments.length && (
+              <p className="text-[11px] text-muted-foreground">
+                Showing the first {visibleInstallments.length} of{" "}
+                {sale.installments.length} scheduled installments.
+              </p>
+            )}
+          </div>
+        )}
+      </DetailSection>
+
+      <DetailSection icon={CreditCard} title="Posted payment history">
+        {sale.payments.length === 0 ? (
+          <p className="text-xs text-muted-foreground">
+            No posted collections have been recorded for this sale.
+          </p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[680px] text-xs">
+              <thead className="text-muted-foreground">
+                <tr>
+                  <th className="pb-2 text-left font-medium">Payment date</th>
+                  <th className="pb-2 text-left font-medium">Collected by</th>
+                  <th className="pb-2 text-left font-medium">
+                    Allocated installments
+                  </th>
+                  <th className="pb-2 text-right font-medium">Actual amount</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border/60">
+                {sale.payments.map((payment) => (
+                  <tr key={payment.id}>
+                    <td className="py-2.5">
+                      {collectionDay(new Date(payment.paymentDate))}
+                    </td>
+                    <td className="py-2.5">{payment.collectedBy}</td>
+                    <td className="py-2.5 text-muted-foreground">
+                      {payment.allocations.length > 0
+                        ? payment.allocations
+                            .map(
+                              (entry) =>
+                                `#${entry.installmentNumber} (${formatLKR(entry.amount)})`,
+                            )
+                            .join(", ")
+                        : "Unallocated"}
+                    </td>
+                    <td className="py-2.5 text-right font-semibold tabular-nums">
+                      {formatLKR(payment.amount)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </DetailSection>
+    </div>
+  );
+}
+
+export function RecentSalesTable({ sales }: { sales: RecentSaleRow[] }) {
+  const [open, setOpen] = useState(false);
+  const [selectedRow, setSelectedRow] = useState<RecentSaleRow | null>(null);
+  const [details, setDetails] = useState<RecentSaleDetails | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const requestVersion = useRef(0);
+  const originRef = useRef<HTMLTableRowElement | null>(null);
+
+  async function openSale(row: RecentSaleRow, origin: HTMLTableRowElement) {
+    const version = ++requestVersion.current;
+    originRef.current = origin;
+    setSelectedRow(row);
+    setDetails(null);
+    setError("");
+    setLoading(true);
+    setOpen(true);
+
+    try {
+      const result = await getRecentSaleDetails(row.id);
+      if (version !== requestVersion.current) return;
+      if (result.success) setDetails(result.sale);
+      else setError(result.error);
+    } catch {
+      if (version === requestVersion.current) {
+        setError("Sale details could not be loaded. Please try again.");
+      }
+    } finally {
+      if (version === requestVersion.current) setLoading(false);
+    }
+  }
+
+  function closeDialog() {
+    requestVersion.current += 1;
+    setOpen(false);
+    requestAnimationFrame(() => originRef.current?.focus());
+  }
+
+  return (
+    <>
+      <div className="flex items-center gap-2.5 border-b border-border/70 px-4 py-3.5 sm:px-5">
+        <div className="flex size-8 items-center justify-center rounded-lg bg-primary/10 text-primary">
+          <ReceiptText className="size-4" />
+        </div>
+        <div>
+          <h2 className="text-sm font-semibold">Recent sales</h2>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            Select a sale to view its complete details.
+          </p>
+        </div>
+      </div>
+
+      {sales.length === 0 ? (
+        <div className="flex flex-col items-center justify-center px-5 py-10 text-center">
+          <FileText className="size-6 text-muted-foreground" />
+          <p className="mt-2 text-sm font-semibold">No sales registered yet</p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Your latest sale registrations will appear here.
+          </p>
+        </div>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[1040px] text-left text-sm">
+            <thead>
+              <tr className="border-b border-border/70 bg-muted/35">
+                {[
+                  "Bill No.",
+                  "Customer Name",
+                  "Sale Total",
+                  "Down Payment",
+                  "Balance",
+                  "First Installment",
+                  "Sales Date",
+                  "Salesman",
+                ].map((label) => (
+                  <th
+                    key={label}
+                    className={`px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground ${["Sale Total", "Down Payment", "Balance", "First Installment"].includes(label) ? "text-right" : ""}`}
+                  >
+                    {label}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border/60">
+              {sales.map((sale) => (
+                <tr
+                  key={sale.id}
+                  tabIndex={0}
+                  aria-label={`View sale ${sale.billNumber} for ${sale.customerName}`}
+                  className="cursor-pointer transition-colors hover:bg-muted/35 focus-visible:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                  onClick={(event) => void openSale(sale, event.currentTarget)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      void openSale(sale, event.currentTarget);
+                    }
+                  }}
+                >
+                  <td className="whitespace-nowrap px-4 py-2.5 font-semibold">
+                    {sale.billNumber}
+                  </td>
+                  <td className="max-w-[220px] truncate px-4 py-2.5 font-medium">
+                    {sale.customerName}
+                  </td>
+                  <td className="whitespace-nowrap px-4 py-2.5 text-right font-medium tabular-nums">
+                    {formatLKR(sale.totalAmount)}
+                  </td>
+                  <td className="whitespace-nowrap px-4 py-2.5 text-right text-muted-foreground tabular-nums">
+                    {formatLKR(sale.advancePayment)}
+                  </td>
+                  <td className="whitespace-nowrap px-4 py-2.5 text-right font-semibold tabular-nums">
+                    {formatLKR(sale.outstandingAmount)}
+                  </td>
+                  <td className="whitespace-nowrap px-4 py-2.5 text-right tabular-nums">
+                    {sale.firstInstallmentAmount
+                      ? formatLKR(sale.firstInstallmentAmount)
+                      : "N/A"}
+                  </td>
+                  <td className="whitespace-nowrap px-4 py-2.5 text-xs text-muted-foreground">
+                    {formatDate(sale.saleDate)}
+                  </td>
+                  <td className="whitespace-nowrap px-4 py-2.5 text-xs font-medium">
+                    {sale.salesmanName || "N/A"}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <Dialog.Root
+        open={open}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) closeDialog();
+        }}
+      >
+        <Dialog.Portal>
+          <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] data-closed:animate-out data-closed:fade-out-0 data-open:animate-in data-open:fade-in-0" />
+          <Dialog.Viewport className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto p-3 sm:p-5">
+            <Dialog.Popup className="flex max-h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-xl border border-border bg-background shadow-2xl outline-none data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95">
+              <div className="flex items-start justify-between gap-3 border-b border-border/70 px-4 py-3.5 sm:px-5">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Dialog.Title className="text-base font-semibold">
+                      Bill {selectedRow?.billNumber}
+                    </Dialog.Title>
+                    {details && <StatusBadge status={details.suspended ? "COLLECTIONS_SUSPENDED" : details.status} />}
+                  </div>
+                  <Dialog.Description className="mt-1 text-xs text-muted-foreground">
+                    {selectedRow?.customerName}
+                    {selectedRow
+                      ? ` · ${formatDate(selectedRow.saleDate)}`
+                      : ""}
+                  </Dialog.Description>
+                </div>
+                <Dialog.Close
+                  render={
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      aria-label="Close sale details"
+                    />
+                  }
+                >
+                  <X className="size-4" />
+                </Dialog.Close>
+              </div>
+              <div className="overflow-y-auto p-4 sm:p-5">
+                {loading && (
+                  <div
+                    className="flex min-h-56 items-center justify-center text-sm text-muted-foreground"
+                    role="status"
+                  >
+                    Loading sale details...
+                  </div>
+                )}
+                {!loading && error && (
+                  <div
+                    className="rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive"
+                    role="alert"
+                  >
+                    {error}
+                  </div>
+                )}
+                {!loading && details && <>
+                  <div className="mb-3"><SaleCollectionActions key={details.id} saleId={details.id}
+                    onChanged={() => { void getRecentSaleDetails(details.id).then(next => { if (next.success) setDetails(next.sale); }).catch(() => undefined); }} /></div>
+                  <DetailsContent sale={details} />
+                </>}
+              </div>
+            </Dialog.Popup>
+          </Dialog.Viewport>
+        </Dialog.Portal>
+      </Dialog.Root>
+    </>
+  );
+}

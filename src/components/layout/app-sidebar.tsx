@@ -26,6 +26,7 @@ type AppSidebarProps = {
 
 export function AppSidebar({ role, username }: AppSidebarProps) {
   const pathname = usePathname();
+  const isSaleCancellation = /^\/sales\/[^/]+\/cancel\/?$/.test(pathname);
   const groups = getNavigationForRole(role);
 
   const initials =
@@ -81,6 +82,7 @@ export function AppSidebar({ role, username }: AppSidebarProps) {
                     const isActive =
                       pathname === item.href ||
                       (item.href !== "/dashboard" &&
+                        !(isSaleCancellation && item.href === "/sales") &&
                         pathname.startsWith(`${item.href}/`));
 
                     return (

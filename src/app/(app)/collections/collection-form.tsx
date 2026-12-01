@@ -1,0 +1,362 @@
+"use client";
+
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Banknote, CheckCircle2, Pencil, Search, Trash2, Wallet, X } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { AppInput } from "@/components/common/app-input";
+import { AppTextarea } from "@/components/common/app-textarea";
+import { AppDatePicker } from "@/components/common/app-date-picker";
+import { AppSelect } from "@/components/common/app-select";
+import { FormField } from "@/components/common/form-field";
+import { ConfirmationDialog } from "@/components/common/confirmation-dialog";
+import { notify } from "@/lib/notify";
+import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
+import { allocateCollection, collectionCents, collectionDecimal } from "@/lib/collection-money";
+import type { CollectionCommand, CollectionEntry, CollectionSale } from "@/lib/collections";
+import { reviewCollectionBill, saveCollections, searchCollectionBills } from "./actions";
+import { useRouter } from "next/navigation";
+import { UnsavedChangesLink } from "@/components/common/unsaved-changes-guard";
+import { SaleCollectionActions } from "../sales/_components/sale-collection-actions";
+
+const currency = new Intl.NumberFormat("en-LK", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+export function money(cents: number) { return `LKR ${currency.format(cents / 100)}`; }
+const methods = [{ value: "CASH", label: "Cash" }, { value: "BANK_TRANSFER", label: "Bank transfer" }];
+type Result = Awaited<ReturnType<typeof searchCollectionBills>>[number];
+type Draft = { sale: CollectionSale; entry: CollectionEntry };
+
+function BillSearch({ day, employee, onSelect, inputRef, disabled, restricted }: {
+  day: string; employee: string; onSelect: (id: string) => void; disabled: boolean;
+  inputRef: React.RefObject<HTMLInputElement | null>;
+  restricted: boolean;
+}) {
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState<Result[]>([]);
+  const [index, setIndex] = useState(-1);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState(false);
+  const [searched, setSearched] = useState(false);
+  useEffect(() => {
+    let current = true;
+    const timer = setTimeout(async () => {
+      if (disabled) return;
+      setIndex(-1);
+      setError(false);
+      setResults([]);
+      if ((!employee && query.trim().length < 2) || !day) { setSearched(false); setPending(false); return; }
+      setPending(true);
+      try {
+        const rows = await searchCollectionBills(query, employee, day, restricted);
+        if (current) { setResults(rows); setSearched(true); }
+      } catch {
+        if (current) { setError(true); setSearched(true); }
+      } finally {
+        if (current) setPending(false);
+      }
+    }, 250);
+    return () => { current = false; clearTimeout(timer); };
+  }, [query, employee, day, disabled, restricted]);
+  useEffect(() => {
+    if (index >= 0) document.getElementById(`collection-result-${index}`)?.scrollIntoView({ block: "nearest" });
+  }, [index]);
+  return <div className="space-y-1.5">
+    <label htmlFor="collection-bill" className="text-sm font-medium">Find a bill</label>
+    <div className="relative">
+      <Search className="pointer-events-none absolute start-3 top-2.5 size-4 text-muted-foreground" />
+      <AppInput id="collection-bill" ref={inputRef} className="ps-9 pe-9" disabled={disabled} autoComplete="off"
+        placeholder="Bill number, name, NIC or mobile" value={query}
+        role="combobox" aria-expanded={results.length > 0} aria-controls="collection-bill-results" aria-autocomplete="list"
+        aria-activedescendant={index < 0 ? undefined : `collection-result-${index}`}
+        onChange={event => { setQuery(event.target.value); setResults([]); setIndex(-1); setPending(false); }}
+        onKeyDown={event => {
+          if (event.key === "Escape") { setResults([]); setIndex(-1); }
+          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            if (results.length) setIndex(old => event.key === "ArrowDown" ? Math.min(old + 1, results.length - 1) : Math.max(0, old - 1));
+          }
+          if (event.key === "Enter") {
+            event.preventDefault();
+            if (results[index]) { onSelect(results[index].id); setResults([]); setQuery(""); setIndex(-1); setSearched(false); }
+          }
+        }} />
+      {query && !disabled && <Button type="button" variant="ghost" size="icon-sm" aria-label="Clear bill search"
+        className="absolute inset-e-1 top-1" onClick={() => {
+          setQuery(""); setResults([]); setIndex(-1); setSearched(false); inputRef.current?.focus();
+        }}><X className="size-4" /></Button>}
+    </div>
+    {!disabled && pending && <p role="status" className="text-xs text-muted-foreground">Searching bills…</p>}
+    {!disabled && !pending && searched && results.length === 0 && <p role="status" className="text-xs text-muted-foreground">
+      {error ? "Search failed. Change your search and retry." : employee
+        ? "No matching sales assigned to this salesman. Try searching all eligible sales."
+        : "No eligible bills found."}
+    </p>}
+    <ul id="collection-bill-results" role="listbox" aria-label="Eligible bills" hidden={disabled || !results.length} className="max-h-56 divide-y overflow-auto rounded-lg border border-border/70">
+      {results.map((row, position) => <li key={row.id} id={`collection-result-${position}`} role="option" aria-selected={position === index}
+        className={`flex cursor-pointer flex-wrap justify-between gap-x-3 gap-y-1 px-3 py-2 text-sm hover:bg-muted/60 ${position === index ? "bg-primary/10" : ""}`}
+        onMouseDown={event => event.preventDefault()} onClick={() => { onSelect(row.id); setResults([]); setQuery(""); setIndex(-1); setSearched(false); }}>
+        <span className="min-w-0 break-words"><strong>Bill {row.bill} · {row.customer}</strong>
+          <span className="block text-xs text-muted-foreground">{[row.products, row.mobile].filter(Boolean).join(" · ")}</span></span>
+        <span className="font-medium tabular-nums">{row.status === "WRITTEN_OFF" ? "Written Off" : row.suspended ? "Collections Suspended" : money(row.outstanding)}</span>
+      </li>)}
+    </ul>
+  </div>;
+}
+
+function Allocation({ draft }: { draft: Draft }) {
+  const amount = collectionCents(draft.entry.amount) ?? 0;
+  return <div className="space-y-1 text-xs">
+    <p className="flex flex-wrap gap-x-3 tabular-nums"><span>Before {money(draft.sale.outstanding)}</span><strong>Received {money(amount)}</strong></p>
+    <details><summary className="cursor-pointer text-primary">Installments affected</summary>
+    {allocateCollection(draft.sale.installments, amount).allocations.map(row =>
+      <p key={row.id} className="flex flex-wrap justify-between gap-x-3"><span>Installment {row.number} · {row.due}</span><strong className="tabular-nums">{money(row.applied)}</strong></p>)}
+    </details>
+    <p className="font-medium">Outstanding after payment · {money(draft.sale.outstanding - amount)}</p>
+  </div>;
+}
+
+export function CollectionForm({ today, collectors, batch = false, initialBill }: {
+  today: string; collectors: { id: string; fullName: string }[]; batch?: boolean; initialBill?: CollectionSale | null;
+}) {
+  const router = useRouter();
+  const [day, setDay] = useState(today);
+  const [employee, setEmployee] = useState("");
+  const [assignedOnly, setAssignedOnly] = useState(false);
+  const [sale, setSale] = useState<CollectionSale | null>(initialBill ?? null);
+  const [restricted, setRestricted] = useState(false);
+  const [amount, setAmount] = useState("");
+  const [method, setMethod] = useState<CollectionEntry["method"]>("CASH");
+  const [notes, setNotes] = useState("");
+  const [drafts, setDrafts] = useState<Draft[]>([]);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [review, setReview] = useState<CollectionCommand | null>(null);
+  const [receipt, setReceipt] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [uncertain, setUncertain] = useState(false);
+  const [error, setError] = useState("");
+  const [errorSale, setErrorSale] = useState("");
+  const [clearOpen, setClearOpen] = useState(false);
+  const [entryStatus, setEntryStatus] = useState("");
+  const input = useRef<HTMLInputElement>(null);
+  const amountInput = useRef<HTMLInputElement>(null);
+  const selection = useRef(0);
+  const posting = useRef(false);
+  const locked = drafts.length > 0 || Boolean(review) || busy;
+  function clearEntry() {
+    setSale(null); setAmount(""); setMethod("CASH"); setNotes(""); setEditing(null);
+  }
+  useUnsavedChanges(drafts.length > 0 || Boolean(amount || notes || review || (sale && method !== "CASH")), {
+    onDiscard: () => { setDrafts([]); setReview(null); setAmount(""); setMethod("CASH"); setNotes(""); setEditing(null); },
+  });
+
+  useEffect(() => { if (sale) amountInput.current?.focus(); }, [sale]);
+
+  async function selectBill(id: string) {
+    const duplicate = drafts.find(draft => draft.sale.id === id);
+    if (duplicate) { setError("This bill is already in the batch. Use Edit on its existing entry."); setErrorSale(id); return; }
+    const request = ++selection.current;
+    setBusy(true); setError(""); setErrorSale("");
+    try {
+      const next = await reviewCollectionBill(id, day);
+      if (request !== selection.current) return;
+      if (!next || (batch && !next.eligible)) { setError("This bill is unavailable for collection."); return; }
+      setSale(next);
+    } catch { if (request === selection.current) setError("Could not load the bill. Try again."); }
+    finally { if (request === selection.current) setBusy(false); }
+  }
+
+  function startReview(values: Draft[]) {
+    setError("");
+    setErrorSale("");
+    setReview({ requestKey: crypto.randomUUID(), kind: batch ? "BATCH" : "INDIVIDUAL", day, employeeId: employee,
+      entries: values.map(draft => draft.entry) });
+  }
+
+  function add(event: FormEvent) {
+    event.preventDefault();
+    if (!sale?.eligible || busy || review) return;
+    const cents = collectionCents(amount.trim());
+    if (!employee || !day || day > today || day < sale.saleDay) { setError("Select an active collector and a collection date between the sale date and today."); return; }
+    if (!cents || cents > sale.outstanding) { setError("Enter a positive amount within the outstanding balance."); return; }
+    if (batch && !editing && drafts.length >= 100) { setError("A batch can contain up to 100 bills."); return; }
+    const value = { sale, entry: { saleId: sale.id, amount: collectionDecimal(cents), method, notes: notes.trim(), revision: sale.revision } };
+    setError(""); setErrorSale("");
+    if (!batch) { setDrafts([value]); startReview([value]); return; }
+    setDrafts(editing ? drafts.map(row => row.sale.id === editing ? value : row) : [...drafts, value]);
+    setEntryStatus(`Bill ${sale.bill} ${editing ? "updated" : "added"}`);
+    clearEntry();
+    requestAnimationFrame(() => input.current?.focus({ preventScroll: true }));
+  }
+
+  async function refreshBill(id: string) {
+    setBusy(true);
+    try {
+      const next = await reviewCollectionBill(id, day);
+      if (!next?.eligible) { setError("This bill is no longer eligible. Review the row before removing it."); return; }
+      setDrafts(rows => rows.map(row => row.sale.id === id ? { sale: next, entry: { ...row.entry, revision: next.revision } } : row));
+      if (sale?.id === id) setSale(next);
+      setReview(null);
+      setErrorSale("");
+      const needsEdit = (collectionCents(drafts.find(row => row.sale.id === id)?.entry.amount ?? "") ?? 0) > next.outstanding;
+      setError(needsEdit ? "The entered amount exceeds the refreshed balance. Edit the amount before reviewing." : "");
+      if (!needsEdit) {
+        setEntryStatus(`Bill ${next.bill} balance refreshed. Review the updated allocation before saving.`);
+        if (!batch) notify.info("Balance refreshed", { description: "Review the updated allocation before saving." });
+      }
+    } catch { setError("Could not refresh the bill. Try again."); }
+    finally { setBusy(false); }
+  }
+
+  async function submit() {
+    if (!review || posting.current) return;
+    posting.current = true;
+    setBusy(true); setError(""); setErrorSale("");
+    try {
+      const result = await saveCollections(review);
+      if (result.success) {
+        notify.success(batch ? "Batch recorded" : "Collection recorded");
+        setReceipt(result.id); setReview(null); setDrafts([]); setUncertain(false); clearEntry(); router.refresh();
+      } else {
+        setError(result.error);
+        setErrorSale("saleId" in result ? result.saleId ?? "" : "");
+        setUncertain("uncertain" in result && Boolean(result.uncertain));
+      }
+    } catch {
+      setUncertain(true); setError("The response was interrupted. Retry this same review to confirm whether it was recorded.");
+    } finally { posting.current = false; setBusy(false); }
+  }
+
+  const totals = { CASH: { count: 0, cents: 0 }, BANK_TRANSFER: { count: 0, cents: 0 } };
+  for (const { entry } of drafts) {
+    totals[entry.method].count++;
+    totals[entry.method].cents += collectionCents(entry.amount) ?? 0;
+  }
+  const typedAmount = collectionCents(amount.trim());
+  return <section className="@container min-w-0 space-y-3 pb-2">
+    {receipt && <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-card p-3">
+      <span className="flex items-center gap-2"><CheckCircle2 className="size-4 text-emerald-600" />{batch ? "Batch recorded" : "Collection recorded"}</span>
+      <UnsavedChangesLink className="break-all text-sm underline" href={`/collections?view=payments&receipt=${receipt}`}>Reference {receipt}</UnsavedChangesLink>
+    </div>}
+    {!review && <div className="rounded-xl border border-border/70 bg-card px-3 py-2.5 sm:px-4">
+      <div className="grid gap-3 sm:grid-cols-[minmax(0,12rem)_minmax(0,19rem)]">
+        <FormField label="Collection date" htmlFor="collection-day" required>
+          <AppDatePicker id="collection-day" max={today} value={day} allowTyping disabled={locked || Boolean(amount || notes)}
+            onChange={value => { if (value !== day) { setDay(value); clearEntry(); } }} />
+        </FormField>
+        <FormField label="Collected by" htmlFor="collection-employee" required>
+          <AppSelect id="collection-employee" value={employee} disabled={locked} placeholder="Select a collector"
+            onValueChange={setEmployee} options={collectors.map(collector => ({ value: collector.id, label: collector.fullName }))} />
+        </FormField>
+      </div>
+      {batch && drafts.length > 0 && <p className="mt-2 text-xs text-muted-foreground">Shared fields are locked while this batch has entries.</p>}
+    </div>}
+    <div className={batch && !review ? "grid min-w-0 items-start gap-3 @[57rem]:grid-cols-[minmax(18rem,2fr)_minmax(0,3fr)]" : "space-y-3"}>
+    {!review && <div className="min-w-0 space-y-3 rounded-xl border border-border/70 bg-card p-3 sm:p-4">
+      {batch && <label className="flex items-center gap-2 text-xs font-medium">
+        <Checkbox aria-labelledby="collection-assigned-only" checked={assignedOnly && Boolean(employee)} disabled={!employee} onCheckedChange={setAssignedOnly} />
+        <span id="collection-assigned-only">Only sales assigned to selected salesman</span>
+      </label>}
+      {!batch && !sale && <label className="flex items-center gap-2 text-xs font-medium">
+        <input type="checkbox" className="size-4 accent-primary" checked={restricted} onChange={event => setRestricted(event.target.checked)} />Search suspended and written-off bills
+      </label>}
+      <BillSearch day={day} employee={batch && assignedOnly ? employee : ""} inputRef={input} onSelect={selectBill} disabled={busy || Boolean(sale)} restricted={restricted && !batch} />
+      {batch && <p role="status" className="min-h-4 text-xs text-muted-foreground">{entryStatus}</p>}
+      {sale && <>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div><h2 className="text-sm font-semibold">Bill {sale.bill} · {sale.customer}</h2><p className="text-xs text-muted-foreground">{sale.products}</p></div>
+          <Button size="sm" type="button" variant="ghost" onClick={() => {
+            if (amount || notes || method !== "CASH") setClearOpen(true);
+            else { clearEntry(); requestAnimationFrame(() => input.current?.focus()); }
+          }}>{editing ? "Cancel edit" : "Clear bill"}</Button>
+        </div>
+        {!batch && <SaleCollectionActions key={sale.id} saleId={sale.id} onChanged={() => { void selectBill(sale.id); }} />}
+        {!sale.eligible && <p className="text-xs text-muted-foreground">
+          {sale.status === "WRITTEN_OFF" ? "Written-off bills cannot accept collections." : sale.suspended ? "Resume collections before recording a payment." : "This bill is unavailable for collection."}
+        </p>}
+        {sale.eligible && <form className="space-y-3 border-t pt-3" onSubmit={add}>
+        <dl className={`grid grid-cols-2 gap-x-3 gap-y-2 rounded-lg bg-muted/55 p-2.5 text-xs ${batch ? "" : "sm:grid-cols-4"}`}>
+          {[["Outstanding", money(sale.outstanding)], ["Overdue", money(sale.overdue)], ["Next unpaid installment", sale.nextDue ?? "—"], ["Regular installment", sale.regular ? money(collectionCents(sale.regular) ?? 0) : "—"]].map(([label,value]) =>
+            <div key={label}><dt className="text-muted-foreground">{label}</dt><dd className="font-semibold tabular-nums">{value}</dd></div>)}
+        </dl>
+        <div className={`grid gap-3 ${batch ? "" : "sm:grid-cols-2"}`}>
+          <FormField label="Actual amount (LKR)" htmlFor="collection-amount" required>
+            <AppInput id="collection-amount" className="font-semibold tabular-nums" ref={amountInput} value={amount} inputMode="decimal" onChange={event => setAmount(event.target.value)} required />
+          </FormField>
+          <FormField label="Payment method" htmlFor="collection-method">
+            <AppSelect id="collection-method" value={method} onValueChange={value => setMethod(value as CollectionEntry["method"])} options={methods} />
+          </FormField>
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          {([["Regular installment", collectionCents(sale.regular ?? "") ?? 0], ["Overdue amount", sale.overdue], ["Full outstanding", sale.outstanding]] as const).filter(([, value]) => value > 0 && value <= sale.outstanding).map(([label, value]) =>
+            <Button key={label} type="button" size="sm" variant="outline" onClick={() => setAmount(collectionDecimal(value))}>{label}</Button>)}
+        </div>
+        <details open={notes ? true : undefined} className="text-xs"><summary className="cursor-pointer text-muted-foreground">Notes or reference</summary>
+          <AppTextarea aria-label="Notes or reference" className="mt-2 min-h-14" maxLength={1000} value={notes} onChange={event => setNotes(event.target.value)} />
+        </details>
+        {!!typedAmount && typedAmount <= sale.outstanding && <div className="rounded-lg bg-muted/55 p-2"><p className="mb-1 text-xs font-semibold">Expected allocation</p>
+          <Allocation draft={{ sale, entry: { saleId: sale.id, amount, notes, method, revision: sale.revision } }} /></div>}
+        <Button type="submit" disabled={busy}>{batch ? editing ? "Update entry" : "Add to Batch" : "Review Collection"}</Button>
+      </form>}
+      </>}
+    </div>}
+    {error && (!errorSale || !review) && <div role="alert" className="space-y-1 rounded-lg border border-destructive/40 p-2 text-sm text-destructive @[57rem]:order-last @[57rem]:col-span-full">
+      <p>{errorSale && drafts.some(row => row.sale.id === errorSale) && `Bill ${drafts.find(row => row.sale.id === errorSale)?.sale.bill}: `}{error}</p>
+      {errorSale && review && !uncertain && <Button size="sm" variant="outline" type="button" disabled={busy} onClick={() => void refreshBill(errorSale)}>Refresh bill balance</Button>}
+    </div>}
+    {(batch || review) && <div className="min-w-0 space-y-3 rounded-xl border border-border/70 bg-card p-3 sm:p-4">
+      <h2 className="font-semibold">{review ? batch ? "Review batch" : "Review collection" : "Unsaved batch entries"}</h2>
+      {review && <p className="text-sm text-muted-foreground">{day} · {collectors.find(collector => collector.id === employee)?.fullName}. Confirm these payments were received.</p>}
+      {!drafts.length ? <p className="text-sm text-muted-foreground">Find a bill and add its payment to build this batch.</p> :
+        <div className="max-h-[55dvh] overflow-auto rounded-lg border border-border/70" tabIndex={0} aria-label="Draft payments">
+          <table className="w-full text-left text-xs">
+            <thead className="sticky top-0 z-10 bg-muted text-muted-foreground"><tr>
+              <th scope="col" className="px-2.5 py-2">Bill / Customer</th>
+              <th scope="col" className="px-2.5 py-2 text-right">Payment</th>
+              {batch && !review && <th scope="col" className="px-2.5 py-2 text-right">Actions</th>}
+            </tr></thead>
+            <tbody className="divide-y">
+              {drafts.map(({ sale: row, entry }) => <tr key={row.id} className={errorSale === row.id ? "bg-destructive/5" : undefined}>
+                <td className="px-2.5 py-2 align-top">
+                  <strong>Bill {row.bill}</strong><span className="block break-words text-muted-foreground">{row.customer}</span>
+                  <details className="mt-1"><summary className="cursor-pointer text-primary">Allocation</summary>
+                    <Allocation draft={{ sale: row, entry }} />
+                    {entry.notes && <p className="break-words text-muted-foreground">{entry.notes}</p>}
+                  </details>
+                  {review && errorSale === row.id && <div role="alert" className="mt-1 space-y-1 text-destructive">
+                    <p>Bill {row.bill}: {error}</p>
+                    {!uncertain && <Button size="sm" variant="outline" type="button" disabled={busy} onClick={() => void refreshBill(row.id)}>Refresh bill balance</Button>}
+                  </div>}
+                </td>
+                <td className="px-2.5 py-2 text-right align-top tabular-nums">
+                  <strong className="whitespace-nowrap">{money(collectionCents(entry.amount)!)}</strong>
+                  <span className="block text-muted-foreground">{entry.method === "CASH" ? "Cash" : "Bank transfer"}</span>
+                </td>
+                {batch && !review && <td className="px-1 py-1 text-right align-top">
+                  <Button type="button" size="icon-sm" variant="ghost" aria-label="Edit" title="Edit payment" disabled={Boolean(sale) || busy} onClick={() => { setEditing(row.id); setSale(row); setAmount(entry.amount); setMethod(entry.method); setNotes(entry.notes); }}><Pencil className="size-3.5" /></Button>
+                  <Button type="button" size="icon-sm" variant="ghost" aria-label="Remove" title="Remove payment" disabled={editing === row.id || busy} onClick={() => {
+                    setDrafts(rows => rows.filter(draft => draft.sale.id !== row.id)); setEntryStatus(`Bill ${row.bill} removed`);
+                  }}><Trash2 className="size-3.5" /></Button>
+                </td>}
+              </tr>)}
+            </tbody>
+          </table>
+        </div>}
+      <div className="sticky bottom-0 z-10 space-y-2 rounded-lg border bg-card p-2.5">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs tabular-nums">
+        <span>{drafts.length} payments</span>
+        <span className="flex items-center gap-1"><Banknote className="size-4" />Cash {totals.CASH.count} · {money(totals.CASH.cents)}</span>
+        <span className="flex items-center gap-1"><Wallet className="size-4" />Bank {totals.BANK_TRANSFER.count} · {money(totals.BANK_TRANSFER.cents)}</span>
+        <strong className="text-base tracking-tight">Total {money(totals.CASH.cents + totals.BANK_TRANSFER.cents)}</strong>
+      </div>
+      {review ? <div className="flex flex-wrap gap-2">
+        <Button type="button" variant="outline" disabled={busy || uncertain} onClick={() => { setReview(null); if (!batch) setDrafts([]); }}>Return to editing</Button>
+        <Button type="button" disabled={busy || Boolean(errorSale) || drafts.some(row => collectionCents(row.entry.amount)! > row.sale.outstanding)} onClick={() => void submit()}>{busy ? "Saving…" : uncertain ? "Retry confirmation" : batch ? "Confirm & Save Batch" : "Confirm & Save Collection"}</Button>
+      </div> : <Button type="button" disabled={!drafts.length || Boolean(sale) || busy || drafts.some(row => collectionCents(row.entry.amount)! > row.sale.outstanding)} onClick={() => startReview(drafts)}>Review Batch</Button>}
+      </div>
+    </div>}
+    </div>
+    <ConfirmationDialog compact open={clearOpen} title="Discard this entry?" description="The current entry fields will be cleared. Other batch payments will stay as entered."
+      confirmLabel="Discard entry" onCancel={() => setClearOpen(false)} onConfirm={() => {
+        setClearOpen(false); clearEntry(); requestAnimationFrame(() => input.current?.focus());
+      }} />
+  </section>;
+}

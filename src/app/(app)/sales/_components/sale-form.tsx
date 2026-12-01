@@ -3,10 +3,12 @@
 import {
   startTransition,
   useActionState,
+  useEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
+import Link from "next/link";
 import {
   checkSaleCustomerRecords,
   confirmSaleCustomerRecord,
@@ -30,6 +32,7 @@ import { FormField } from "@/components/common/form-field";
 import { FormSectionTitle } from "@/components/common/form-section-title";
 import { AppSelect } from "@/components/common/app-select";
 import { AppDatePicker } from "@/components/common/app-date-picker";
+import { notify } from "@/lib/notify";
 import {
   AlertCircle,
   CalendarDays,
@@ -79,6 +82,7 @@ type SaleFormProps = {
   products: ProductOption[];
   employees: EmployeeOption[];
   today: string;
+  canManageEmployees: boolean;
 };
 
 const formErrors: Record<string, string> = {
@@ -88,17 +92,28 @@ const formErrors: Record<string, string> = {
   duplicate: "That bill number is already registered.",
   verification:
     "Customer record verification expired or changed. Please check the record again.",
-  "customer-conflict":
-    "This NIC or mobile is already assigned to a customer. Select that customer or resolve the conflict.",
   product: "The selected product is no longer available.",
   "product-brand-required": "Please select a brand for this product.",
   "product-brand":
     "The selected brand is no longer available. Please select another brand.",
   stock:
     "There is not enough stock available for one or more selected products.",
-  employee: "The selected employee is no longer active.",
   failed:
     "The sale could not be registered. Your entered details are preserved. Please try again.",
+};
+
+const formErrorTitles: Record<string, string> = {
+  invalid: "Invalid sale details",
+  amount: "Invalid sale amount",
+  installment: "Invalid installment schedule",
+  duplicate: "Bill number already registered",
+  verification: "Customer verification required",
+  "customer-conflict": "Customer record conflict",
+  product: "Product unavailable",
+  "product-brand-required": "Product brand required",
+  "product-brand": "Product brand unavailable",
+  stock: "Insufficient stock",
+  failed: "Sale registration failed",
 };
 
 function formatLKR(value: number) {
@@ -138,9 +153,13 @@ function SummaryRow({
   );
 }
 
-export function SaleForm({ products, employees }: SaleFormProps) {
+export function SaleForm({ products, employees, canManageEmployees }: SaleFormProps) {
+  const submitting = useRef(false);
   const [formState, formAction, isPending] = useActionState(
-    createSaleRegistration,
+    async (previous: Awaited<ReturnType<typeof createSaleRegistration>>, data: FormData) => {
+      try { return await createSaleRegistration(previous, data); }
+      finally { submitting.current = false; }
+    },
     {},
   );
 
@@ -152,17 +171,21 @@ export function SaleForm({ products, employees }: SaleFormProps) {
   const [billNumber, setBillNumber] = useState("");
   const [recordVerified, setRecordVerified] = useState(false);
   const [checkingRecord, setCheckingRecord] = useState(false);
-  const [checkError, setCheckError] = useState("");
   const [checkResult, setCheckResult] =
     useState<CustomerRecordCheckResult | null>(null);
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(
     null,
   );
   const [verificationToken, setVerificationToken] = useState("");
+  const [profileUpdateRequested, setProfileUpdateRequested] = useState(false);
   const [confirmingRecord, setConfirmingRecord] = useState(false);
   const [customerArea, setCustomerArea] = useState("");
   const [customerGuarantor, setCustomerGuarantor] = useState("");
+  const [salesEmployeeId, setSalesEmployeeId] = useState("");
+  const [showEmployeeError, setShowEmployeeError] = useState(false);
+  const [submittedEmployee, setSubmittedEmployee] = useState("");
   const requestVersion = useRef(0);
+  const lastNotifiedFormState = useRef<unknown>(null);
   const [saleDate, setSaleDate] = useState("");
   const [firstInstallmentDate, setFirstInstallmentDate] = useState("");
   const [draftProductId, setDraftProductId] = useState("");
@@ -175,6 +198,15 @@ export function SaleForm({ products, employees }: SaleFormProps) {
   const [checkFieldErrors, setCheckFieldErrors] = useState<
     Partial<Record<SaleRecordCheckField, string>>
   >({});
+
+  useEffect(() => {
+    if (formState.error && !formState.error.startsWith("employee") && lastNotifiedFormState.current !== formState) {
+      lastNotifiedFormState.current = formState;
+      notify.error(formErrorTitles[formState.error] ?? formErrorTitles.failed, {
+        description: formErrors[formState.error] ?? formErrors.failed,
+      });
+    }
+  }, [formState]);
 
   const recordCheckValues = {
     billNumber,
@@ -200,9 +232,9 @@ export function SaleForm({ products, employees }: SaleFormProps) {
     requestVersion.current += 1;
     setRecordVerified(false);
     setCheckResult(null);
-    setCheckError("");
     setSelectedCustomerId(null);
     setVerificationToken("");
+    setProfileUpdateRequested(false);
   }
 
   async function handleCheckRecord() {
@@ -220,7 +252,6 @@ export function SaleForm({ products, employees }: SaleFormProps) {
     }
     const version = ++requestVersion.current;
     setCheckingRecord(true);
-    setCheckError("");
     try {
       const result = await checkSaleCustomerRecords({
         billNumber,
@@ -229,27 +260,36 @@ export function SaleForm({ products, employees }: SaleFormProps) {
         nic: customerNic,
         mobile: customerMobile,
         additionalMobile: customerAdditionalMobile,
+        area: customerArea,
+        guarantorDetails: customerGuarantor,
       });
       if (version !== requestVersion.current) return;
       if (!result.success) {
-        setCheckError(result.error ?? "Unable to check records.");
+        notify.error("Customer record check failed", {
+          description: result.error ?? "Unable to check customer records.",
+        });
       } else {
         setCheckResult(result);
       }
     } catch {
       if (version === requestVersion.current) {
-        setCheckError("Record check failed. Please try again.");
+        notify.error("Customer record check failed", {
+          description: "Unable to check customer records. Please try again.",
+        });
       }
     } finally {
       setCheckingRecord(false);
     }
   }
 
-  async function handleRecordChoice(choice: RecordChoice) {
-    if (confirmingRecord) return;
+  async function handleRecordChoice(
+    choice: RecordChoice,
+  ): Promise<{ success: boolean; error?: string }> {
+    if (confirmingRecord) {
+      return { success: false, error: "Confirmation is already in progress." };
+    }
     const version = requestVersion.current;
     setConfirmingRecord(true);
-    setCheckError("");
     try {
       const confirmation = await confirmSaleCustomerRecord({
         entered: {
@@ -259,15 +299,25 @@ export function SaleForm({ products, employees }: SaleFormProps) {
           nic: customerNic,
           mobile: customerMobile,
           additionalMobile: customerAdditionalMobile,
+          area: customerArea,
+          guarantorDetails: customerGuarantor,
         },
         selectedCustomerId: choice.customerId,
         details: choice.details,
+        updateCustomerProfile: choice.updateCustomerProfile,
+        adminPassword: choice.adminPassword,
       });
-      if (version !== requestVersion.current) return;
+      if (version !== requestVersion.current) {
+        return {
+          success: false,
+          error: "Customer details changed. Check again.",
+        };
+      }
       if (!confirmation.success || !confirmation.token) {
-        setCheckError(confirmation.error ?? "Unable to confirm this record.");
-        setCheckResult(null);
-        return;
+        return {
+          success: false,
+          error: confirmation.error ?? "Unable to confirm this record.",
+        };
       }
       if (choice.details) {
         const details = choice.details;
@@ -280,14 +330,20 @@ export function SaleForm({ products, employees }: SaleFormProps) {
         setCustomerGuarantor(details.guarantorDetails ?? "");
       }
       setSelectedCustomerId(choice.customerId);
+      setProfileUpdateRequested(choice.updateCustomerProfile);
       setVerificationToken(confirmation.token);
       setRecordVerified(true);
       setCheckFieldErrors({});
       setCheckResult(null);
+      return { success: true };
     } catch {
       if (version === requestVersion.current) {
-        setCheckError("Could not confirm the record. Please try again.");
+        return {
+          success: false,
+          error: "Could not confirm the record. Please try again.",
+        };
       }
+      return { success: false, error: "Customer details changed. Check again." };
     } finally {
       setConfirmingRecord(false);
     }
@@ -479,11 +535,21 @@ export function SaleForm({ products, employees }: SaleFormProps) {
 
   function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!recordVerified || !canCheckRecord || !verificationToken) return;
+    if (submitting.current || !canSubmit) return;
+    if (!salesEmployeeId) {
+      setShowEmployeeError(true);
+      document.getElementById("salesEmployeeId")?.focus();
+      return;
+    }
     const formData = new FormData(event.currentTarget);
+    formData.set("salesEmployeeId", salesEmployeeId);
+    formData.set("area", customerArea);
+    formData.set("guarantorDetails", customerGuarantor);
     formData.set("selectedCustomerId", selectedCustomerId ?? "");
     formData.set("verificationToken", verificationToken);
 
+    setSubmittedEmployee(salesEmployeeId);
+    submitting.current = true;
     startTransition(() => {
       formAction(formData);
     });
@@ -494,13 +560,18 @@ export function SaleForm({ products, employees }: SaleFormProps) {
     recordVerified &&
     Boolean(verificationToken) &&
     canCheckRecord &&
+    employees.length > 0 &&
     products.length > 0 &&
-    Boolean(saleDate && firstInstallmentDate) &&
+    Boolean(saleDate && (calculations.balance === 0 || firstInstallmentDate)) &&
     calculations.valid &&
     calculations.installmentCount <= 1200;
+  const employeeError = showEmployeeError && !salesEmployeeId ? "Select a salesman to register this sale." :
+    formState.error === "employee" && salesEmployeeId === submittedEmployee ?
+      "This employee is no longer available. Select another salesman." : undefined;
 
   return (
     <form onSubmit={handleSubmit} className="space-y-4">
+      <fieldset disabled={isPending} className="contents">
       <input
         type="hidden"
         name="items"
@@ -517,6 +588,15 @@ export function SaleForm({ products, employees }: SaleFormProps) {
       {checkResult && (
         <CustomerRecordCheckDialog
           result={checkResult}
+          enteredDetails={{
+            fullName: customerName,
+            nic: customerNic,
+            mobile: customerMobile,
+            additionalMobile: customerAdditionalMobile || null,
+            address: customerAddress,
+            area: customerArea || null,
+            guarantorDetails: customerGuarantor || null,
+          }}
           onChoose={handleRecordChoice}
           onClose={() => setCheckResult(null)}
         />
@@ -527,24 +607,11 @@ export function SaleForm({ products, employees }: SaleFormProps) {
         value={selectedCustomerId ?? ""}
       />
       <input type="hidden" name="verificationToken" value={verificationToken} />
-      {checkError && (
-        <p
-          role="alert"
-          className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive"
-        >
-          {checkError}
-        </p>
-      )}
-      {formState.error && (
-        <div
-          className="flex items-start gap-2.5 rounded-lg border border-destructive/25 bg-destructive/5 px-3.5 py-3 text-sm text-destructive"
-          role="alert"
-        >
-          <AlertCircle className="mt-0.5 size-4 shrink-0" />
-          <span>{formErrors[formState.error] ?? formErrors.failed}</span>
-        </div>
-      )}
-
+      <input
+        type="hidden"
+        name="updateCustomerProfile"
+        value={profileUpdateRequested ? "1" : "0"}
+      />
       <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_300px]">
         <div className="min-w-0 space-y-4">
           {/* Customer and bill information */}
@@ -768,6 +835,7 @@ export function SaleForm({ products, employees }: SaleFormProps) {
                       required
                     >
                       <AppSelect
+                        id="draftProductId"
                         value={draftProductId}
                         onValueChange={handleProductChange}
                         placeholder="Select Product"
@@ -783,6 +851,7 @@ export function SaleForm({ products, employees }: SaleFormProps) {
                       {selectedProduct &&
                       selectedProduct.productBrands.length > 1 ? (
                         <AppSelect
+                          id="draftProductBrandId"
                           value={draftProductBrandId}
                           onValueChange={handleBrandChange}
                           placeholder="Select brand"
@@ -1044,7 +1113,7 @@ export function SaleForm({ products, employees }: SaleFormProps) {
                 <FormField
                   label="Monthly Installment (LKR)"
                   htmlFor="monthlyInstallmentAmount"
-                  required
+                  required={calculations.balance > 0}
                 >
                   <AppInput
                     id="monthlyInstallmentAmount"
@@ -1057,22 +1126,24 @@ export function SaleForm({ products, employees }: SaleFormProps) {
                     onChange={(event) =>
                       setMonthlyInstallmentAmount(event.target.value)
                     }
-                    disabled={!recordVerified}
-                    required
+                    disabled={!recordVerified || calculations.balance === 0}
+                    required={calculations.balance > 0}
                   />
                 </FormField>
 
                 <FormField
                   label="First Installment Date"
                   htmlFor="firstInstallmentDate"
-                  required
+                  required={calculations.balance > 0}
                 >
                   <AppDatePicker
+                    id="firstInstallmentDate"
+                    allowTyping
                     name="firstInstallmentDate"
                     value={firstInstallmentDate}
                     onChange={setFirstInstallmentDate}
                     placeholder="Select first installment date"
-                    disabled={!recordVerified}
+                    disabled={!recordVerified || calculations.balance === 0}
                   />
                 </FormField>
               </div>
@@ -1166,6 +1237,8 @@ export function SaleForm({ products, employees }: SaleFormProps) {
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 <FormField label="Sales Date" htmlFor="saleDate" required>
                   <AppDatePicker
+                    id="saleDate"
+                    allowTyping
                     name="saleDate"
                     value={saleDate}
                     onChange={setSaleDate}
@@ -1174,25 +1247,29 @@ export function SaleForm({ products, employees }: SaleFormProps) {
                   />
                 </FormField>
 
-                <FormField label="Salesman" htmlFor="salesEmployeeId">
+                <FormField label="Salesman" htmlFor="salesEmployeeId" required error={employeeError}>
                   <AppSelect
+                    id="salesEmployeeId"
                     name="salesEmployeeId"
-                    defaultValue=""
+                    value={salesEmployeeId}
+                    onValueChange={setSalesEmployeeId}
                     placeholder="Select employee"
                     options={employees.map((employee) => ({
                       value: employee.id,
                       label: employee.fullName,
                     }))}
-                    disabled={!recordVerified}
+                    disabled={!recordVerified || employees.length === 0}
                   />
                   {employees.length === 0 && (
                     <p className="text-[11px] text-muted-foreground">
-                      No active employees available.
+                      An active employee is required to register a sale. {canManageEmployees &&
+                        <Link className="underline underline-offset-2" href="/employees">Register an employee</Link>}
                     </p>
                   )}
                 </FormField>
 
-                <FormField label="Collection Area" htmlFor="area">
+                <FormField label="Collection Area" htmlFor="area"
+                  description={profileUpdateRequested ? "Verified profile values are locked. Check Record again to approve changes." : undefined}>
                   <AppInput
                     id="area"
                     value={customerArea}
@@ -1200,7 +1277,7 @@ export function SaleForm({ products, employees }: SaleFormProps) {
                     name="area"
                     placeholder="Town or collection route"
                     maxLength={150}
-                    disabled={!recordVerified}
+                    disabled={!recordVerified || profileUpdateRequested}
                   />
                 </FormField>
 
@@ -1228,14 +1305,12 @@ export function SaleForm({ products, employees }: SaleFormProps) {
                     <AppTextarea
                       id="guarantorDetails"
                       value={customerGuarantor}
-                      onChange={(event) =>
-                        setCustomerGuarantor(event.target.value)
-                      }
+                      onChange={(event) => setCustomerGuarantor(event.target.value)}
                       name="guarantorDetails"
                       rows={2}
                       maxLength={2000}
                       placeholder="Name, mobile number and address (optional)"
-                      disabled={!recordVerified}
+                      disabled={!recordVerified || profileUpdateRequested}
                     />
                   </FormField>
                 </div>
@@ -1416,6 +1491,7 @@ export function SaleForm({ products, employees }: SaleFormProps) {
           </Card>
         </aside>
       </div>
+      </fieldset>
     </form>
   );
 }

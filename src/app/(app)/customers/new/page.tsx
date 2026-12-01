@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useRef, useState } from "react";
+import { useActionState, useEffect, useRef, useState } from "react";
 import {
   createCustomer,
   type CustomerRegistrationField,
@@ -23,6 +23,7 @@ import {
   NIC_ERROR,
   PRIMARY_MOBILE_ERROR,
 } from "@/lib/customer-contact";
+import { notify } from "@/lib/notify";
 import {
   ArrowLeft,
   LoaderCircle,
@@ -78,7 +79,6 @@ function CustomerRegistrationForm({ onReset }: { onReset: () => void }) {
   const [correctedFields, setCorrectedFields] = useState<
     Set<CustomerRegistrationField>
   >(new Set());
-  const [hideFormError, setHideFormError] = useState(false);
   const [clientErrors, setClientErrors] = useState<
     Partial<Record<CustomerRegistrationField, string>>
   >({});
@@ -88,6 +88,16 @@ function CustomerRegistrationForm({ onReset }: { onReset: () => void }) {
     createCustomer,
     initialState,
   );
+  const lastNotifiedState = useRef<CustomerRegistrationState | null>(null);
+
+  useEffect(() => {
+    if (state.formError && lastNotifiedState.current !== state) {
+      lastNotifiedState.current = state;
+      notify.error("Customer registration failed", {
+        description: state.formError,
+      });
+    }
+  }, [state]);
 
   function fieldError(field: CustomerRegistrationField) {
     if (clientErrors[field]) return clientErrors[field];
@@ -143,11 +153,8 @@ function CustomerRegistrationForm({ onReset }: { onReset: () => void }) {
           }
 
           setCorrectedFields(new Set());
-          setHideFormError(false);
         }}
         onInput={(event) => {
-          setHideFormError(true);
-
           const fieldName = (event.target as HTMLInputElement).name;
           if (fieldName) {
             setCorrectedFields((current) => {
@@ -380,15 +387,6 @@ function CustomerRegistrationForm({ onReset }: { onReset: () => void }) {
               Fields marked with * are required. No sale or installment record
               will be created.
             </p>
-            {state.formError && !hideFormError && (
-              <p
-                className="mt-1 text-sm text-destructive"
-                role="alert"
-                aria-live="polite"
-              >
-                {state.formError}
-              </p>
-            )}
           </div>
 
           <div className="flex items-center gap-2">

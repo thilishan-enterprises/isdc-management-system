@@ -7,6 +7,7 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth-guards";
 import { normalizeNic, validateCustomerContact } from "@/lib/customer-contact";
 import { customerPhoneOwnershipWhere } from "@/lib/customer-ownership";
+import { authorizeCustomerMutation } from "@/lib/customer-admin-approval";
 import {
   getUniqueCustomerField,
   hasPrismaCode,
@@ -20,6 +21,10 @@ import {
   parseMoneyToCents,
 } from "./_lib/calculations";
 import { isValidSaleBillNumber } from "./_lib/record-check-validation";
+import {
+  analyzeIdentifierMatches,
+  rankCustomerMatches,
+} from "./_lib/customer-match";
 export type SaleRegistrationState = {
   error?: string;
 };
@@ -41,7 +46,10 @@ export async function createSaleRegistration(
   const guarantorDetails = String(
     formData.get("guarantorDetails") ?? "",
   ).trim();
-  const salesEmployeeId = String(formData.get("salesEmployeeId") ?? "").trim();
+  const employeeInput = formData.get("salesEmployeeId");
+  if (employeeInput === null || employeeInput === "") return { error: "employee-required" };
+  if (typeof employeeInput !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(employeeInput)) return { error: "employee" };
+  const salesEmployeeId = employeeInput;
   const notes = String(formData.get("notes") ?? "").trim();
   // Read multiple sale items from the form.
   const itemsText = String(formData.get("items") ?? "");
@@ -132,11 +140,11 @@ export async function createSaleRegistration(
   const advanceCents = parseMoneyToCents(
     String(formData.get("advancePayment") ?? ""),
   );
-  const monthlyCents = parseMoneyToCents(
+  const monthlyCents = advanceCents === totalCents ? 0 : parseMoneyToCents(
     String(formData.get("monthlyInstallmentAmount") ?? ""),
   );
   const saleDate = parseIsoDate(String(formData.get("saleDate") ?? ""));
-  const firstInstallmentDate = parseIsoDate(
+  const firstInstallmentDate = advanceCents === totalCents ? saleDate : parseIsoDate(
     String(formData.get("firstInstallmentDate") ?? ""),
   );
   const valid =
@@ -162,7 +170,9 @@ export async function createSaleRegistration(
   }
   const verificationToken = String(formData.get("verificationToken") ?? "");
   const selectedCustomerId = String(formData.get("selectedCustomerId") ?? "");
-  const verified = verifyRecordToken(verificationToken, {
+  const updateCustomerProfile =
+    String(formData.get("updateCustomerProfile") ?? "") === "1";
+  const verifiedRecord = verifyRecordToken(verificationToken, {
     userId: session.user.id,
     billNumber,
     fullName,
@@ -170,9 +180,12 @@ export async function createSaleRegistration(
     nic,
     mobile,
     additionalMobile,
+    area,
+    guarantorDetails,
     selectedCustomerId,
+    updateCustomerProfile,
   });
-  if (!verified) return { error: "verification" };
+  if (!verifiedRecord) return { error: "verification" };
 
   const installmentPlan = createInstallmentPlan({
     totalCents,
@@ -188,10 +201,17 @@ export async function createSaleRegistration(
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
         await prisma.$transaction(async (tx) => {
+      // Hold the employee active through the sale commit, including concurrent deactivation.
+      const [employee] = await tx.$queryRaw<{ id: string }[]>`
+        SELECT id FROM "Employee" WHERE id=${salesEmployeeId} AND "isActive" FOR SHARE
+      `;
+      if (!employee) throw new Error("EMPLOYEE_UNAVAILABLE");
+
       const saleItems: {
         productId: string;
         productBrandId: string | null;
         productName: string;
+        brandName: string | null;
         quantity: number;
         unitPrice: ReturnType<typeof formatCents>;
         lineTotal: ReturnType<typeof formatCents>;
@@ -214,6 +234,7 @@ export async function createSaleRegistration(
               select: {
                 id: true,
                 stockQuantity: true,
+                brand: { select: { name: true } },
               },
             },
           },
@@ -277,25 +298,14 @@ export async function createSaleRegistration(
           productId: product.id,
           productBrandId: selectedProductBrandId,
           productName: product.name,
+            brandName:
+              product.productBrands.find(
+                (option) => option.id === selectedProductBrandId,
+              )?.brand.name ?? null,
           quantity: item.quantity,
           unitPrice: formatCents(item.unitPriceCents),
           lineTotal: formatCents(item.lineTotalCents),
         });
-      }
-      // Validate sales employee.
-      if (salesEmployeeId) {
-        const employee = await tx.employee.findFirst({
-          where: {
-            id: salesEmployeeId,
-            isActive: true,
-          },
-          select: {
-            id: true,
-          },
-        });
-        if (!employee) {
-          throw new Error("EMPLOYEE_UNAVAILABLE");
-        }
       }
       // The verified identity is authoritative; do not infer a customer from
       // a changed NIC/mobile. Existing customer master data stays unchanged.
@@ -303,10 +313,95 @@ export async function createSaleRegistration(
       if (selectedCustomerId) {
         const selected = await tx.customer.findUnique({
           where: { id: selectedCustomerId },
-          select: { id: true },
         });
         if (!selected) throw new Error("CUSTOMER_UNAVAILABLE");
         customerId = selected.id;
+
+        if (updateCustomerProfile) {
+          const approver = await tx.user.findFirst({
+            where: {
+              id: verifiedRecord.profileUpdateApprovedById,
+              role: "ADMIN",
+              isActive: true,
+              OR: [{ employeeId: null }, { employee: { isActive: true } }],
+            },
+            select: { id: true },
+          });
+          if (!approver) throw new Error("ADMIN_APPROVAL_EXPIRED");
+
+          const nextProfile = {
+            fullName,
+            nic,
+            mobile,
+            additionalMobile:
+              additionalMobile || selected.additionalMobile || null,
+            address,
+            area: area || selected.area || null,
+            guarantorDetails:
+              guarantorDetails || selected.guarantorDetails || null,
+          };
+          const [nicOwner, phoneOwner] = await Promise.all([
+            tx.customer.findFirst({
+              where: { id: { not: selected.id }, nic: nextProfile.nic },
+              select: { id: true },
+            }),
+            tx.customerPhone.findFirst({
+              where: customerPhoneOwnershipWhere(
+                [nextProfile.mobile, nextProfile.additionalMobile ?? ""],
+                selected.id,
+              ),
+              select: { id: true },
+            }),
+          ]);
+          if (nicOwner || phoneOwner) throw new Error("CUSTOMER_CONFLICT");
+
+          const profileChanged =
+            selected.fullName !== nextProfile.fullName ||
+            selected.nic !== nextProfile.nic ||
+            selected.mobile !== nextProfile.mobile ||
+            selected.additionalMobile !== nextProfile.additionalMobile ||
+            selected.address !== nextProfile.address ||
+            selected.area !== nextProfile.area ||
+            selected.guarantorDetails !== nextProfile.guarantorDetails;
+
+          if (profileChanged) {
+            const updated = await tx.customer.update({
+              where: { id: selected.id },
+              data: nextProfile,
+            });
+            await tx.auditLog.create({
+              data: {
+                userId: session.user.id,
+                action: "CUSTOMER_UPDATED_DURING_SALE",
+                entityType: "Customer",
+                entityId: selected.id,
+                reason:
+                  session.user.id === approver.id
+                    ? "Updated during sale registration by administrator"
+                    : "Updated during sale registration with administrator authorization",
+                beforeData: {
+                  fullName: selected.fullName,
+                  nic: selected.nic,
+                  mobile: selected.mobile,
+                  additionalMobile: selected.additionalMobile,
+                  address: selected.address,
+                  area: selected.area,
+                  guarantorDetails: selected.guarantorDetails,
+                },
+                afterData: {
+                  fullName: updated.fullName,
+                  nic: updated.nic,
+                  mobile: updated.mobile,
+                  additionalMobile: updated.additionalMobile,
+                  address: updated.address,
+                  area: updated.area,
+                  guarantorDetails: updated.guarantorDetails,
+                  approvedByUserId: approver.id,
+                },
+              },
+            });
+          }
+        }
       } else {
         // Never create a second master record with an already-owned unique
         // identifier. Staff must select the existing identity or resolve it.
@@ -341,11 +436,11 @@ export async function createSaleRegistration(
       if (existingBill) throw new Error("DUPLICATE_BILL");
 
       // Create one sale containing all selected products.
-      await tx.sale.create({
+      const createdSale = await tx.sale.create({
         data: {
           billNumber,
           customerId,
-          salesEmployeeId: salesEmployeeId || null,
+          salesEmployeeId,
           saleDate,
           totalAmount: formatCents(totalCents),
           advancePayment: formatCents(advanceCents),
@@ -363,7 +458,14 @@ export async function createSaleRegistration(
             },
           },
           items: {
-            create: saleItems,
+            create: saleItems.map((item) => ({
+              productId: item.productId,
+              productBrandId: item.productBrandId,
+              productName: item.productName,
+              quantity: item.quantity,
+              unitPrice: item.unitPrice,
+              lineTotal: item.lineTotal,
+            })),
           },
           installments: {
             create: installments.map((installment) => ({
@@ -373,7 +475,43 @@ export async function createSaleRegistration(
             })),
           },
         },
-        });
+        select: {
+          id: true,
+          items: {
+            select: {
+              id: true,
+              productId: true,
+              productBrandId: true,
+            },
+          },
+        },
+      });
+
+      await tx.inventoryMovement.createMany({
+        data: createdSale.items.map((createdItem) => {
+          const source = saleItems.find(
+            (item) =>
+              item.productId === createdItem.productId &&
+              item.productBrandId === createdItem.productBrandId,
+          );
+          if (!source) throw new Error("INVENTORY_IDENTITY_UNAVAILABLE");
+          return {
+            productId: createdItem.productId,
+            productBrandId: createdItem.productBrandId,
+            productNameSnapshot: source.productName,
+            productBrandIdSnapshot: source.productBrandId,
+            brandNameSnapshot: source.brandName,
+            type: "SALE_ISSUE" as const,
+            direction: "OUT" as const,
+            quantity: source.quantity,
+            saleId: createdSale.id,
+            saleItemId: createdItem.id,
+            actorUserId: session.user.id,
+            reason: "Stock issued for sale registration",
+            originatingEventKey: `sale-issue:${createdSale.id}:${createdItem.id}`,
+          };
+        }),
+      });
         }, {
           isolationLevel: "Serializable",
           maxWait: 5000,
@@ -388,6 +526,9 @@ export async function createSaleRegistration(
   } catch (error: unknown) {
     if (error instanceof Error) {
       if (error.message === "CUSTOMER_UNAVAILABLE") {
+        return { error: "verification" };
+      }
+      if (error.message === "ADMIN_APPROVAL_EXPIRED") {
         return { error: "verification" };
       }
       if (error.message === "DUPLICATE_BILL") {
@@ -424,7 +565,7 @@ export async function createSaleRegistration(
   revalidatePath("/customers");
   revalidatePath("/sales");
   revalidatePath("/sales/new");
-  redirect("/sales/new?created=1");
+  redirect(`/sales/new?created=1&bill=${encodeURIComponent(billNumber)}`);
 }
 export type CustomerRecordCheckInput = {
   billNumber: string;
@@ -433,6 +574,8 @@ export type CustomerRecordCheckInput = {
   nic: string;
   mobile: string;
   additionalMobile: string;
+  area: string;
+  guarantorDetails: string;
 };
 export type CustomerRecordDetails = {
   fullName: string;
@@ -462,23 +605,31 @@ export type CustomerRecordMatch = {
 export type CustomerRecordCheckResult = {
   success: boolean;
   error?: string;
+  actorRole: "ADMIN" | "STAFF";
   billNumberTaken: boolean;
   hasMoreMatches: boolean;
+  hasIdentifierConflict: boolean;
+  newCustomerAllowed: boolean;
   matches: CustomerRecordMatch[];
 };
 export async function checkSaleCustomerRecords(
   rawInput: CustomerRecordCheckInput,
 ): Promise<CustomerRecordCheckResult> {
-  await requireUser();
+  const session = await requireUser();
   const emptyResult: CustomerRecordCheckResult = {
     success: false,
+    actorRole: session.user.role === "ADMIN" ? "ADMIN" : "STAFF",
     billNumberTaken: false,
     hasMoreMatches: false,
+    hasIdentifierConflict: false,
+    newCustomerAllowed: false,
     matches: [],
   };
   const billNumber = String(rawInput.billNumber ?? "").trim();
   const fullName = String(rawInput.fullName ?? "").trim();
   const address = String(rawInput.address ?? "").trim();
+  const area = String(rawInput.area ?? "").trim();
+  const guarantorDetails = String(rawInput.guarantorDetails ?? "").trim();
   const contactValidation = validateCustomerContact({
     nic: String(rawInput.nic ?? ""),
     mobile: String(rawInput.mobile ?? ""),
@@ -491,6 +642,8 @@ export async function checkSaleCustomerRecords(
     fullName.length > 150 ||
     address.length < 3 ||
     address.length > 500 ||
+    area.length > 150 ||
+    guarantorDetails.length > 2000 ||
     Boolean(contactValidation.nicError) ||
     Boolean(contactValidation.mobileError) ||
     Boolean(contactValidation.additionalMobileError)
@@ -648,8 +801,11 @@ export async function checkSaleCustomerRecords(
   if (selectedIds.length === 0) {
     return {
       success: true,
+      actorRole: emptyResult.actorRole,
       billNumberTaken: false,
       hasMoreMatches: false,
+      hasIdentifierConflict: false,
+      newCustomerAllowed: true,
       matches: [],
     };
   }
@@ -756,7 +912,7 @@ export async function checkSaleCustomerRecords(
       guarantorDetails: details.guarantorDetails,
     };
   }
-  const matches: CustomerRecordMatch[] = customers
+  const matches = rankCustomerMatches<CustomerRecordMatch>(customers
     .map((customer) => ({
       customerId: customer.id,
       currentDetails: serializeDetails(customer),
@@ -778,11 +934,15 @@ export async function checkSaleCustomerRecords(
     .sort(
       (a, b) =>
         selectedIds.indexOf(a.customerId) - selectedIds.indexOf(b.customerId),
-    );
+    ));
+  const identifierAnalysis = analyzeIdentifierMatches(matches);
   return {
     success: true,
+    actorRole: emptyResult.actorRole,
     billNumberTaken: Boolean(billMatch),
     hasMoreMatches,
+    hasIdentifierConflict: identifierAnalysis.hasIdentifierConflict,
+    newCustomerAllowed: !identifierAnalysis.hasIdentifierMatch,
     matches,
   };
 }
@@ -793,7 +953,11 @@ export async function checkSaleCustomerRecords(
 type VerifiedRecord = CustomerRecordCheckInput & {
   userId: string;
   selectedCustomerId: string;
+  updateCustomerProfile: boolean;
+  profileUpdateApprovedById: string;
 };
+
+type VerificationInput = Omit<VerifiedRecord, "profileUpdateApprovedById">;
 
 function recordSecret(): string {
   const secret = process.env.AUTH_SECRET ?? process.env.NEXTAUTH_SECRET;
@@ -813,6 +977,10 @@ function normalizeVerifiedRecord(input: VerifiedRecord): VerifiedRecord {
     nic: normalizeNic(input.nic),
     mobile: input.mobile.trim(),
     additionalMobile: input.additionalMobile.trim(),
+    area: input.area.trim(),
+    guarantorDetails: input.guarantorDetails.trim(),
+    updateCustomerProfile: Boolean(input.updateCustomerProfile),
+    profileUpdateApprovedById: input.profileUpdateApprovedById,
   };
 }
 
@@ -820,13 +988,16 @@ function signRecord(payload: string): string {
   return createHmac("sha256", recordSecret()).update(payload).digest("hex");
 }
 
-function verifyRecordToken(token: string, input: VerifiedRecord): boolean {
+function verifyRecordToken(
+  token: string,
+  input: VerificationInput,
+): VerifiedRecord | null {
   try {
     const parts = token.split(".");
-    if (parts.length !== 2 || !/^[a-f0-9]{64}$/.test(parts[1])) return false;
+    if (parts.length !== 2 || !/^[a-f0-9]{64}$/.test(parts[1])) return null;
     const expected = Buffer.from(signRecord(parts[0]), "hex");
     const actual = Buffer.from(parts[1], "hex");
-    if (!timingSafeEqual(expected, actual)) return false;
+    if (!timingSafeEqual(expected, actual)) return null;
     const payload = JSON.parse(
       Buffer.from(parts[0], "base64url").toString("utf8"),
     );
@@ -834,13 +1005,20 @@ function verifyRecordToken(token: string, input: VerifiedRecord): boolean {
       payload.expiresAt < Date.now() ||
       payload.expiresAt > Date.now() + 10 * 60_000
     )
-      return false;
-    return (
-      JSON.stringify(payload.record) ===
-      JSON.stringify(normalizeVerifiedRecord(input))
-    );
+      return null;
+    const record = normalizeVerifiedRecord(payload.record as VerifiedRecord);
+    const expectedInput = normalizeVerifiedRecord({
+      ...input,
+      // Only approved profile updates may write these fields to an existing customer.
+      area: input.updateCustomerProfile ? input.area : record.area,
+      guarantorDetails: input.updateCustomerProfile ? input.guarantorDetails : record.guarantorDetails,
+      profileUpdateApprovedById: record.profileUpdateApprovedById,
+    });
+    return JSON.stringify(record) === JSON.stringify(expectedInput)
+      ? record
+      : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -848,6 +1026,8 @@ export type ConfirmRecordChoiceInput = {
   entered: CustomerRecordCheckInput;
   selectedCustomerId: string | null;
   details: CustomerRecordDetails | null;
+  updateCustomerProfile: boolean;
+  adminPassword?: string;
 };
 
 export async function confirmSaleCustomerRecord(
@@ -855,10 +1035,19 @@ export async function confirmSaleCustomerRecord(
 ): Promise<{ success: boolean; token?: string; error?: string }> {
   const session = await requireUser();
   const lookup = await checkSaleCustomerRecords(input.entered);
-  if (!lookup.success || lookup.billNumberTaken || lookup.hasMoreMatches) {
+  if (
+    !lookup.success ||
+    lookup.billNumberTaken ||
+    lookup.hasMoreMatches ||
+    lookup.hasIdentifierConflict
+  ) {
     return {
       success: false,
-      error: lookup.error ?? "Record check must be completed again.",
+      error:
+        lookup.error ??
+        (lookup.hasIdentifierConflict
+          ? "The entered identifiers belong to different customers. Correct the customer details before continuing."
+          : "Record check must be completed again."),
     };
   }
   const selectedCustomerId = input.selectedCustomerId ?? "";
@@ -871,28 +1060,46 @@ export async function confirmSaleCustomerRecord(
       error: "Selected customer is not in the verified results.",
     };
   }
+  if (!selectedCustomerId && !lookup.newCustomerAllowed) {
+    return {
+      success: false,
+      error:
+        "An entered NIC or mobile number belongs to an existing customer. Select that customer or correct the details.",
+    };
+  }
   if (input.details && !selected) {
     return {
       success: false,
       error: "Choose an existing customer before copying details.",
     };
   }
-  if (input.details && selected) {
-    const candidates = [
-      selected.currentDetails,
-      ...selected.sales.map((sale) => sale.details),
-    ];
-    if (
-      !candidates.some(
-        (details) => JSON.stringify(details) === JSON.stringify(input.details),
-      )
-    ) {
+  if (
+    input.details &&
+    selected &&
+    JSON.stringify(selected.currentDetails) !== JSON.stringify(input.details)
+  ) {
       return {
         success: false,
-        error:
-          "Selected historical details are no longer available. Check again.",
+        error: "The selected customer details changed. Check the record again.",
       };
+  }
+  if (input.updateCustomerProfile && (!selected || input.details)) {
+    return {
+      success: false,
+      error: "Profile updates require entered details and an existing customer.",
+    };
+  }
+
+  let profileUpdateApprovedById = "";
+  if (input.updateCustomerProfile) {
+    const authorization = await authorizeCustomerMutation(
+      session.user.id,
+      input.adminPassword,
+    );
+    if (!authorization) {
+      return { success: false, error: "Administrator authorization failed." };
     }
+    profileUpdateApprovedById = authorization.approvedById;
   }
   const effective = input.details ?? input.entered;
   const record = normalizeVerifiedRecord({
@@ -904,6 +1111,10 @@ export async function confirmSaleCustomerRecord(
     nic: effective.nic,
     mobile: effective.mobile,
     additionalMobile: effective.additionalMobile ?? "",
+    area: effective.area ?? "",
+    guarantorDetails: effective.guarantorDetails ?? "",
+    updateCustomerProfile: Boolean(input.updateCustomerProfile),
+    profileUpdateApprovedById,
   });
   // Validate the effective details too, not only the originally entered values.
   const contactValidation = validateCustomerContact({
@@ -917,6 +1128,8 @@ export async function confirmSaleCustomerRecord(
     record.fullName.length > 150 ||
     record.address.length < 3 ||
     record.address.length > 500 ||
+    record.area.length > 150 ||
+    record.guarantorDetails.length > 2000 ||
     Boolean(contactValidation.nicError) ||
     Boolean(contactValidation.mobileError) ||
     Boolean(contactValidation.additionalMobileError)
@@ -933,5 +1146,188 @@ export async function confirmSaleCustomerRecord(
     }),
   ).toString("base64url");
   return { success: true, token: `${payload}.${signRecord(payload)}` };
+}
+
+export type RecentSaleDetails = {
+  id: string;
+  billNumber: string;
+  saleDate: string;
+  totalAmount: string;
+  advancePayment: string;
+  status: string;
+  suspended?: boolean;
+  notes: string | null;
+  customer: CustomerRecordDetails;
+  salesEmployee: { fullName: string; mobile: string | null } | null;
+  items: Array<{
+    productName: string;
+    brandName: string | null;
+    quantity: number;
+    unitPrice: string;
+    lineTotal: string;
+  }>;
+  installments: Array<{
+    installmentNumber: number;
+    dueDate: string;
+    scheduledAmount: string;
+  }>;
+  payments: Array<{
+    id: string;
+    amount: string;
+    paymentDate: string;
+    notes: string | null;
+    collectedBy: string;
+    allocations: Array<{
+      installmentNumber: number;
+      amount: string;
+    }>;
+  }>;
+  cancellation: {
+    id: string;
+    status: string;
+    reason: string;
+    createdAt: string;
+  } | null;
+};
+
+export async function getRecentSaleDetails(
+  saleId: string,
+): Promise<
+  | { success: true; sale: RecentSaleDetails }
+  | { success: false; error: string }
+> {
+  await requireUser();
+
+  if (!saleId) return { success: false, error: "Sale details are unavailable." };
+
+  const sale = await prisma.sale.findUnique({
+    where: { id: saleId },
+    select: {
+      id: true,
+      billNumber: true,
+      saleDate: true,
+      totalAmount: true,
+      advancePayment: true,
+      status: true,
+      collectionSuspendedAt: true,
+      notes: true,
+      customer: {
+        select: {
+          fullName: true,
+          nic: true,
+          mobile: true,
+          additionalMobile: true,
+          address: true,
+          area: true,
+          guarantorDetails: true,
+        },
+      },
+      customerSnapshot: {
+        select: {
+          fullName: true,
+          nic: true,
+          mobile: true,
+          additionalMobile: true,
+          address: true,
+          area: true,
+          guarantorDetails: true,
+        },
+      },
+      salesEmployee: { select: { fullName: true, mobile: true } },
+      items: {
+        orderBy: { createdAt: "asc" },
+        select: {
+          productName: true,
+          quantity: true,
+          unitPrice: true,
+          lineTotal: true,
+          productBrand: {
+            select: { brand: { select: { name: true } } },
+          },
+        },
+      },
+      installments: {
+        orderBy: { installmentNumber: "asc" },
+        select: {
+          installmentNumber: true,
+          dueDate: true,
+          scheduledAmount: true,
+        },
+      },
+      payments: {
+        where: { status: "POSTED" },
+        orderBy: [{ paymentDate: "asc" }, { createdAt: "asc" }],
+        select: {
+          id: true,
+          amount: true,
+          paymentDate: true,
+          notes: true,
+          collectedBy: { select: { fullName: true } },
+          allocations: {
+            orderBy: { installment: { installmentNumber: "asc" } },
+            select: {
+              amount: true,
+              installment: { select: { installmentNumber: true } },
+            },
+          },
+        },
+      },
+      cancellations: {
+        where: { status: { in: ["REQUESTED", "APPROVED", "SETTLEMENT_PENDING"] } },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        take: 1,
+        select: { id: true, status: true, reason: true, createdAt: true },
+      },
+    },
+  });
+
+  if (!sale) return { success: false, error: "Sale details were not found." };
+
+  const customer = sale.customerSnapshot ?? sale.customer;
+
+  return {
+    success: true,
+    sale: {
+      id: sale.id,
+      billNumber: sale.billNumber,
+      saleDate: sale.saleDate.toISOString(),
+      totalAmount: String(sale.totalAmount),
+      advancePayment: String(sale.advancePayment),
+      status: sale.status,
+      suspended: sale.status === "ACTIVE" && sale.collectionSuspendedAt !== null,
+      notes: sale.notes,
+      customer,
+      salesEmployee: sale.salesEmployee,
+      items: sale.items.map((item) => ({
+        productName: item.productName,
+        brandName: item.productBrand?.brand.name ?? null,
+        quantity: item.quantity,
+        unitPrice: String(item.unitPrice),
+        lineTotal: String(item.lineTotal),
+      })),
+      installments: sale.installments.map((installment) => ({
+        installmentNumber: installment.installmentNumber,
+        dueDate: installment.dueDate.toISOString(),
+        scheduledAmount: String(installment.scheduledAmount),
+      })),
+      payments: sale.payments.map((payment) => ({
+        id: payment.id,
+        amount: String(payment.amount),
+        paymentDate: payment.paymentDate.toISOString(),
+        notes: payment.notes,
+        collectedBy: payment.collectedBy.fullName,
+        allocations: payment.allocations.map((allocation) => ({
+          installmentNumber: allocation.installment.installmentNumber,
+          amount: String(allocation.amount),
+        })),
+      })),
+      cancellation: sale.cancellations[0]
+        ? {
+            ...sale.cancellations[0],
+            createdAt: sale.cancellations[0].createdAt.toISOString(),
+          }
+        : null,
+    },
+  };
 }
 

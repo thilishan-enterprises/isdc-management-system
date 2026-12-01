@@ -1,0 +1,174 @@
+﻿import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
+
+const revisionMigration = "20261125230000_add_sale_settlement_revisions";
+export const historicalApprovalScope = {
+  saleId: "read-legacy-sale", cancellationId: "read-legacy-cancellation", settlementId: "read-legacy-settlement",
+};
+export const historicalRefundScope = (kind) => ({
+  saleId: `read-history-sale-${kind}`, cancellationId: `read-history-cancel-${kind}`,
+  settlementId: `read-history-parent-${kind}`,
+});
+
+// The B.2 guard rejects new unversioned approval. Seed this synthetic row before
+// deploying that guard, with the complete migration history still applied by Prisma.
+export async function migrateWithHistoricalSettlementFixture(db, verifiedTestUrl) {
+  const tempRoot = resolve(tmpdir());
+  const stage = resolve(await mkdtemp(join(tempRoot, "isdc-read-fixture-")));
+  if (dirname(stage) !== tempRoot || !basename(stage).startsWith("isdc-read-fixture-")) {
+    throw new Error("Unexpected historical fixture directory.");
+  }
+  const run = config => execFileSync(process.execPath,
+    ["node_modules/prisma/build/index.js", "migrate", "deploy", "--config", config],
+    { env: { ...process.env, DATABASE_URL: verifiedTestUrl }, stdio: ["ignore", "pipe", "pipe"], timeout: 120_000 });
+  try {
+    const source = "prisma/migrations";
+    const names = (await readdir(source, { withFileTypes: true })).filter(entry => entry.isDirectory()).map(entry => entry.name).sort();
+    const boundary = names.indexOf(revisionMigration);
+    if (boundary !== 13) throw new Error("Historical settlement fixture requires exactly thirteen pre-revision migrations.");
+    const config = join(stage, "prisma.config.mjs");
+    await mkdir(join(stage, "migrations"));
+    await copyFile("prisma/schema.prisma", join(stage, "schema.prisma"));
+    await copyFile(join(source, "migration_lock.toml"), join(stage, "migrations", "migration_lock.toml"));
+    for (const name of names.slice(0, boundary)) {
+      await mkdir(join(stage, "migrations", name));
+      await copyFile(join(source, name, "migration.sql"), join(stage, "migrations", name, "migration.sql"));
+    }
+    await writeFile(config, 'export default { schema: "./schema.prisma", migrations: { path: "./migrations" }, datasource: { url: process.env.DATABASE_URL } };\n');
+    run(config);
+    await db.query(`
+      BEGIN;
+      INSERT INTO "User" (id,username,"passwordHash",role,"isActive","updatedAt")
+        VALUES ('read-legacy-admin','Historical approver fixture','disabled-fixture','ADMIN',false,NOW());
+      INSERT INTO "Customer" (id,"fullName",nic,mobile,address,"updatedAt")
+        VALUES ('read-legacy-customer','Synthetic legacy customer','299999999993','0779999993','Synthetic',NOW());
+      INSERT INTO "Sale" (id,"billNumber","customerId","totalAmount","advancePayment","updatedAt")
+        VALUES ('read-legacy-sale','9988','read-legacy-customer',200,20,NOW());
+      INSERT INTO "SaleCancellation" (id,"saleId",status,reason,"requestedByUserId","approvedByUserId","approvedAt",
+        "originalSaleStatus","originalSaleUpdatedAt","grossReceivedSnapshot","updatedAt")
+        VALUES ('read-legacy-cancellation','read-legacy-sale','SETTLEMENT_PENDING','Synthetic cancellation',
+          'read-legacy-admin','read-legacy-admin',NOW(),'ACTIVE',NOW(),20,NOW());
+      INSERT INTO "SaleCancellationSettlement" (id,"cancellationId",status,"grossReceived","approvedRetainedAmount",
+        "retentionReason","retentionApprovedByUserId","retentionApprovedAt","updatedAt")
+        VALUES ('read-legacy-settlement','read-legacy-cancellation','PENDING_REFUND',20,5,
+         'Synthetic historical agreement','read-legacy-admin',NOW(),NOW());
+      INSERT INTO "SaleReturn" (id,"cancellationId","requestedByUserId","updatedAt")
+        VALUES ('read-legacy-return','read-legacy-cancellation','read-legacy-admin',NOW());
+      COMMIT;
+    `);
+    const guardBoundary = names.indexOf("20261126092000_guard_refund_planning");
+    if (guardBoundary !== 16) throw new Error("Historical refund fixture requires exactly sixteen pre-guard migrations.");
+    for (const name of names.slice(boundary, guardBoundary)) {
+      await mkdir(join(stage, "migrations", name));
+      await copyFile(join(source, name, "migration.sql"), join(stage, "migrations", name, "migration.sql"));
+    }
+    run(config);
+    const kinds = ["planned","paid","partial","reversed","invalid","ambiguous","approved-ambiguous",
+      "approved-legacy", "approved-failed", "approved-reversed"];
+    for (const [index, kind] of kinds.entries()) {
+      const { saleId, cancellationId, settlementId } = historicalRefundScope(kind);
+      await db.query(`INSERT INTO "Sale" (id,"billNumber","customerId","totalAmount","advancePayment","updatedAt")
+        VALUES ($1,$2,'read-legacy-customer',100,100,NOW())`, [saleId,String(9970+index)]);
+      await db.query(`INSERT INTO "SaleCancellation" (id,"saleId",status,reason,"requestedByUserId","approvedByUserId",
+        "approvedAt","originalSaleStatus","originalSaleUpdatedAt","grossReceivedSnapshot","updatedAt")
+        VALUES ($1,$2,'SETTLEMENT_PENDING','Synthetic','read-legacy-admin','read-legacy-admin',NOW(),'ACTIVE',NOW(),100,NOW())`,
+      [cancellationId,saleId]);
+      await db.query(`INSERT INTO "SaleCancellationSettlement" (id,"cancellationId",status,"grossReceived","completedByUserId","completedAt","updatedAt")
+        VALUES ($1,$2,CASE WHEN $3::boolean THEN 'COMPLETED'::"SaleSettlementStatus" ELSE 'DRAFT'::"SaleSettlementStatus" END,
+          100,CASE WHEN $3 THEN 'read-legacy-admin' END,CASE WHEN $3 THEN NOW() END,NOW())`,
+      [settlementId,cancellationId,kind==="reversed"]);
+      if (kind.startsWith("approved-")) {
+        const revisionId = kind === "approved-ambiguous" ? "c3-legacy-approved-revision" : `c5-legacy-${kind}`;
+        const evidence = { version: 1, saleId, advance: "100.00", payments: [] };
+        await db.query("BEGIN");
+        try {
+          await db.query(`INSERT INTO "SaleSettlementRevision" (id,"settlementId","revisionNumber","advanceSnapshot",
+            "postedSnapshot","grossSnapshot","financialEvidence","financialDigest","capturedById","proposedById","updatedAt")
+            VALUES ($1,$2,1,100,0,100,$3,$4,'read-legacy-admin','read-legacy-admin',NOW())`,
+          [revisionId,settlementId,evidence,createHash("sha256").update(JSON.stringify(evidence)).digest("hex")]);
+          await db.query(`UPDATE "SaleSettlementRevision" SET status='APPROVED',version=2,
+            "approvedRetainedAmount"=0,"approvedById"='read-legacy-admin',"approvedAt"=NOW() WHERE id=$1`,[revisionId]);
+          await db.query(`UPDATE "SaleCancellationSettlement" SET "currentApprovedRevisionId"=$2,
+            "retentionApprovedByUserId"='read-legacy-admin',"retentionApprovedAt"=NOW() WHERE id=$1`,[settlementId,revisionId]);
+          await db.query("COMMIT");
+        } catch (error) { await db.query("ROLLBACK"); throw error; }
+      }
+      await db.query(`INSERT INTO "SaleRefund" (id,"settlementId",amount,method,recipient,"idempotencyKey","requestedByUserId","updatedAt")
+        VALUES ($1::text,$2,$3,'CASH','Synthetic',$1::text,'read-legacy-admin',NOW())`,[`legacy-plan-${kind}`,settlementId,kind==="invalid"?101:7]);
+      if (kind === "approved-failed") {
+        await db.query(`INSERT INTO "SaleRefund"
+          (id,"settlementId",amount,method,recipient,status,"idempotencyKey","requestedByUserId","initiatedAt","failedAt","failureReason","updatedAt")
+          VALUES ('c5-historical-failed',$1,4,'CASH','Synthetic','FAILED','c5-historical-failed',
+            'read-legacy-admin',NOW(),NOW(),'Synthetic failure after initiation',NOW())`, [settlementId]);
+        continue;
+      }
+      if (kind==="ambiguous" || kind==="approved-ambiguous") {
+        await db.query(`INSERT INTO "SaleRefund"
+          (id,"settlementId",amount,method,recipient,status,"idempotencyKey","requestedByUserId","failedAt","failureReason","updatedAt")
+          VALUES ($2::text,$1,4,'CASH','Synthetic','FAILED',$2::text,
+            'read-legacy-admin',NOW(),'Synthetic uncertain initiation',NOW())`,[settlementId,`legacy-ambiguous-${kind}`]);
+          if (kind==="approved-ambiguous") {
+            await db.query(`INSERT INTO "SaleRefund"
+              (id,"settlementId",amount,method,recipient,status,"idempotencyKey","requestedByUserId",
+                "confirmedByUserId","initiatedAt","paidAt","updatedAt")
+              VALUES ('c4-legacy-paid',$1,2,'CASH','Synthetic','PAID','c4-legacy-paid',
+                'read-legacy-admin','read-legacy-admin',NOW(),NOW(),NOW())`,[settlementId]);
+          }
+        continue;
+      }
+      if (kind==="planned" || kind==="invalid" || kind==="approved-legacy") continue;
+      const refundId = `legacy-paid-${kind}`;
+      await db.query(`INSERT INTO "SaleRefund" (id,"settlementId",amount,method,recipient,status,"idempotencyKey","requestedByUserId",
+        "confirmedByUserId","initiatedAt","paidAt","updatedAt") VALUES ($1::text,$2,20,'CASH','Synthetic','PAID',$1::text,
+        'read-legacy-admin','read-legacy-admin',NOW(),NOW(),NOW())`,[refundId,settlementId]);
+      if (kind==="paid") continue;
+      await db.query(`INSERT INTO "SaleRefundReversal" (id,"refundId",amount,reason,"idempotencyKey","reversedByUserId","approvedByUserId")
+        VALUES ($1::text,$2,$3,'Synthetic',$1::text,'read-legacy-admin','read-legacy-admin')`,
+      [`legacy-reversal-${kind}`,refundId,kind==="partial"?8:20]);
+      await db.query('UPDATE "SaleRefund" SET status=$2 WHERE id=$1',[refundId,kind==="partial"?"PARTIALLY_REVERSED":"REVERSED"]);
+    }
+    const collectionBoundary = names.indexOf("20261201120000_add_collection_recording");
+    if (collectionBoundary !== 27) throw new Error("Expected the accepted 27-migration collection baseline.");
+    for (const name of names.slice(guardBoundary, collectionBoundary)) {
+      await mkdir(join(stage, "migrations", name));
+      await copyFile(join(source, name, "migration.sql"), join(stage, "migrations", name, "migration.sql"));
+    }
+    run(config);
+    await db.query(`
+      INSERT INTO "Employee" (id,"fullName","updatedAt") VALUES ('collection-legacy-employee','Historical collector',NOW());
+      INSERT INTO "Sale" (id,"billNumber","customerId","totalAmount","advancePayment","updatedAt")
+      VALUES ('collection-legacy-sale','9968','read-legacy-customer',100,0,NOW());
+      INSERT INTO "CollectionBatch" (id,"collectionDate","enteredByUserId") VALUES ('collection-legacy-batch','2000-01-01','read-legacy-admin');
+      INSERT INTO "Payment" (id,"saleId","collectionBatchId","collectedById",amount,"paymentDate","commissionAmount","updatedAt")
+      VALUES ('collection-legacy-payment','collection-legacy-sale','collection-legacy-batch','collection-legacy-employee',1,'2000-01-01',0.1,NOW());
+    `);
+    const restrictionMigration = names[collectionBoundary + 1];
+    if (restrictionMigration !== "20261201180000_add_sale_collection_restrictions") throw new Error("Expected the accepted 28-migration restriction baseline.");
+    const collectionMigration = names[collectionBoundary];
+    await mkdir(join(stage, "migrations", collectionMigration));
+    await copyFile(join(source, collectionMigration, "migration.sql"), join(stage, "migrations", collectionMigration, "migration.sql"));
+    run(config);
+    await db.query(`UPDATE "Sale" SET status='WRITTEN_OFF' WHERE id='collection-legacy-sale'`);
+    run("prisma7.config.ts");
+    const legacySale = await db.query(`
+      SELECT status::text, "collectionSuspendedAt",
+        (SELECT count(*)::int FROM "CollectionRestrictionEvent" WHERE "saleId"='collection-legacy-sale') AS events
+      FROM "Sale" WHERE id='collection-legacy-sale'
+    `);
+    if (JSON.stringify(legacySale.rows) !== JSON.stringify([{ status: "WRITTEN_OFF", collectionSuspendedAt: null, events: 0 }])) {
+      throw new Error("The restrictions migration changed or fabricated historical write-off evidence.");
+    }
+    const legacy = await db.query(`
+      SELECT p.amount::text, p.method, b.kind, b."requestKey" FROM "Payment" p JOIN "CollectionBatch" b
+      ON b.id=p."collectionBatchId" WHERE p.id='collection-legacy-payment'
+    `);
+    if (JSON.stringify(legacy.rows) !== JSON.stringify([{ amount: "1.00", method: null, kind: null, requestKey: null }])) {
+      throw new Error("The Collections migration changed historical collection evidence.");
+    }
+  } finally {
+    await rm(stage, { recursive: true, force: true });
+  }
+}

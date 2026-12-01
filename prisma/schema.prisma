@@ -1,4 +1,3 @@
-
 generator client {
   provider = "prisma-client"
   output   = "../src/generated/prisma"
@@ -43,22 +42,149 @@ enum CustomerPhoneType {
   ADDITIONAL
 }
 
+enum SaleCancellationStatus {
+  REQUESTED
+  APPROVED
+  SETTLEMENT_PENDING
+  COMPLETED
+  REJECTED
+  ABANDONED
+}
+
+enum SaleSettlementStatus {
+  DRAFT
+  PENDING_REFUND
+  PENDING_RETURN
+  READY
+  COMPLETED
+}
+
+enum SaleSettlementRevisionStatus {
+  DRAFT
+  APPROVED
+  DISCARDED
+}
+
+enum SaleSettlementCommandType {
+  VERIFY_REFUND_DESTINATION
+  APPROVE_REFUND_RETURN_EXCEPTION
+  CLAIM_REFUND_EXECUTION
+  CLAIM_REFUND_RECOVERY
+  MARK_REFUND_MOVEMENT_UNCERTAIN
+  VERIFY_REFUND_NO_MOVEMENT
+  CLOSE_FAILED_REFUND
+  CONFIRM_REFUND_DISBURSEMENT
+  CONFIRM_REFUND_RECOVERY
+  CLEAR_REFUND_RECOVERY
+  OPEN_REFUND_INCIDENT
+  REVIEW_REFUND_INCIDENT
+  RESOLVE_REFUND_INCIDENT
+  CORRECT_REFUND_REFERENCE
+  INITIALIZE
+  PROPOSE
+  APPROVE
+  AUTHORIZE_REFUND_RECIPIENT
+  CREATE_REFUND_PLAN
+  WITHDRAW_REFUND_PLAN
+  REPLACE_REFUND_PLAN
+  OPEN_AMENDMENT
+  APPROVE_AMENDMENT
+  DISCARD_AMENDMENT
+}
+
+enum SaleRefundMethod {
+  CASH
+  BANK_TRANSFER
+  CARD
+  CHEQUE
+  MOBILE_TRANSFER
+  OTHER
+}
+
+enum SaleRefundStatus {
+  PLANNED
+  INITIATED
+  PAID
+  FAILED
+  PARTIALLY_REVERSED
+  REVERSED
+  WITHDRAWN
+  SUPERSEDED
+}
+
+enum SaleRefundRecipientBasis {
+  SALE_CUSTOMER_SNAPSHOT
+  LINKED_CUSTOMER_CURRENT
+  AUTHORIZED_ALTERNATIVE
+}
+
+enum SaleReturnStatus {
+  REQUESTED
+  RECEIVED
+  INSPECTED
+  COMPLETED
+}
+
+enum SaleReturnDispositionType {
+  RETURNED_RESTOCKABLE
+  RETURNED_NOT_RESTOCKABLE
+  RETAINED_BY_CUSTOMER
+  MISSING_UNRESOLVED
+}
+
+enum SaleReturnPlanStatus {
+  DRAFT
+  CONFIRMED
+  VOIDED
+}
+
+enum SaleReturnPlanType {
+  RETURN_EXPECTED
+  RETAINED_BY_CUSTOMER
+  MISSING_UNRESOLVED
+}
+
+enum SaleReturnInspectionOutcome {
+  RESTOCKABLE
+  NOT_RESTOCKABLE
+}
+
+enum InventoryMovementType {
+  SALE_ISSUE
+  RETURN_RESTOCK
+  DELETION_RESTOCK
+  MANUAL_ADJUSTMENT
+  REVERSAL
+}
+
+enum InventoryMovementDirection {
+  IN
+  OUT
+}
+
 model Employee {
-  id          String   @id @default(cuid())
-  fullName    String
-  mobile      String?
-  address     String?
-  commissionRate Decimal @default(10.00) @db.Decimal(5, 2)
-  isActive    Boolean  @default(true)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id             String   @id @default(cuid())
+  fullName       String
+  mobile         String?
+  address        String?
+  commissionRate Decimal  @default(10.00) @db.Decimal(5, 2)
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
 
   user        User?
-  sales          Sale[]
-  collections    Payment[]
+  sales       Sale[]
+  collections Payment[]
 }
 
 model User {
+  collectionRestrictionEvents CollectionRestrictionEvent[]
+  initiatedRefundMovementAttempts RefundMovementAttempt[] @relation("RefundMovementInitiator")
+  assignedRefundMovementAttempts RefundMovementAttempt[] @relation("RefundMovementResponsible")
+  verifiedRefundDestinations RefundDestinationVerification[]
+  approvedRefundReturnExceptions RefundReturnException[]
+  assignedRefundMovementIncidents RefundMovementIncident[]
+  approvedRefundRecoveryClearances RefundRecoveryClearance[]
   id           String   @id @default(cuid())
   username     String   @unique
   passwordHash String
@@ -68,10 +194,45 @@ model User {
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
-  employee     Employee? @relation(fields: [employeeId], references: [id])
-  collectionBatches CollectionBatch[]
-  auditLogs AuditLog[]
-  importJobs ImportJob[]
+  employee                       Employee?                    @relation(fields: [employeeId], references: [id])
+  collectionBatches              CollectionBatch[]
+  auditLogs                      AuditLog[]
+  importJobs                     ImportJob[]
+  settlementSnapshots            SaleSettlementRevision[] @relation("SettlementSnapshotActor")
+  settlementProposals            SaleSettlementRevision[] @relation("SettlementProposalActor")
+  settlementApprovals            SaleSettlementRevision[] @relation("SettlementApprovalActor")
+  settlementAmendments           SaleSettlementRevision[] @relation("SettlementAmendmentActor")
+  settlementDiscards             SaleSettlementRevision[] @relation("SettlementDiscardActor")
+  settlementCommands             SaleSettlementCommand[]
+  requestedSaleCancellations     SaleCancellation[]           @relation("SaleCancellationRequestedBy")
+  approvedSaleCancellations      SaleCancellation[]           @relation("SaleCancellationApprovedBy")
+  rejectedSaleCancellations      SaleCancellation[]           @relation("SaleCancellationRejectedBy")
+  abandonedSaleCancellations     SaleCancellation[]           @relation("SaleCancellationAbandonedBy")
+  finalizedSaleCancellations     SaleCancellation[]           @relation("SaleCancellationFinalizedBy")
+  retainedSaleSettlements        SaleCancellationSettlement[] @relation("SaleSettlementRetentionApprovedBy")
+  completedSaleSettlements       SaleCancellationSettlement[] @relation("SaleSettlementCompletedBy")
+  authorizedRefundRecipients     SaleRefundRecipientAuthorization[]
+  endedRefundPlans               SaleRefund[] @relation("SaleRefundTerminalActor")
+  requestedSaleRefunds           SaleRefund[]                 @relation("SaleRefundRequestedBy")
+  confirmedSaleRefunds           SaleRefund[]                 @relation("SaleRefundConfirmedBy")
+  reversedSaleRefunds            SaleRefundReversal[]         @relation("SaleRefundReversedBy")
+  approvedSaleRefundReversals    SaleRefundReversal[]         @relation("SaleRefundReversalApprovedBy")
+  requestedSaleReturns           SaleReturn[]                 @relation("SaleReturnRequestedBy")
+  receivedSaleReturns            SaleReturn[]                 @relation("SaleReturnReceivedBy")
+  inspectedSaleReturns           SaleReturn[]                 @relation("SaleReturnInspectedBy")
+  completedSaleReturns           SaleReturn[]                 @relation("SaleReturnCompletedBy")
+  approvedSaleReturnDispositions SaleReturnDisposition[]      @relation("SaleReturnDispositionApprovedBy")
+  plannedSaleReturnItems         SaleReturnPlanItem[]         @relation("SaleReturnPlanItemPlannedBy")
+  confirmedSaleReturnItems       SaleReturnPlanItem[]         @relation("SaleReturnPlanItemConfirmedBy")
+  voidedSaleReturnItems          SaleReturnPlanItem[]         @relation("SaleReturnPlanItemVoidedBy")
+  approvedSaleReturnPlanItems    SaleReturnPlanItem[]         @relation("SaleReturnPlanItemApprovedBy")
+  receivedSaleReturnBatches      SaleReturnReceipt[]          @relation("SaleReturnReceiptReceivedBy")
+  finalizedSaleReturnReceipts    SaleReturnReceipt[]          @relation("SaleReturnReceiptFinalizedBy")
+  inspectedSaleReturnBatches     SaleReturnInspection[]       @relation("SaleReturnInspectionInspectedBy")
+  finalizedSaleReturnInspections SaleReturnInspection[]       @relation("SaleReturnInspectionFinalizedBy")
+  inventoryMovements             InventoryMovement[]          @relation("InventoryMovementActor")
+  deletedSaleTombstones          SaleDeletionTombstone[]      @relation("SaleDeletionDeletedBy")
+  approvedSaleTombstones         SaleDeletionTombstone[]      @relation("SaleDeletionApprovedBy")
 }
 
 model Customer {
@@ -110,72 +271,103 @@ model ProductCategory {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  products  Product[]
+  products Product[]
 }
 
-
 model Brand {
-  id           String         @id @default(cuid())
-  name         String         @unique
-  createdAt    DateTime       @default(now())
-  updatedAt    DateTime       @updatedAt
+  id        String   @id @default(cuid())
+  name      String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   productBrands ProductBrand[]
 }
 
 model Product {
-  id             String   @id @default(cuid())
-  name           String
-  description    String?  @db.Text
-  price          Decimal  @db.Decimal(12, 2)
-  stockQuantity  Int      @default(0)
-  isActive       Boolean  @default(true)
-  categoryId     String
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  id            String   @id @default(cuid())
+  name          String
+  description   String?  @db.Text
+  price         Decimal  @db.Decimal(12, 2)
+  stockQuantity Int      @default(0)
+  isActive      Boolean  @default(true)
+  categoryId    String
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 
-  category       ProductCategory @relation(fields: [categoryId], references: [id])
-  productBrands  ProductBrand[]
-  saleItems      SaleItem[]
+  category           ProductCategory     @relation(fields: [categoryId], references: [id])
+  productBrands      ProductBrand[]
+  saleItems          SaleItem[]
+  inventoryMovements InventoryMovement[]
 }
 
 model ProductBrand {
-  id             String   @id @default(cuid())
-  productId      String
-  brandId        String
-  price          Decimal  @db.Decimal(12, 2)
-  stockQuantity  Int      @default(0)
-  isActive       Boolean  @default(true)
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  id            String   @id @default(cuid())
+  productId     String
+  brandId       String
+  price         Decimal  @db.Decimal(12, 2)
+  stockQuantity Int      @default(0)
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 
-  product        Product  @relation(fields: [productId], references: [id])
-  brand          Brand    @relation(fields: [brandId], references: [id])
-  saleItems      SaleItem[]
+  product            Product             @relation(fields: [productId], references: [id])
+  brand              Brand               @relation(fields: [brandId], references: [id])
+  saleItems          SaleItem[]
+  inventoryMovements InventoryMovement[]
 
   @@unique([productId, brandId])
   @@index([brandId])
 }
 
 model Sale {
-  id               String     @id @default(cuid())
-  billNumber       String     @unique
-  customerId       String
-  salesEmployeeId  String?
-  saleDate         DateTime   @default(now())
-  totalAmount      Decimal    @db.Decimal(12, 2)
-  advancePayment   Decimal    @default(0) @db.Decimal(12, 2)
-  notes            String?    @db.Text
-  status           SaleStatus @default(ACTIVE)
-  createdAt        DateTime   @default(now())
-  updatedAt        DateTime   @updatedAt
+  collectionSuspendedAt DateTime?
+  collectionRestrictionEvents CollectionRestrictionEvent[]
+  id              String     @id @default(cuid())
+  billNumber      String     @unique
+  customerId      String
+  salesEmployeeId String?
+  saleDate        DateTime   @default(now())
+  totalAmount     Decimal    @db.Decimal(12, 2)
+  advancePayment  Decimal    @default(0) @db.Decimal(12, 2)
+  notes           String?    @db.Text
+  status          SaleStatus @default(ACTIVE)
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
 
-  customer         Customer   @relation(fields: [customerId], references: [id])
-  customerSnapshot SaleCustomerSnapshot?
-  salesEmployee    Employee?  @relation(fields: [salesEmployeeId], references: [id])
-  items            SaleItem[]
-  installments     Installment[]
-  payments         Payment[]
+  customer           Customer              @relation(fields: [customerId], references: [id])
+  customerSnapshot   SaleCustomerSnapshot?
+  salesEmployee      Employee?             @relation(fields: [salesEmployeeId], references: [id])
+  items              SaleItem[]
+  installments       Installment[]
+  payments           Payment[]
+  cancellations      SaleCancellation[]
+  inventoryMovements InventoryMovement[]
+}
+
+enum CollectionRestrictionAction {
+  SUSPEND
+  RESUME
+  WRITE_OFF
+}
+
+model CollectionRestrictionEvent {
+  id String @id @default(cuid())
+  saleId String
+  actorId String
+  action CollectionRestrictionAction
+  reason String @db.VarChar(80)
+  explanation String @db.VarChar(2000)
+  outstanding Decimal @db.Decimal(12, 2)
+  writtenOffAmount Decimal? @db.Decimal(12, 2)
+  snapshot Json
+  requestKey String @db.VarChar(36)
+  digest String @db.VarChar(64)
+  createdAt DateTime @default(now())
+  sale Sale @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  actor User @relation(fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@unique([actorId, requestKey])
+  @@index([saleId, createdAt])
 }
 
 model SaleItem {
@@ -189,14 +381,718 @@ model SaleItem {
   lineTotal      Decimal  @db.Decimal(12, 2)
   createdAt      DateTime @default(now())
 
-  sale           Sale          @relation(fields: [saleId], references: [id])
-  product        Product       @relation(fields: [productId], references: [id])
-  productBrand   ProductBrand? @relation(fields: [productBrandId], references: [id])
+  sale               Sale                    @relation(fields: [saleId], references: [id])
+  product            Product                 @relation(fields: [productId], references: [id])
+  productBrand       ProductBrand?           @relation(fields: [productBrandId], references: [id])
+  returnDispositions SaleReturnDisposition[]
+  returnPlanItems    SaleReturnPlanItem[]
+  returnReceiptItems SaleReturnReceiptItem[]
+  inventoryMovements InventoryMovement[]
+}
+
+model SaleCancellation {
+  id                    String                 @id @default(cuid())
+  saleId                String
+  status                SaleCancellationStatus @default(REQUESTED)
+  reason                String                 @db.Text
+  requestedByUserId     String
+  approvedByUserId      String?
+  approvedAt            DateTime?
+  rejectedByUserId      String?
+  rejectedAt            DateTime?
+  rejectionReason       String?                @db.Text
+  abandonedByUserId     String?
+  abandonedAt           DateTime?
+  abandonmentReason     String?                @db.Text
+  finalizedByUserId     String?
+  finalizedAt           DateTime?
+  originalSaleStatus    SaleStatus
+  originalSaleUpdatedAt DateTime
+  grossReceivedSnapshot Decimal                @db.Decimal(12, 2)
+  createdAt             DateTime               @default(now())
+  updatedAt             DateTime               @updatedAt
+
+  sale          Sale                        @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  requestedBy   User                        @relation("SaleCancellationRequestedBy", fields: [requestedByUserId], references: [id], onDelete: Restrict)
+  approvedBy    User?                       @relation("SaleCancellationApprovedBy", fields: [approvedByUserId], references: [id], onDelete: Restrict)
+  rejectedBy    User?                       @relation("SaleCancellationRejectedBy", fields: [rejectedByUserId], references: [id], onDelete: Restrict)
+  abandonedBy   User?                       @relation("SaleCancellationAbandonedBy", fields: [abandonedByUserId], references: [id], onDelete: Restrict)
+  finalizedBy   User?                       @relation("SaleCancellationFinalizedBy", fields: [finalizedByUserId], references: [id], onDelete: Restrict)
+  settlement    SaleCancellationSettlement?
+  productReturn SaleReturn?
+
+  @@index([saleId, createdAt])
+  @@index([status, createdAt])
+}
+
+model SaleCancellationSettlement {
+  id                        String               @id @default(cuid())
+  cancellationId            String               @unique
+  status                    SaleSettlementStatus @default(DRAFT)
+  grossReceived             Decimal              @db.Decimal(12, 2)
+  approvedRetainedAmount    Decimal              @default(0) @db.Decimal(12, 2)
+  retentionReason           String?              @db.Text
+  retentionApprovedByUserId String?
+  retentionApprovedAt       DateTime?
+  completedByUserId         String?
+  completedAt               DateTime?
+  createdAt                 DateTime             @default(now())
+  updatedAt                 DateTime             @updatedAt
+  currentApprovedRevisionId String?              @unique
+  currentApprovedRevision   SaleSettlementRevision? @relation("CurrentSettlementRevision", fields: [currentApprovedRevisionId], references: [id], onDelete: Restrict)
+  revisions                 SaleSettlementRevision[] @relation("SettlementRevisions")
+
+  cancellation        SaleCancellation        @relation(fields: [cancellationId], references: [id], onDelete: Restrict)
+  retentionApprovedBy User?                   @relation("SaleSettlementRetentionApprovedBy", fields: [retentionApprovedByUserId], references: [id], onDelete: Restrict)
+  completedBy         User?                   @relation("SaleSettlementCompletedBy", fields: [completedByUserId], references: [id], onDelete: Restrict)
+  reservationEpoch    BigInt @default(0)
+  refundRecipientAuthorizations SaleRefundRecipientAuthorization[]
+  refunds             SaleRefund[]
+  returnPlanItems     SaleReturnPlanItem[]
+  returnDispositions  SaleReturnDisposition[]
+
+  @@index([status, updatedAt])
+}
+
+model SaleSettlementRevision {
+  id                       String @id @default(cuid())
+  settlementId             String
+  revisionNumber           Int
+  predecessorId            String?
+  status                   SaleSettlementRevisionStatus @default(DRAFT)
+  version                  Int @default(1)
+  advanceSnapshot          Decimal @db.Decimal(12, 2)
+  postedSnapshot           Decimal @db.Decimal(12, 2)
+  grossSnapshot            Decimal @db.Decimal(12, 2)
+  financialEvidence        Json
+  financialDigest          String @db.VarChar(64)
+  capturedById             String
+  capturedAt               DateTime @default(now())
+  proposedRetainedAmount   Decimal @default(0) @db.Decimal(12, 2)
+  proposedReason           String? @db.Text
+  proposedReference        String? @db.VarChar(200)
+  proposedById             String
+  proposedAt               DateTime @default(now())
+  approvedRetainedAmount   Decimal? @db.Decimal(12, 2)
+  approvedReason           String? @db.Text
+  approvedReference        String? @db.VarChar(200)
+  approvedById             String?
+  approvedAt               DateTime?
+  amendmentReason          String? @db.Text
+  amendmentRequestedById   String?
+  amendmentRequestedAt     DateTime?
+  discardReason            String? @db.Text
+  discardedById            String?
+  discardedAt              DateTime?
+  createdAt                DateTime @default(now())
+  updatedAt                DateTime @updatedAt
+
+  settlement SaleCancellationSettlement @relation("SettlementRevisions", fields: [settlementId], references: [id], onDelete: Restrict)
+  currentFor SaleCancellationSettlement? @relation("CurrentSettlementRevision")
+  predecessor SaleSettlementRevision? @relation("SettlementLineage", fields: [predecessorId], references: [id], onDelete: Restrict)
+  successors SaleSettlementRevision[] @relation("SettlementLineage")
+  capturedBy User @relation("SettlementSnapshotActor", fields: [capturedById], references: [id], onDelete: Restrict)
+  proposedBy User @relation("SettlementProposalActor", fields: [proposedById], references: [id], onDelete: Restrict)
+  approvedBy User? @relation("SettlementApprovalActor", fields: [approvedById], references: [id], onDelete: Restrict)
+  amendmentRequestedBy User? @relation("SettlementAmendmentActor", fields: [amendmentRequestedById], references: [id], onDelete: Restrict)
+  discardedBy User? @relation("SettlementDiscardActor", fields: [discardedById], references: [id], onDelete: Restrict)
+  commands SaleSettlementCommand[]
+
+  refundPlans SaleRefund[] @relation("RefundApprovedRevision")
+  supersededRefundPlans SaleRefund[] @relation("RefundSupersedingRevision")
+  refundRecipientAuthorizations SaleRefundRecipientAuthorization[]
+  scopedCommands SaleSettlementCommand[] @relation("SettlementCommandScopedRevision")
+  predecessorCommands SaleSettlementCommand[] @relation("SettlementCommandPredecessor")
+
+  @@unique([settlementId, id])
+  @@unique([settlementId, revisionNumber])
+  @@index([predecessorId])
+}
+
+model SaleSettlementCommand {
+  id              String @id @default(cuid())
+  operation       SaleSettlementCommandType
+  actorId         String
+  revisionId      String
+  expectedVersion Int?
+  resultVersion   Int
+  idempotencyKey  String @unique @db.VarChar(100)
+  payloadDigest   String @db.VarChar(64)
+  createdAt       DateTime @default(now())
+  actor           User @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  revision        SaleSettlementRevision @relation(fields: [revisionId], references: [id], onDelete: Restrict)
+
+  settlementId String?
+  targetRefundId String?
+  resultRefundId String?
+  recipientAuthorizationId String?
+  predecessorRevisionId String?
+  expectedRefundVersion Int?
+  resultRefundVersion Int?
+  movementAttemptId String?
+  movementIncidentId String?
+  resultVerificationId String?
+  expectedMovementVersion Int?
+  resultMovementVersion Int?
+  movementEvidence Json?
+  destinationVerification RefundDestinationVerification?
+  movementAttempt RefundMovementAttempt? @relation(fields: [targetRefundId, movementAttemptId], references: [refundId, id], onDelete: Restrict)
+  movementIncident RefundMovementIncident? @relation(fields: [targetRefundId, movementIncidentId], references: [refundId, id], onDelete: Restrict)
+  movementReference RefundMovementReference?
+  returnException RefundReturnException?
+  recoveryClearance RefundRecoveryClearance?
+
+  scopedRevision SaleSettlementRevision? @relation("SettlementCommandScopedRevision", fields: [settlementId, revisionId], references: [settlementId, id], onDelete: Restrict, map: "SettlementCommand_scoped_revision_fkey")
+  predecessorRevision SaleSettlementRevision? @relation("SettlementCommandPredecessor", fields: [settlementId, predecessorRevisionId], references: [settlementId, id], onDelete: Restrict, map: "SettlementCommand_predecessor_fkey")
+  targetRefund SaleRefund? @relation("SettlementCommandTargetRefund", fields: [settlementId, revisionId, targetRefundId], references: [settlementId, approvedRevisionId, id], onDelete: Restrict, map: "SettlementCommand_target_refund_fkey")
+  resultRefund SaleRefund? @relation("SettlementCommandResultRefund", fields: [settlementId, revisionId, resultRefundId], references: [settlementId, approvedRevisionId, id], onDelete: Restrict, map: "SettlementCommand_result_refund_fkey")
+  recipientAuthorization SaleRefundRecipientAuthorization? @relation(fields: [settlementId, revisionId, recipientAuthorizationId], references: [settlementId, approvedRevisionId, id], onDelete: Restrict, map: "SettlementCommand_recipient_auth_fkey")
+
+  @@index([revisionId])
+}
+
+model SaleRefund {
+  id                String           @id @default(cuid())
+  settlementId      String
+  amount            Decimal          @db.Decimal(12, 2)
+  method            SaleRefundMethod
+  recipient         String           @db.VarChar(200)
+  reference         String?          @db.VarChar(200)
+  status            SaleRefundStatus @default(PLANNED)
+  idempotencyKey    String           @unique @db.VarChar(64)
+  requestedByUserId String
+  confirmedByUserId String?
+  plannedAt         DateTime         @default(now())
+  initiatedAt       DateTime?
+  paidAt            DateTime?
+  failedAt          DateTime?
+  failureReason     String?          @db.Text
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+
+  settlement  SaleCancellationSettlement @relation(fields: [settlementId], references: [id], onDelete: Restrict)
+  requestedBy User                       @relation("SaleRefundRequestedBy", fields: [requestedByUserId], references: [id], onDelete: Restrict)
+  confirmedBy User?                      @relation("SaleRefundConfirmedBy", fields: [confirmedByUserId], references: [id], onDelete: Restrict)
+  reversals   SaleRefundReversal[]
+
+  approvedRevisionId String?
+  purpose String? @db.Text
+  version Int?
+  recipientBasis SaleRefundRecipientBasis?
+  authorizedPlanIntentId String? @db.VarChar(100)
+  recipientAuthorizationId String? @unique
+  terminalByUserId String?
+  terminalAt DateTime?
+  terminalReason String? @db.Text
+  supersededByRevisionId String?
+  replacesRefundId String? @unique
+
+  approvedRevision SaleSettlementRevision? @relation("RefundApprovedRevision", fields: [settlementId, approvedRevisionId], references: [settlementId, id], onDelete: Restrict, map: "SaleRefund_approved_revision_fkey")
+  supersededByRevision SaleSettlementRevision? @relation("RefundSupersedingRevision", fields: [settlementId, supersededByRevisionId], references: [settlementId, id], onDelete: Restrict, map: "SaleRefund_superseding_revision_fkey")
+  recipientAuthorization SaleRefundRecipientAuthorization? @relation(fields: [settlementId, approvedRevisionId, recipientAuthorizationId], references: [settlementId, approvedRevisionId, id], onDelete: Restrict, map: "SaleRefund_recipient_auth_fkey")
+  terminalBy User? @relation("SaleRefundTerminalActor", fields: [terminalByUserId], references: [id], onDelete: Restrict)
+  replacesRefund SaleRefund? @relation("RefundReplacement", fields: [settlementId, approvedRevisionId, replacesRefundId], references: [settlementId, approvedRevisionId, id], onDelete: Restrict, map: "SaleRefund_replaces_refund_fkey")
+  replacementRefunds SaleRefund[] @relation("RefundReplacement")
+  targetedByCommands SaleSettlementCommand[] @relation("SettlementCommandTargetRefund")
+  returnedByCommands SaleSettlementCommand[] @relation("SettlementCommandResultRefund")
+  movementAttempts RefundMovementAttempt[]
+  destinationVerifications RefundDestinationVerification[]
+  returnExceptions RefundReturnException[]
+  movementIncidents RefundMovementIncident[]
+
+  @@unique([settlementId, approvedRevisionId, id], map: "SaleRefund_revision_scope_key")
+  @@index([settlementId, approvedRevisionId, status], map: "SaleRefund_revision_status_idx")
+  @@index([settlementId, status])
+  @@index([paidAt])
+}
+
+model SaleRefundRecipientAuthorization {
+  id String @id @default(cuid())
+  settlementId String
+  approvedRevisionId String
+  planIntentId String @db.VarChar(100)
+  intentVersion Int
+  intentDigest String @db.VarChar(64)
+  recipient String @db.VarChar(200)
+  amount Decimal @db.Decimal(12, 2)
+  method SaleRefundMethod
+  reason String @db.Text
+  authorizedByUserId String
+  authorizedAt DateTime @default(now())
+
+  settlement SaleCancellationSettlement @relation(fields: [settlementId], references: [id], onDelete: Restrict)
+  approvedRevision SaleSettlementRevision @relation(fields: [settlementId, approvedRevisionId], references: [settlementId, id], onDelete: Restrict, map: "RefundRecipientAuthorization_approved_revision_fkey")
+  authorizedBy User @relation(fields: [authorizedByUserId], references: [id], onDelete: Restrict)
+  consumingPlans SaleRefund[]
+  commands SaleSettlementCommand[]
+
+  @@unique([settlementId, approvedRevisionId, id], map: "RefundRecipientAuthorization_scope_key")
+  @@unique([settlementId, approvedRevisionId, planIntentId], map: "RefundRecipientAuthorization_intent_key")
+}
+
+model SaleRefundReversal {
+  id               String   @id @default(cuid())
+  refundId         String
+  amount           Decimal  @db.Decimal(12, 2)
+  reason           String   @db.Text
+  reference        String?  @db.VarChar(200)
+  idempotencyKey   String   @unique @db.VarChar(64)
+  reversedByUserId String
+  approvedByUserId String
+  reversedAt       DateTime @default(now())
+  createdAt        DateTime @default(now())
+  movementAttemptId String? @unique
+  movementAttempt RefundMovementAttempt? @relation(fields: [refundId, movementAttemptId], references: [refundId, id], onDelete: Restrict)
+  clearance RefundRecoveryClearance?
+
+  refund     SaleRefund @relation(fields: [refundId], references: [id], onDelete: Restrict)
+  reversedBy User       @relation("SaleRefundReversedBy", fields: [reversedByUserId], references: [id], onDelete: Restrict)
+  approvedBy User       @relation("SaleRefundReversalApprovedBy", fields: [approvedByUserId], references: [id], onDelete: Restrict)
+
+  @@index([refundId, reversedAt])
+  @@unique([refundId, id])
+}
+
+enum RefundMovementDirection {
+  FORWARD
+  RECOVERY
+}
+
+enum RefundMovementAttemptStatus {
+  OPEN
+  UNCERTAIN
+  VERIFIED_NO_MOVEMENT
+  CONFIRMED
+}
+
+enum RefundReferenceKind {
+  SYSTEM_CASH
+  PHYSICAL_CASH
+  BANK
+}
+
+enum RefundMovementIncidentKind {
+  INCORRECT_RECIPIENT
+  INCORRECT_DESTINATION
+  UNEXPECTED_AMOUNT
+  CONFLICTING_REFERENCE
+  DISPUTED_MOVEMENT
+}
+
+enum RefundMovementIncidentStatus {
+  OPEN
+  UNDER_REVIEW
+  RESOLVED
+}
+
+enum RefundMovementIncidentScope {
+  REFUND
+  SETTLEMENT
+}
+
+model RefundOriginAccount {
+  id String @id @default(cuid())
+  channelKey String @db.VarChar(100)
+  protectedAccountKey String @db.VarChar(160)
+  maskedLabel String @db.VarChar(100)
+  active Boolean @default(false)
+  namespaces RefundReferenceNamespace[]
+  verifications RefundDestinationVerification[]
+
+  @@unique([channelKey, protectedAccountKey])
+}
+
+model RefundReferenceNamespace {
+  id String @id @default(cuid())
+  kind RefundReferenceKind
+  issuerKey String @db.VarChar(100)
+  scopeKey String @db.VarChar(100)
+  originatingAccountId String?
+  originatingAccount RefundOriginAccount? @relation(fields: [originatingAccountId], references: [id], onDelete: Restrict)
+  active Boolean @default(false)
+  claims RefundMovementReference[]
+
+  @@unique([kind, issuerKey, scopeKey])
+}
+
+model RefundMovementAttempt {
+  id String @id @default(cuid())
+  settlementId String
+  approvedRevisionId String
+  refundId String
+  direction RefundMovementDirection
+  sequence Int
+  version Int @default(1)
+  status RefundMovementAttemptStatus @default(OPEN)
+  exactAmount Decimal @db.Decimal(12, 2)
+  method SaleRefundMethod
+  initiatedById String
+  initiatedAt DateTime @default(now())
+  responsibleAdminId String
+  followUpDueAt DateTime?
+  destinationVerificationId String? @unique
+  returnExceptionId String? @unique
+  refund SaleRefund @relation(fields: [settlementId, approvedRevisionId, refundId], references: [settlementId, approvedRevisionId, id], onDelete: Restrict)
+  initiatedBy User @relation("RefundMovementInitiator", fields: [initiatedById], references: [id], onDelete: Restrict)
+  responsibleAdmin User @relation("RefundMovementResponsible", fields: [responsibleAdminId], references: [id], onDelete: Restrict)
+  destinationVerification RefundDestinationVerification? @relation(fields: [refundId, destinationVerificationId], references: [refundId, id], onDelete: Restrict)
+  returnException RefundReturnException? @relation(fields: [refundId, returnExceptionId], references: [refundId, id], onDelete: Restrict)
+  references RefundMovementReference[]
+  incidents RefundMovementIncident[]
+  recoveries SaleRefundReversal[]
+  commands SaleSettlementCommand[]
+
+  @@unique([refundId, direction, sequence])
+  @@unique([refundId, id])
+  @@index([settlementId, status])
+}
+
+model RefundDestinationVerification {
+  id String @id @default(cuid())
+  settlementId String
+  approvedRevisionId String
+  refundId String
+  forwardSequence Int
+  originatingAccountId String
+  destinationIdentityToken String @db.VarChar(160)
+  tokenVersion Int
+  maskedDestination String @db.VarChar(80)
+  beneficiaryDisplay String @db.VarChar(200)
+  verificationMethod String @db.VarChar(120)
+  verifiedById String
+  verifiedAt DateTime @default(now())
+  evidenceLocator String @db.VarChar(200)
+  commandId String @unique
+  refund SaleRefund @relation(fields: [settlementId, approvedRevisionId, refundId], references: [settlementId, approvedRevisionId, id], onDelete: Restrict)
+  originatingAccount RefundOriginAccount @relation(fields: [originatingAccountId], references: [id], onDelete: Restrict)
+  verifiedBy User @relation(fields: [verifiedById], references: [id], onDelete: Restrict)
+  command SaleSettlementCommand @relation(fields: [commandId], references: [id], onDelete: Restrict)
+  attempts RefundMovementAttempt[]
+
+  @@unique([refundId, id])
+  @@index([refundId, forwardSequence, verifiedAt])
+}
+
+model RefundMovementReference {
+  id String @id @default(cuid())
+  attemptId String
+  namespaceId String
+  canonicalReference String @db.VarChar(200)
+  originalReference String @db.VarChar(200)
+  commandId String @unique
+  attempt RefundMovementAttempt @relation(fields: [attemptId], references: [id], onDelete: Restrict)
+  namespace RefundReferenceNamespace @relation(fields: [namespaceId], references: [id], onDelete: Restrict)
+  command SaleSettlementCommand @relation(fields: [commandId], references: [id], onDelete: Restrict)
+
+  @@unique([namespaceId, canonicalReference])
+  @@index([attemptId])
+}
+
+model RefundReturnException {
+  id String @id @default(cuid())
+  settlementId String
+  approvedRevisionId String
+  refundId String
+  forwardSequence Int
+  scopeDigest String @db.VarChar(64)
+  unresolvedItemEvidence Json
+  reason String @db.Text
+  evidenceLocator String @db.VarChar(200)
+  approvedById String
+  approvedBy User @relation(fields: [approvedById], references: [id], onDelete: Restrict)
+  approvedAt DateTime @default(now())
+  commandId String @unique
+  refund SaleRefund @relation(fields: [settlementId, approvedRevisionId, refundId], references: [settlementId, approvedRevisionId, id], onDelete: Restrict)
+  attempts RefundMovementAttempt[]
+  command SaleSettlementCommand @relation(fields: [commandId], references: [id], onDelete: Restrict)
+
+  @@unique([refundId, id])
+  @@index([refundId, forwardSequence])
+}
+
+model RefundMovementIncident {
+  id String @id @default(cuid())
+  settlementId String
+  approvedRevisionId String
+  refundId String
+  relatedAttemptId String?
+  kind RefundMovementIncidentKind
+  version Int @default(1)
+  status RefundMovementIncidentStatus @default(OPEN)
+  blockScope RefundMovementIncidentScope
+  responsibleAdminId String
+  responsibleAdmin User @relation(fields: [responsibleAdminId], references: [id], onDelete: Restrict)
+  followUpDueAt DateTime
+  refund SaleRefund @relation(fields: [settlementId, approvedRevisionId, refundId], references: [settlementId, approvedRevisionId, id], onDelete: Restrict)
+  relatedAttempt RefundMovementAttempt? @relation(fields: [refundId, relatedAttemptId], references: [refundId, id], onDelete: Restrict)
+  commands SaleSettlementCommand[]
+
+  @@unique([refundId, id])
+  @@index([settlementId, status])
+}
+
+model RefundRecoveryClearance {
+  id String @id @default(cuid())
+  refundId String
+  reversalId String @unique
+  approvedById String
+  approvedBy User @relation(fields: [approvedById], references: [id], onDelete: Restrict)
+  approvedAt DateTime @default(now())
+  commandId String @unique
+  evidenceLocator String @db.VarChar(200)
+  reason String @db.Text
+  reversal SaleRefundReversal @relation(fields: [refundId, reversalId], references: [refundId, id], onDelete: Restrict)
+  command SaleSettlementCommand @relation(fields: [commandId], references: [id], onDelete: Restrict)
+
+  @@unique([refundId, reversalId])
+}
+
+model SaleReturn {
+  id                String           @id @default(cuid())
+  cancellationId    String           @unique
+  status            SaleReturnStatus @default(REQUESTED)
+  requestedByUserId String
+  receivedByUserId  String?
+  receivedAt        DateTime?
+  inspectedByUserId String?
+  inspectedAt       DateTime?
+  completedByUserId String?
+  completedAt       DateTime?
+  notes             String?          @db.Text
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+
+  cancellation SaleCancellation        @relation(fields: [cancellationId], references: [id], onDelete: Restrict)
+  requestedBy  User                    @relation("SaleReturnRequestedBy", fields: [requestedByUserId], references: [id], onDelete: Restrict)
+  receivedBy   User?                   @relation("SaleReturnReceivedBy", fields: [receivedByUserId], references: [id], onDelete: Restrict)
+  inspectedBy  User?                   @relation("SaleReturnInspectedBy", fields: [inspectedByUserId], references: [id], onDelete: Restrict)
+  completedBy  User?                   @relation("SaleReturnCompletedBy", fields: [completedByUserId], references: [id], onDelete: Restrict)
+  dispositions SaleReturnDisposition[]
+  planItems    SaleReturnPlanItem[]
+  receipts     SaleReturnReceipt[]
+  inspections  SaleReturnInspection[]
+
+  @@index([status, updatedAt])
+}
+
+model SaleReturnPlanItem {
+  id                     String               @id @default(cuid())
+  saleReturnId           String
+  saleItemId             String
+  status                 SaleReturnPlanStatus @default(DRAFT)
+  type                   SaleReturnPlanType
+  quantity               Int
+  reason                 String?              @db.Text
+  settlementId           String?
+  approvedByUserId       String?
+  approvedAt             DateTime?
+  plannedByUserId        String
+  confirmedByUserId      String?
+  confirmedAt            DateTime?
+  voidedByUserId         String?
+  voidedAt               DateTime?
+  voidReason             String?              @db.Text
+  idempotencyKey         String               @unique @db.VarChar(100)
+  payloadDigest          String               @db.VarChar(64)
+  originalProductId      String
+  originalProductBrandId String?
+  originalProductName    String
+  originalBrandName      String?
+  createdAt              DateTime             @default(now())
+  updatedAt              DateTime             @updatedAt
+
+  saleReturn  SaleReturn                  @relation(fields: [saleReturnId], references: [id], onDelete: Restrict)
+  saleItem    SaleItem                    @relation(fields: [saleItemId], references: [id], onDelete: Restrict)
+  settlement  SaleCancellationSettlement? @relation(fields: [settlementId], references: [id], onDelete: Restrict)
+  approvedBy  User?                       @relation("SaleReturnPlanItemApprovedBy", fields: [approvedByUserId], references: [id], onDelete: Restrict)
+  plannedBy   User                        @relation("SaleReturnPlanItemPlannedBy", fields: [plannedByUserId], references: [id], onDelete: Restrict)
+  confirmedBy User?                       @relation("SaleReturnPlanItemConfirmedBy", fields: [confirmedByUserId], references: [id], onDelete: Restrict)
+  voidedBy    User?                       @relation("SaleReturnPlanItemVoidedBy", fields: [voidedByUserId], references: [id], onDelete: Restrict)
+  disposition SaleReturnDisposition?
+
+  @@index([saleReturnId, saleItemId])
+  @@index([saleItemId, status])
+}
+
+model SaleReturnReceipt {
+  id                String    @id @default(cuid())
+  saleReturnId      String
+  receivedByUserId  String
+  receivedAt        DateTime
+  reference         String?   @db.VarChar(200)
+  notes             String?   @db.Text
+  idempotencyKey    String    @unique @db.VarChar(100)
+  payloadDigest     String    @db.VarChar(64)
+  finalizedByUserId String?
+  finalizedAt       DateTime?
+  createdAt         DateTime  @default(now())
+
+  saleReturn  SaleReturn              @relation(fields: [saleReturnId], references: [id], onDelete: Restrict)
+  receivedBy  User                    @relation("SaleReturnReceiptReceivedBy", fields: [receivedByUserId], references: [id], onDelete: Restrict)
+  finalizedBy User?                   @relation("SaleReturnReceiptFinalizedBy", fields: [finalizedByUserId], references: [id], onDelete: Restrict)
+  items       SaleReturnReceiptItem[]
+
+  @@index([saleReturnId, receivedAt])
+}
+
+model SaleReturnReceiptItem {
+  id                     String   @id @default(cuid())
+  receiptId              String
+  saleItemId             String
+  quantity               Int
+  originalProductId      String
+  originalProductBrandId String?
+  originalProductName    String
+  originalBrandName      String?
+  idempotencyKey         String   @unique @db.VarChar(100)
+  payloadDigest          String   @db.VarChar(64)
+  createdAt              DateTime @default(now())
+
+  receipt     SaleReturnReceipt          @relation(fields: [receiptId], references: [id], onDelete: Restrict)
+  saleItem    SaleItem                   @relation(fields: [saleItemId], references: [id], onDelete: Restrict)
+  inspections SaleReturnInspectionItem[]
+
+  @@index([receiptId, saleItemId])
+  @@index([saleItemId])
+}
+
+model SaleReturnInspection {
+  id                String    @id @default(cuid())
+  saleReturnId      String
+  inspectedByUserId String
+  inspectedAt       DateTime
+  notes             String?   @db.Text
+  idempotencyKey    String    @unique @db.VarChar(100)
+  payloadDigest     String    @db.VarChar(64)
+  finalizedByUserId String?
+  finalizedAt       DateTime?
+  createdAt         DateTime  @default(now())
+
+  saleReturn  SaleReturn                 @relation(fields: [saleReturnId], references: [id], onDelete: Restrict)
+  inspectedBy User                       @relation("SaleReturnInspectionInspectedBy", fields: [inspectedByUserId], references: [id], onDelete: Restrict)
+  finalizedBy User?                      @relation("SaleReturnInspectionFinalizedBy", fields: [finalizedByUserId], references: [id], onDelete: Restrict)
+  items       SaleReturnInspectionItem[]
+
+  @@index([saleReturnId, inspectedAt])
+}
+
+model SaleReturnInspectionItem {
+  id               String                      @id @default(cuid())
+  inspectionId     String
+  receiptItemId    String
+  quantity         Int
+  outcome          SaleReturnInspectionOutcome
+  conditionFinding String                      @db.Text
+  idempotencyKey   String                      @unique @db.VarChar(100)
+  payloadDigest    String                      @db.VarChar(64)
+  createdAt        DateTime                    @default(now())
+
+  inspection  SaleReturnInspection   @relation(fields: [inspectionId], references: [id], onDelete: Restrict)
+  receiptItem SaleReturnReceiptItem  @relation(fields: [receiptItemId], references: [id], onDelete: Restrict)
+  disposition SaleReturnDisposition?
+
+  @@index([receiptItemId])
+}
+
+model SaleReturnDisposition {
+  id                     String                    @id @default(cuid())
+  saleReturnId           String
+  saleItemId             String
+  type                   SaleReturnDispositionType
+  quantity               Int
+  reason                 String?                   @db.Text
+  settlementReference    String?                   @db.VarChar(200)
+  approvedByUserId       String?
+  approvedAt             DateTime?
+  inspectionItemId       String?                   @unique
+  planItemId             String?                   @unique
+  settlementId           String?
+  idempotencyKey         String                    @unique @db.VarChar(100)
+  payloadDigest          String                    @db.VarChar(64)
+  sourceIssueMovementId  String?
+  originalProductId      String
+  originalProductBrandId String?
+  originalProductName    String
+  originalBrandName      String?
+  notes                  String?                   @db.Text
+  createdAt              DateTime                  @default(now())
+  updatedAt              DateTime                  @updatedAt
+
+  saleReturn          SaleReturn                  @relation(fields: [saleReturnId], references: [id], onDelete: Restrict)
+  saleItem            SaleItem                    @relation(fields: [saleItemId], references: [id], onDelete: Restrict)
+  approvedBy          User?                       @relation("SaleReturnDispositionApprovedBy", fields: [approvedByUserId], references: [id], onDelete: Restrict)
+  inspectionItem      SaleReturnInspectionItem?   @relation(fields: [inspectionItemId], references: [id], onDelete: Restrict)
+  planItem            SaleReturnPlanItem?         @relation(fields: [planItemId], references: [id], onDelete: Restrict)
+  settlement          SaleCancellationSettlement? @relation(fields: [settlementId], references: [id], onDelete: Restrict)
+  inventoryMovement   InventoryMovement?
+  sourceIssueMovement InventoryMovement?          @relation("SaleReturnDispositionSourceIssue", fields: [sourceIssueMovementId], references: [id], onDelete: Restrict)
+
+  @@index([saleItemId])
+  @@index([type, createdAt])
+}
+
+model InventoryMovement {
+  id                     String                     @id @default(cuid())
+  productId              String
+  productBrandId         String?
+  productNameSnapshot    String
+  productBrandIdSnapshot String?
+  brandNameSnapshot      String?
+  type                   InventoryMovementType
+  direction              InventoryMovementDirection
+  quantity               Int
+  saleId                 String?
+  saleItemId             String?
+  returnDispositionId    String?                    @unique
+  actorUserId            String
+  reason                 String                     @db.Text
+  originatingEventKey    String                     @unique @db.VarChar(100)
+  createdAt              DateTime                   @default(now())
+
+  product               Product                 @relation(fields: [productId], references: [id], onDelete: Restrict)
+  productBrand          ProductBrand?           @relation(fields: [productBrandId], references: [id], onDelete: Restrict)
+  sale                  Sale?                   @relation(fields: [saleId], references: [id], onDelete: SetNull)
+  saleItem              SaleItem?               @relation(fields: [saleItemId], references: [id], onDelete: SetNull)
+  returnDisposition     SaleReturnDisposition?  @relation(fields: [returnDispositionId], references: [id], onDelete: Restrict)
+  sourceForDispositions SaleReturnDisposition[] @relation("SaleReturnDispositionSourceIssue")
+  actor                 User                    @relation("InventoryMovementActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([productId, createdAt])
+  @@index([productBrandId, createdAt])
+  @@index([saleId, createdAt])
+}
+
+model SaleDeletionTombstone {
+  id                           String     @id @default(cuid())
+  originalSaleId               String     @unique
+  billNumber                   String     @unique
+  deletedByUserId              String
+  approvedByUserId             String
+  deletionReason               String     @db.Text
+  originalStatus               SaleStatus
+  originalTotalAmount          Decimal    @db.Decimal(12, 2)
+  originalAdvancePayment       Decimal    @db.Decimal(12, 2)
+  paymentCount                 Int
+  postedPaymentTotal           Decimal    @db.Decimal(12, 2)
+  refundCount                  Int
+  settlementCount              Int
+  writeOffHistoryPresent       Boolean
+  inventoryCorrectionVerified  Boolean
+  inventoryCorrectionReference String?    @db.VarChar(200)
+  financialEligibilityEvidence Json
+  inventoryCorrectionEvidence  Json
+  deletedAt                    DateTime   @default(now())
+  createdAt                    DateTime   @default(now())
+
+  deletedBy  User @relation("SaleDeletionDeletedBy", fields: [deletedByUserId], references: [id], onDelete: Restrict)
+  approvedBy User @relation("SaleDeletionApprovedBy", fields: [approvedByUserId], references: [id], onDelete: Restrict)
+
+  @@index([deletedAt])
 }
 
 model SaleCustomerSnapshot {
-  id               String   @id @default(cuid())
-  saleId           String   @unique
+  id     String @id @default(cuid())
+  saleId String @unique
 
   fullName         String
   nic              String
@@ -204,11 +1100,11 @@ model SaleCustomerSnapshot {
   additionalMobile String?
   address          String
   area             String?
-  guarantorDetails String?  @db.Text
+  guarantorDetails String? @db.Text
 
-  createdAt        DateTime @default(now())
+  createdAt DateTime @default(now())
 
-  sale             Sale     @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  sale Sale @relation(fields: [saleId], references: [id], onDelete: Cascade)
 }
 
 model Installment {
@@ -220,24 +1116,38 @@ model Installment {
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
 
-  sale              Sale               @relation(fields: [saleId], references: [id])
-  allocations       PaymentAllocation[]
+  sale        Sale                @relation(fields: [saleId], references: [id])
+  allocations PaymentAllocation[]
 
   @@unique([saleId, installmentNumber])
   @@index([dueDate])
 }
 
-model CollectionBatch {
-  id                String   @id @default(cuid())
-  collectionDate    DateTime
-  enteredByUserId   String
-  notes             String?  @db.Text
-  createdAt         DateTime @default(now())
+enum CollectionKind {
+  INDIVIDUAL
+  BATCH
+}
 
-  enteredBy         User      @relation(fields: [enteredByUserId], references: [id])
-  payments          Payment[]
+enum CollectionMethod {
+  CASH
+  BANK_TRANSFER
+}
+
+model CollectionBatch {
+  id              String   @id @default(cuid())
+  collectionDate  DateTime
+  enteredByUserId String
+  notes           String?  @db.Text
+  kind            CollectionKind?
+  requestKey      String?  @db.VarChar(36)
+  requestDigest   String?  @db.VarChar(64)
+  createdAt       DateTime @default(now())
+
+  enteredBy User      @relation(fields: [enteredByUserId], references: [id])
+  payments  Payment[]
 
   @@index([collectionDate])
+  @@unique([enteredByUserId, requestKey])
 }
 
 model Payment {
@@ -251,13 +1161,14 @@ model Payment {
   commissionRate    Decimal       @default(10.00) @db.Decimal(5, 2)
   commissionAmount  Decimal       @db.Decimal(12, 2)
   notes             String?       @db.Text
+  method            CollectionMethod?
   createdAt         DateTime      @default(now())
   updatedAt         DateTime      @updatedAt
 
-  sale              Sale               @relation(fields: [saleId], references: [id])
-  collectionBatch   CollectionBatch    @relation(fields: [collectionBatchId], references: [id])
-  collectedBy       Employee           @relation(fields: [collectedById], references: [id])
-  allocations       PaymentAllocation[]
+  sale            Sale                @relation(fields: [saleId], references: [id])
+  collectionBatch CollectionBatch     @relation(fields: [collectionBatchId], references: [id])
+  collectedBy     Employee            @relation(fields: [collectedById], references: [id])
+  allocations     PaymentAllocation[]
 
   @@index([paymentDate])
   @@index([collectedById, paymentDate])
@@ -265,44 +1176,43 @@ model Payment {
 }
 
 model PaymentAllocation {
-  id            String      @id @default(cuid())
+  id            String   @id @default(cuid())
   paymentId     String
   installmentId String
-  amount        Decimal     @db.Decimal(12, 2)
-  createdAt     DateTime    @default(now())
+  amount        Decimal  @db.Decimal(12, 2)
+  createdAt     DateTime @default(now())
 
-  payment       Payment     @relation(fields: [paymentId], references: [id])
-  installment   Installment @relation(fields: [installmentId], references: [id])
+  payment     Payment     @relation(fields: [paymentId], references: [id])
+  installment Installment @relation(fields: [installmentId], references: [id])
 
   @@unique([paymentId, installmentId])
 }
 
 model Vehicle {
-  id                    String    @id @default(cuid())
-  registrationNumber    String    @unique
-  vehicleType           String
-  licenceExpiryDate     DateTime?
-  insuranceExpiryDate   DateTime?
-  lastMaintenanceDate   DateTime?
-  currentOdometerKm     Int?
-  nextMaintenanceAtKm   Int?
-  notes                 String?   @db.Text
+  id                  String    @id @default(cuid())
+  registrationNumber  String    @unique
+  vehicleType         String
+  licenceExpiryDate   DateTime?
+  insuranceExpiryDate DateTime?
+  lastMaintenanceDate DateTime?
+  currentOdometerKm   Int?
+  nextMaintenanceAtKm Int?
+  notes               String?   @db.Text
 
   @@index([licenceExpiryDate])
   @@index([insuranceExpiryDate])
 }
 
-
 model AuditLog {
-  id           String   @id @default(cuid())
-  userId       String
-  action       String
-  entityType   String
-  entityId     String
-  reason       String?  @db.Text
-  beforeData   Json?
-  afterData    Json?
-  createdAt    DateTime @default(now())
+  id         String   @id @default(cuid())
+  userId     String
+  action     String
+  entityType String
+  entityId   String
+  reason     String?  @db.Text
+  beforeData Json?
+  afterData  Json?
+  createdAt  DateTime @default(now())
 
   user User @relation(fields: [userId], references: [id])
 

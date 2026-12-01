@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync } from "node:fs";
 import process from "node:process";
 import { Client } from "pg";
 import {
@@ -153,8 +154,12 @@ async function main() {
   const db = await dbClient();
   try {
     assert.equal((await db.query("SELECT current_database() AS name")).rows[0].name, databaseName);
-    const migrations = await db.query(`SELECT count(*)::int AS count FROM "_prisma_migrations" WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL`);
-    assert.equal(migrations.rows[0].count, 11);
+    const migrationRoot = new URL("../prisma/migrations/", import.meta.url);
+    const expectedMigrations = readdirSync(migrationRoot, { withFileTypes: true })
+      .filter(entry => entry.isDirectory() && existsSync(new URL(`${entry.name}/migration.sql`, migrationRoot)))
+      .map(entry => entry.name).sort();
+    const migrations = await db.query(`SELECT migration_name FROM "_prisma_migrations" WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL`);
+    assert.deepEqual(migrations.rows.map(row => row.migration_name).sort(), expectedMigrations);
     const tables = await db.query(`SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename = ANY($1::text[])`, [["Customer", "CustomerPhone", "ImportJob", "AuditLog", "Sale"]]);
     assert.equal(tables.rowCount, 5);
     assert.equal((await db.query(`SELECT count(*)::int AS count FROM "Customer"`)).rows[0].count, 0, "fresh migrated test database must not contain customers");

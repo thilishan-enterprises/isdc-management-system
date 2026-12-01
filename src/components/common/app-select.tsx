@@ -27,6 +27,7 @@ type AppSelectProps = {
   disabled?: boolean;
   required?: boolean;
   className?: string;
+  id?: string;
 };
 
 export function AppSelect({
@@ -39,6 +40,7 @@ export function AppSelect({
   disabled = false,
   required = false,
   className,
+  id,
 }: AppSelectProps) {
   const [open, setOpen] = useState(false);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -81,6 +83,7 @@ export function AppSelect({
       required={required}
     >
       <SelectTrigger
+        id={id}
         className={`h-9 w-full cursor-pointer rounded-lg border-border/80 bg-background px-3 text-sm shadow-none transition-all hover:bg-muted/30 focus-visible:ring-2 focus-visible:ring-ring/20 ${className ?? ""}`}
       >
         <SelectValue placeholder={placeholder}>

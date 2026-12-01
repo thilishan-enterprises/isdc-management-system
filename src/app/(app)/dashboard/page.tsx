@@ -1,4 +1,6 @@
 import { Suspense } from "react";
+import { collectionDate, collectionDay, collectionDayMs } from "@/lib/collection-money";
+import { collectionOverview } from "@/lib/collection-views";
 import { connection } from "next/server";
 
 import {
@@ -23,11 +25,12 @@ const amountFormatter = new Intl.NumberFormat("en-LK", {
 
 const dateFormatter = new Intl.DateTimeFormat("en-LK", {
   dateStyle: "medium",
-  timeStyle: "short",
+  timeZone: "Asia/Colombo",
 });
 
 const dashboardDateFormatter = new Intl.DateTimeFormat("en-LK", {
   dateStyle: "medium",
+  timeZone: "Asia/Colombo",
 });
 
 function formatCurrency(value: number | string | { toString(): string }) {
@@ -66,12 +69,12 @@ async function DashboardContent() {
   await connection();
 
   const now = new Date();
-
-  const startOfDay = new Date(now);
-  startOfDay.setHours(0, 0, 0, 0);
-
-  const startOfTomorrow = new Date(startOfDay);
-  startOfTomorrow.setDate(startOfTomorrow.getDate() + 1);
+  const startOfDay = collectionDate(collectionDay(now))!;
+  const startOfTomorrow = new Date(startOfDay.valueOf() + collectionDayMs);
+  const [collectionBalances, recordedWriteOffs] = await Promise.all([
+    collectionOverview(collectionDay(now)),
+    prisma.collectionRestrictionEvent.aggregate({ where: { action: "WRITE_OFF" }, _sum: { writtenOffAmount: true } }),
+  ]);
 
   const [
     totalCustomers,
@@ -110,11 +113,8 @@ async function DashboardContent() {
     }),
 
     prisma.payment.findMany({
-      where: {
-        status: "POSTED",
-        sale: { status: { not: "CANCELLED" } },
-      },
-      orderBy: { paymentDate: "desc" },
+      where: { status: "POSTED" },
+      orderBy: [{ paymentDate: "desc" }, { createdAt: "desc" }, { id: "desc" }],
       take: 8,
       select: {
         id: true,
@@ -226,7 +226,7 @@ async function DashboardContent() {
           <StatCard
             title="Outstanding Balance"
             value={formatCurrency(outstandingBalance)}
-            description="Remaining balance on active sales"
+            description="Remaining debt on active sales, including suspensions"
             icon={<Wallet className="size-5" />}
             tone="amber"
             className="border-amber-500/20"
@@ -235,11 +235,16 @@ async function DashboardContent() {
           <StatCard
             title="Total Business Loss"
             value={formatCurrency(totalBusinessLoss)}
-            description="Uncollected balance from written-off sales"
+            description="Uncollected balance from written-off sales, including legacy balances"
             icon={<TrendingDown className="size-5" />}
             tone="rose"
           />
         </div>
+        <dl className="flex flex-wrap gap-x-6 gap-y-2 text-xs text-muted-foreground">
+          <div><dt>Collectible outstanding</dt><dd className="font-medium tabular-nums text-foreground">{formatCurrency(collectionBalances.outstanding)}</dd></div>
+          <div><dt>Suspended outstanding debt</dt><dd className="font-medium tabular-nums text-foreground">{formatCurrency(collectionBalances.suspended)}</dd></div>
+          <div><dt>Recorded write-offs</dt><dd className="font-medium tabular-nums text-foreground">{formatCurrency(recordedWriteOffs._sum.writtenOffAmount ?? 0)}</dd></div>
+        </dl>
       </section>
 
       {/* Recent collections */}

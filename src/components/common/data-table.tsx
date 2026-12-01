@@ -22,6 +22,7 @@ export type DataTableColumn = {
   className?: string;
   align?: "left" | "center" | "right";
   sortable?: boolean;
+  sticky?: "left";
 };
 
 export type DataTableRow = {
@@ -50,7 +51,9 @@ type DataTableProps = {
 
   page: number;
   pageSize: number;
-  totalRows: number;
+  totalRows?: number;
+  hasNextPage?: boolean;
+  hidePagination?: boolean;
   pageHref: (page: number) => string;
 
   sort?: string;
@@ -67,11 +70,14 @@ type DataTableProps = {
   showExportSelected?: boolean;
 
   fillHeight?: boolean;
+  density?: "default" | "compact";
 
   emptyTitle?: string;
   emptyDescription?: string;
 
   customerManagementRole?: "ADMIN" | "STAFF";
+  onRowActivate?: (rowId: string, origin: HTMLTableRowElement) => void;
+  selectionScope?: "sales";
 };
 
 export function DataTable({
@@ -86,6 +92,8 @@ export function DataTable({
   page,
   pageSize,
   totalRows,
+  hasNextPage,
+  hidePagination = false,
   pageHref,
   sort = "",
   direction = "asc",
@@ -100,17 +108,20 @@ export function DataTable({
   selectionActions = [],
   showExportSelected = true,
   fillHeight = false,
+  density = "default",
   emptyTitle = "No records found",
   emptyDescription = "Try changing your search or filters.",
   customerManagementRole,
+  onRowActivate,
+  selectionScope,
 }: DataTableProps) {
-  const totalPages = Math.max(1, Math.ceil(totalRows / pageSize));
+  const totalPages = totalRows === undefined ? null : Math.max(1, Math.ceil(totalRows / pageSize));
 
-  const currentPage = Math.min(Math.max(1, page), totalPages);
+  const currentPage = totalPages === null ? Math.max(1, page) : Math.min(Math.max(1, page), totalPages);
 
-  const start = totalRows === 0 ? 0 : (currentPage - 1) * pageSize + 1;
+  const start = (totalRows ?? rows.length) === 0 ? 0 : (currentPage - 1) * pageSize + 1;
 
-  const end = Math.min(currentPage * pageSize, totalRows);
+  const end = totalRows === undefined ? (rows.length ? start + rows.length - 1 : 0) : Math.min(currentPage * pageSize, totalRows);
 
   const displayColumns = columns.map((column) => {
     if (!column.sortable || !sortHref) {
@@ -192,23 +203,26 @@ export function DataTable({
         selectionActions={selectionActions}
         showExportSelected={showExportSelected}
         fillHeight={fillHeight}
+        density={density}
         customerManagementRole={customerManagementRole}
+        onRowActivate={onRowActivate}
+        selectionScope={selectionScope}
         emptyTitle={emptyTitle}
         emptyDescription={emptyDescription}
       />
 
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-border/70 bg-muted/10 px-4 py-3 sm:px-5">
+      {!hidePagination && <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-border/70 bg-muted/10 px-4 py-3 sm:px-5">
         <div className="flex flex-wrap items-center gap-4">
           <p className="text-xs text-muted-foreground">
             Showing{" "}
             <span className="font-medium text-foreground">
               {start}–{end}
             </span>{" "}
-            of{" "}
+            {totalRows !== undefined && <>of{" "}
             <span className="font-medium text-foreground">
               {totalRows.toLocaleString("en-LK")}
             </span>{" "}
-            records
+            </>}records
           </p>
 
           {pageSizeHref && (
@@ -225,7 +239,7 @@ export function DataTable({
 
         <div className="flex items-center gap-2">
           <span className="mr-2 text-xs text-muted-foreground">
-            Page {currentPage} of {totalPages}
+            Page {currentPage}{totalPages !== null && ` of ${totalPages}`}
           </span>
 
           {currentPage > 1 ? (
@@ -243,7 +257,7 @@ export function DataTable({
             </span>
           )}
 
-          {currentPage < totalPages ? (
+          {(totalPages === null ? hasNextPage : currentPage < totalPages) ? (
             <Link
               href={pageHref(currentPage + 1)}
               scroll={false}
@@ -258,7 +272,7 @@ export function DataTable({
             </span>
           )}
         </div>
-      </div>
+      </div>}
     </div>
   );
 }

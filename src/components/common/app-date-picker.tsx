@@ -1,11 +1,13 @@
 "use client";
 
+import { useState } from "react";
 import { format } from "date-fns";
 import { CalendarIcon } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
+import { AppInput } from "@/components/common/app-input";
 import {
   Popover,
   PopoverContent,
@@ -19,6 +21,9 @@ type AppDatePickerProps = {
   name?: string;
   disabled?: boolean;
   className?: string;
+  id?: string;
+  max?: string;
+  allowTyping?: boolean;
 };
 
 function parseDate(value: string): Date | undefined {
@@ -44,17 +49,26 @@ export function AppDatePicker({
   name,
   disabled = false,
   className,
+  id,
+  max,
+  allowTyping = false,
 }: AppDatePickerProps) {
   const selectedDate = parseDate(value);
+  const maxDate = max ? parseDate(max) : undefined;
+  const [open, setOpen] = useState(false);
+  const [typed, setTyped] = useState("");
+  const typedDate = parseDate(typed);
+  const validTyped = /^\d{4}-\d{2}-\d{2}$/.test(typed) && Boolean(typedDate) && (!max || typed <= max);
 
   return (
     <>
       {name && <input type="hidden" name={name} value={value} />}
 
-      <Popover>
+      <Popover open={open} onOpenChange={next => { setOpen(next); if (next) setTyped(value); }}>
         <PopoverTrigger
           render={
             <Button
+              id={id}
               type="button"
               variant="outline"
               disabled={disabled}
@@ -79,9 +93,22 @@ export function AppDatePicker({
           align="start"
           className="w-auto rounded-xl border-border/80 p-2 shadow-xl"
         >
+          {allowTyping && <div className="flex items-end gap-2 px-2 pt-1">
+            <label className="min-w-0 space-y-1 text-xs">Date (YYYY-MM-DD)
+              <AppInput value={typed} placeholder="YYYY-MM-DD" onChange={event => setTyped(event.target.value)}
+                onKeyDown={event => {
+                  if (event.key !== "Enter") return;
+                  event.preventDefault();
+                  if (validTyped) { onChange(typed); setOpen(false); }
+                }} />
+            </label>
+            <Button type="button" disabled={!validTyped} onClick={() => { onChange(typed); setOpen(false); }}>Set date</Button>
+          </div>}
           <Calendar
             mode="single"
+            defaultMonth={allowTyping ? selectedDate : undefined}
             selected={selectedDate}
+            disabled={maxDate ? { after: maxDate } : undefined}
             onSelect={(date) => {
               if (!date) return;
 
@@ -90,6 +117,7 @@ export function AppDatePicker({
               const day = String(date.getDate()).padStart(2, "0");
 
               onChange(`${year}-${month}-${day}`);
+              if (allowTyping) setOpen(false);
             }}
             className="p-2"
           />

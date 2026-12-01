@@ -117,10 +117,70 @@ jobs:
           TEST_DATABASE_URL: postgresql://phase4b_ci:phase4b-ci-password-only@127.0.0.1:5432/customers_phase4a_test
         run: npm run test:phone-registry
 
+      - name: Run Sales cancellation foundation integration tests
+        env:
+          TEST_DATABASE_URL: postgresql://phase4b_ci:phase4b-ci-password-only@127.0.0.1:5432/customers_phase4a_test
+        run: npm run test:sales-cancellation-foundation
+
+      - name: Run Sales return evidence integration tests
+        env:
+          TEST_DATABASE_URL: postgresql://phase4b_ci:phase4b-ci-password-only@127.0.0.1:5432/customers_phase4a_test
+        run: npm run test:sales-return-evidence
+
+      - name: Verify Sales inventory backfill dry run
+        env:
+          TEST_DATABASE_URL: postgresql://phase4b_ci:phase4b-ci-password-only@127.0.0.1:5432/customers_phase4a_test
+        run: npm run inventory:sales-backfill
+
       - name: Remove Phase 4A database
         if: always() && steps.install.outcome == 'success' && steps.verify_pg.outcome == 'success'
         env:
           TEST_DATABASE_URL: postgresql://phase4b_ci:phase4b-ci-password-only@127.0.0.1:5432/customers_phase4a_test
+        run: node scripts/prepare-ci-test-database.mjs drop
+
+      - name: Prepare Sales settlement constraint database
+        env:
+          TEST_DATABASE_URL: postgresql://phase4b_ci:phase4b-ci-password-only@127.0.0.1:5432/sales_settlement_ci_test
+        run: node scripts/prepare-ci-test-database.mjs recreate
+
+      - name: Migrate and test Sales settlement constraints
+        shell: bash
+        timeout-minutes: 5
+        env:
+          TEST_DATABASE_URL: postgresql://phase4b_ci:phase4b-ci-password-only@127.0.0.1:5432/sales_settlement_ci_test
+          SETTLEMENT_DISPOSABLE_TEST: "1"
+        run: |
+          DATABASE_URL="$TEST_DATABASE_URL" npm exec prisma -- migrate deploy --config prisma7.config.ts
+          npm run test:sales-settlement
+
+      - name: Remove Sales settlement constraint database
+        if: always() && steps.install.outcome == 'success' && steps.verify_pg.outcome == 'success'
+        env:
+          TEST_DATABASE_URL: postgresql://phase4b_ci:phase4b-ci-password-only@127.0.0.1:5432/sales_settlement_ci_test
+        run: node scripts/prepare-ci-test-database.mjs drop
+
+      - name: Verify historical Sales settlement migration upgrade
+        timeout-minutes: 8
+        run: npm run test:sales-settlement-upgrade
+
+      - name: Verify refund planning migration boundaries and permanent guards
+        timeout-minutes: 10
+        shell: bash
+        env:
+          TEST_DATABASE_URL: postgresql://phase4b_ci:phase4b-ci-password-only@127.0.0.1:5432/sales_settlement_ci_test
+        run: |
+          set -e
+          node scripts/prepare-ci-test-database.mjs recreate
+          npm run test:refund-planning-structure -- fresh
+          node scripts/prepare-ci-test-database.mjs recreate
+          npm run test:refund-planning-structure -- historical
+          node scripts/prepare-ci-test-database.mjs recreate
+          npm run test:refund-planning-adversarial
+
+      - name: Remove refund planning database
+        if: always() && steps.install.outcome == 'success' && steps.verify_pg.outcome == 'success'
+        env:
+          TEST_DATABASE_URL: postgresql://phase4b_ci:phase4b-ci-password-only@127.0.0.1:5432/sales_settlement_ci_test
         run: node scripts/prepare-ci-test-database.mjs drop
 
       - name: Run unit tests

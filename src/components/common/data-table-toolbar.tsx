@@ -23,6 +23,7 @@ export type DataTableFilter = {
   options: DataTableFilterOption[];
   value?: string;
   placeholder?: string;
+  className?: string;
 };
 
 type DataTableToolbarProps = {
@@ -190,7 +191,10 @@ export function DataTableToolbar({
             searchParams.get(filter.name) ?? filter.value ?? "";
 
           return (
-            <div key={filter.name} className="w-full sm:w-[180px]">
+            <div
+              key={filter.name}
+              className={filter.className ?? "w-full sm:w-[180px]"}
+            >
               <AppSelect
                 value={selectedValue || "ALL"}
                 placeholder={filter.placeholder ?? filter.label}

@@ -1,8 +1,9 @@
 import { Suspense } from "react";
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
-import { requireUser } from "@/lib/auth-guards";
+import { requireAdmin } from "@/lib/auth-guards";
 import { createEmployee } from "./actions";
+import { RouteToast } from "@/components/common/route-toast";
 
 type EmployeesPageProps = {
   searchParams: Promise<{
@@ -28,8 +29,8 @@ export default function EmployeesPage({ searchParams }: EmployeesPageProps) {
 }
 
 async function EmployeesContent({ searchParams }: EmployeesPageProps) {
-  const session = await requireUser();
-  const params = await searchParams;
+  const session = await requireAdmin();
+  await searchParams;
   const isAdmin = session.user.role === "ADMIN";
 
   const employees = await prisma.employee.findMany({
@@ -53,21 +54,7 @@ async function EmployeesContent({ searchParams }: EmployeesPageProps) {
           </p>
         </header>
 
-        {params.created === "1" && (
-          <p className="mb-5 rounded-lg border border-green-500/30 bg-green-500/10 p-3 text-sm text-green-300">
-            Employee created successfully.
-          </p>
-        )}
-
-        {params.error === "invalid" && (
-          <p
-            role="alert"
-            className="mb-5 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300"
-          >
-            Please check the employee details and commission rate. The rate must
-            be between 0 and 100.
-          </p>
-        )}
+        <RouteToast messages={employeeToastMessages} />
 
         {isAdmin && (
           <section className="mb-8 rounded-xl border border-white/10 bg-slate-900 p-6">
@@ -195,3 +182,22 @@ async function EmployeesContent({ searchParams }: EmployeesPageProps) {
     </main>
   );
 }
+
+const employeeToastMessages = {
+  created: {
+    type: "success",
+    title: "Employee created successfully",
+    description: "The employee record has been added.",
+  },
+  "error:invalid": {
+    type: "error",
+    title: "Invalid employee details",
+    description:
+      "Check the employee details and enter a commission rate between 0 and 100.",
+  },
+  "error:failed": {
+    type: "error",
+    title: "Employee creation failed",
+    description: "The employee could not be created. Please try again.",
+  },
+} as const;

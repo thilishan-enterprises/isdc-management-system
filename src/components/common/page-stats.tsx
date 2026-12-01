@@ -2,12 +2,23 @@
 
 import { useState, type ReactNode } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 
 type PageStatsProps = {
   children?: ReactNode;
   defaultVisible?: boolean;
   showToggle?: boolean;
   columns?: 2 | 3 | 4;
+  visible?: boolean;
+  onVisibleChange?: (visible: boolean) => void;
+  togglePlacement?: "row" | "overlay";
+  toggleIcon?: ReactNode;
+  togglePosition?: "top-right" | "bottom-right";
 };
 
 export function PageStats({
@@ -15,8 +26,19 @@ export function PageStats({
   defaultVisible = true,
   showToggle = true,
   columns = 4,
+  visible: controlledVisible,
+  onVisibleChange,
+  togglePlacement = "row",
+  toggleIcon,
+  togglePosition = "top-right",
 }: PageStatsProps) {
-  const [visible, setVisible] = useState(defaultVisible);
+  const [internalVisible, setInternalVisible] = useState(defaultVisible);
+  const visible = controlledVisible ?? internalVisible;
+
+  function setVisible(next: boolean) {
+    if (controlledVisible === undefined) setInternalVisible(next);
+    onVisibleChange?.(next);
+  }
 
   if (!children) return null;
 
@@ -27,12 +49,12 @@ export function PageStats({
   };
 
   return (
-    <section className="space-y-1.5">
-      {showToggle && (
+    <section className="relative space-y-1.5">
+      {showToggle && togglePlacement === "row" && (
         <div className="flex justify-end">
           <button
             type="button"
-            onClick={() => setVisible((prev) => !prev)}
+            onClick={() => setVisible(!visible)}
             aria-label={visible ? "Hide summary cards" : "Show summary cards"}
             aria-expanded={visible}
             title={visible ? "Hide summary cards" : "Show summary cards"}
@@ -48,7 +70,30 @@ export function PageStats({
       )}
 
       {visible && (
-        <div className={`grid gap-3 ${gridColumns[columns]}`}>{children}</div>
+        <div
+          className={`grid gap-3 ${gridColumns[columns]} ${togglePlacement === "overlay" && togglePosition === "bottom-right" ? "[&>*:last-child]:pr-12" : ""}`}
+        >
+          {children}
+        </div>
+      )}
+      {showToggle && togglePlacement === "overlay" && visible && (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                type="button"
+                variant="outline"
+                size="icon-xs"
+                className={`absolute right-2 z-10 bg-background/90 shadow-sm ${togglePosition === "bottom-right" ? "bottom-2" : "top-2"}`}
+                aria-label="Hide statistics"
+                onClick={() => setVisible(false)}
+              />
+            }
+          >
+            {toggleIcon ?? <ChevronUp className="size-3.5" />}
+          </TooltipTrigger>
+          <TooltipContent>Hide statistics</TooltipContent>
+        </Tooltip>
       )}
     </section>
   );

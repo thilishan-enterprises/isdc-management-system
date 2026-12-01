@@ -29,14 +29,19 @@ export async function createEmployee(formData: FormData) {
     redirect("/employees?error=invalid");
   }
 
-  await prisma.employee.create({
-    data: {
-      fullName,
-      mobile: mobile || null,
-      address: address || null,
-      commissionRate: commissionRate.toFixed(2),
-    },
-  });
+  try {
+    await prisma.employee.create({
+      data: {
+        fullName,
+        mobile: mobile || null,
+        address: address || null,
+        commissionRate: commissionRate.toFixed(2),
+      },
+    });
+  } catch {
+    console.error("Employee creation failed.");
+    redirect("/employees?error=failed");
+  }
 
   revalidatePath("/employees");
   redirect("/employees?created=1");

@@ -5,7 +5,7 @@ type PageWorkspaceProps = {
   toolbar?: ReactNode;
   children: ReactNode;
   className?: string;
-  scrollMode?: "content" | "table";
+  scrollMode?: "content" | "table" | "shell";
 };
 
 export function PageWorkspace({
@@ -31,7 +31,9 @@ export function PageWorkspace({
           "flex min-h-0 min-w-0 flex-1 flex-col",
           scrollMode === "content"
             ? "overflow-y-auto overscroll-contain"
-            : "overflow-hidden",
+            : scrollMode === "table"
+              ? "overflow-hidden"
+              : "",
         ].join(" ")}
       >
         {children}

@@ -6,6 +6,7 @@ const ALLOWED_DATABASES = new Set([
   "customers_phase4b_focused_test",
   "customers_phase4b_complete_test",
   "customers_phase4a_test",
+  "sales_settlement_ci_test",
 ]);
 
 function parsePostgresUrl(value, label) {

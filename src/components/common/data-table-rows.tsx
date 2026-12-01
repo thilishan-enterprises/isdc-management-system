@@ -11,12 +11,15 @@ import {
   MAX_SELECTED_CUSTOMERS,
   useOptionalCustomerSelection,
 } from "@/components/customers/customer-selection-provider";
+import { useOptionalSalesSelection } from "@/app/(app)/sales/_components/sales-selection-provider";
+import { isInteractiveDataTableTarget } from "./data-table-interaction";
 
 type Column = {
   key: string;
   header: ReactNode;
   align?: "left" | "center" | "right";
   className?: string;
+  sticky?: "left";
 };
 
 type Row = {
@@ -37,9 +40,12 @@ type Props = {
   selectionActions?: DataTableSelectionAction[];
   showExportSelected?: boolean;
   fillHeight?: boolean;
+  density?: "default" | "compact";
   emptyTitle: string;
   emptyDescription: string;
   customerManagementRole?: "ADMIN" | "STAFF";
+  onRowActivate?: (rowId: string, origin: HTMLTableRowElement) => void;
+  selectionScope?: "sales";
 };
 
 const MAX_SELECTED_RECORDS = MAX_SELECTED_CUSTOMERS;
@@ -109,24 +115,33 @@ export function DataTableRows({
   selectionActions = [],
   showExportSelected = true,
   fillHeight = false,
+  density = "default",
   customerManagementRole,
   emptyTitle,
   emptyDescription,
+  onRowActivate,
+  selectionScope,
 }: Props) {
   /*
    * Customers use the persistent selection provider.
    * Other tables continue using local selection.
    */
   const customerSelection = useOptionalCustomerSelection();
+  const salesSelection = useOptionalSalesSelection();
 
   const useCustomerProvider =
     selectable && Boolean(customerManagementRole) && customerSelection !== null;
+  const useSalesProvider =
+    selectable && selectionScope === "sales" && salesSelection !== null;
+  const providerSelection = useCustomerProvider
+    ? customerSelection
+    : useSalesProvider
+      ? salesSelection
+      : null;
 
   const [localSelectedIds, setLocalSelectedIds] = useState<string[]>([]);
 
-  const selectedIds = useCustomerProvider
-    ? customerSelection!.selectedIds
-    : localSelectedIds;
+  const selectedIds = providerSelection?.selectedIds ?? localSelectedIds;
 
   const [isExporting, setIsExporting] = useState(false);
 
@@ -160,8 +175,8 @@ export function DataTableRows({
   const someSelected = selectedOnPage.length > 0 && !allSelected;
 
   function clearSelection() {
-    if (useCustomerProvider) {
-      customerSelection!.clearSelection();
+    if (providerSelection) {
+      providerSelection.clearSelection();
     } else {
       setLocalSelectedIds([]);
     }
@@ -172,7 +187,7 @@ export function DataTableRows({
   function toggleRow(id: string, checked: boolean) {
     setExportError(null);
 
-    if (useCustomerProvider) {
+    if (providerSelection) {
       if (checked) {
         if (
           !selectedIds.includes(id) &&
@@ -185,9 +200,9 @@ export function DataTableRows({
           return;
         }
 
-        customerSelection!.select(id);
+        providerSelection.select(id);
       } else {
-        customerSelection!.deselect(id);
+        providerSelection.deselect(id);
       }
 
       return;
@@ -223,7 +238,7 @@ export function DataTableRows({
   function toggleAll(checked: boolean) {
     setExportError(null);
 
-    if (useCustomerProvider) {
+    if (providerSelection) {
       if (checked) {
         const existing = new Set(selectedIds);
 
@@ -239,9 +254,9 @@ export function DataTableRows({
           return;
         }
 
-        customerSelection!.selectMany(currentIds);
+        providerSelection.selectMany(currentIds);
       } else {
-        customerSelection!.deselectMany(currentIds);
+        providerSelection.deselectMany(currentIds);
       }
 
       return;
@@ -391,8 +406,8 @@ export function DataTableRows({
        * This avoids removing newer selections made
        * while the export request was running.
        */
-      if (useCustomerProvider) {
-        customerSelection!.deselectMany(idsToExport);
+      if (providerSelection) {
+        providerSelection.deselectMany(idsToExport);
       } else {
         const exportedSet = new Set(idsToExport);
 
@@ -506,7 +521,12 @@ export function DataTableRows({
           fillHeight ? "min-h-0 flex-1 overflow-y-auto overscroll-contain" : "",
         ].join(" ")}
       >
-        <table className="w-full border-collapse text-left text-sm">
+        <table
+          className={[
+            "w-full border-collapse text-left",
+            density === "compact" ? "text-xs" : "text-sm",
+          ].join(" ")}
+        >
           <thead
             className={
               fillHeight ? "sticky top-0 z-10 bg-muted" : "bg-muted/40"
@@ -534,13 +554,18 @@ export function DataTableRows({
                 <th
                   key={column.key}
                   className={[
-                    "px-4 py-3 text-xs font-semibold text-muted-foreground",
+                    density === "compact"
+                      ? "whitespace-nowrap px-3 py-2 text-[11px] font-semibold text-muted-foreground"
+                      : "px-4 py-3 text-xs font-semibold text-muted-foreground",
                     column.align === "right"
                       ? "text-right"
                       : column.align === "center"
                         ? "text-center"
                         : "text-left",
                     column.className ?? "",
+                    column.sticky === "left"
+                      ? "sticky left-0 z-20 border-r border-border/70 bg-muted shadow-[4px_0_8px_-6px_hsl(var(--foreground)/0.35)]"
+                      : "",
                   ].join(" ")}
                 >
                   {column.header}
@@ -567,9 +592,34 @@ export function DataTableRows({
               rows.map((row) => (
                 <tr
                   key={row.id}
+                  tabIndex={onRowActivate ? 0 : undefined}
+                  aria-label={onRowActivate ? `View record ${row.id}` : undefined}
+                  onClick={
+                    onRowActivate
+                      ? (event) => {
+                          if (isInteractiveDataTableTarget(event.target)) {
+                            return;
+                          }
+                          onRowActivate(row.id, event.currentTarget);
+                        }
+                      : undefined
+                  }
+                  onKeyDown={
+                    onRowActivate
+                      ? (event) => {
+                          if (event.key === "Enter" || event.key === " ") {
+                            event.preventDefault();
+                            onRowActivate(row.id, event.currentTarget);
+                          }
+                        }
+                      : undefined
+                  }
                   className={[
                     "transition-colors hover:bg-muted/25",
                     selectedSet.has(row.id) ? "bg-primary/5" : "",
+                    onRowActivate
+                      ? "group cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                      : "",
                   ].join(" ")}
                 >
                   {selectable && (
@@ -590,13 +640,23 @@ export function DataTableRows({
                     <td
                       key={column.key}
                       className={[
-                        "px-4 py-3.5 align-middle",
+                        density === "compact"
+                          ? "h-10 max-h-10 whitespace-nowrap px-3 py-1.5 align-middle"
+                          : "px-4 py-3.5 align-middle",
                         column.align === "right"
                           ? "text-right"
                           : column.align === "center"
                             ? "text-center"
                             : "text-left",
                         column.className ?? "",
+                        column.sticky === "left"
+                          ? [
+                              "sticky left-0 z-[5] border-r border-border/70 shadow-[4px_0_8px_-6px_hsl(var(--foreground)/0.35)]",
+                              selectedSet.has(row.id)
+                                ? "bg-primary/5 group-hover:bg-primary/10"
+                                : "bg-card group-hover:bg-muted",
+                            ].join(" ")
+                          : "",
                       ].join(" ")}
                     >
                       {row.cells[column.key] ?? "—"}

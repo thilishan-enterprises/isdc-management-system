@@ -1,0 +1,356 @@
+import { expect, test, type Page } from "@playwright/test";
+
+function card(page: Page, title: string) {
+  return page.locator('[data-slot="card"]').filter({
+    has: page.getByText(title, { exact: true }),
+  }).filter({ visible: true });
+}
+
+async function login(page: Page, role: "ADMIN" | "STAFF") {
+  await page.goto("/login");
+  await page.getByLabel("Username").fill(process.env[`RETURNS_E2E_${role}`]!);
+  await page.getByLabel("Password").fill(process.env.RETURNS_E2E_PASSWORD!);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page).not.toHaveURL(/\/login/);
+}
+
+test("ADMIN completes a mixed ten-unit return and restores six units", async ({ page, browser }, info) => {
+  test.skip(info.project.name !== "desktop", "Full mutation workflow runs once.");
+  test.setTimeout(120_000);
+  const keyWarnings: string[] = [];
+  page.on("console", message => {
+    if (/each child in a list should have a unique.*key.*prop/i.test(message.text())) {
+      keyWarnings.push(message.type());
+    }
+  });
+  const fixture = JSON.parse(process.env.RETURNS_E2E_WORKFLOW_ADMIN!);
+  await login(page, "ADMIN");
+  const directoryState = { status: "ACTIVE", sort: "bill", direction: "asc", columns: "productNames" };
+  await page.goto(`/sales?${new URLSearchParams(directoryState)}`);
+  await page.getByRole("textbox", { name: "Search records" }).fill(fixture.bill);
+  await expect.poll(() => [...new URL(page.url()).searchParams.values()].includes(fixture.bill)).toBe(true);
+  const row = page.getByRole("row").filter({ has: page.getByText(fixture.bill, { exact: true }) });
+  await row.getByRole("checkbox").check();
+  await page.getByRole("button", { name: "Cancel Sale", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`/sales/${fixture.id}/cancel`));
+  await expect(page.getByText(fixture.customer, { exact: false }).filter({ visible: true })).toBeVisible();
+  await page.screenshot({path:info.outputPath("01-initial-request.png"),animations:"disabled"});
+  await page.getByLabel("Cancellation reason").fill("Browser verification of mixed returns");
+  await page.getByRole("button", { name: "Request Cancellation" }).click();
+  await expect(page.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
+  await page.screenshot({path:info.outputPath("02-awaiting-approval.png"),animations:"disabled"});
+  const staffReview = await browser.newPage({viewport:{width:390,height:844}});
+  await login(staffReview,"STAFF");
+  await staffReview.goto(page.url());
+  await expect(staffReview.getByText("Ask an administrator to review and approve this request.", { exact: true }).filter({ visible: true })).toBeVisible();
+  await staffReview.screenshot({path:info.outputPath("12-staff-awaiting-administrator.png"),animations:"disabled"});
+  await staffReview.close();
+  await page.getByRole("button", { name: "Approve", exact: true }).click();
+  await page.getByRole("button", { name: "Continue cancellation" }).click();
+  await expect(page.getByRole("navigation", { name: "Cancellation stages" }).getByRole("button", { name: /Product Returns/ })).toHaveAttribute("aria-current", "step");
+
+  const planning = card(page, "Return planning");
+  const arrangements = card(page, "Return arrangements");
+  const arrange = page.getByRole("button", { name: "Arrange returns", exact: true });
+  await expect(planning).toBeHidden();
+  await page.screenshot({ path: info.outputPath("arrange-before-click.png"), animations: "disabled" });
+  await arrange.click();
+  await expect(planning).toBeVisible();
+  const productPicker = planning.getByRole("combobox").first();
+  await expect(productPicker).toBeFocused();
+  await page.screenshot({ path: info.outputPath("arrange-after-click.png"), animations: "disabled" });
+  await page.screenshot({path:info.outputPath("03-returns-in-progress.png"),animations:"disabled"});
+  const draftReason = planning.getByPlaceholder("Reason / arrangement");
+  await expect(productPicker).toContainText("Browser Base");
+  await draftReason.fill("Preserve this draft");
+  await planning.getByRole("button", { name: "Close planning" }).click();
+  await page.getByRole("alertdialog", { name: "Unsaved changes" }).getByRole("button", { name: "Stay on Page" }).click();
+  await expect(draftReason).toHaveValue("Preserve this draft");
+  const back = page.getByRole("button", { name: "Back to Sales" });
+  const cancelUrl = page.url();
+  await draftReason.fill("Unsaved browser draft");
+  await back.click();
+  const unsaved = page.getByRole("alertdialog", { name: "Unsaved changes" });
+  await unsaved.getByRole("button", { name: "Stay on Page" }).click();
+  await expect(draftReason).toHaveValue("Unsaved browser draft");
+  await back.click();
+  await unsaved.getByRole("button", { name: "Discard & Leave" }).click();
+  await expect(page).toHaveURL(/\/sales(?:\?|$)/);
+  await page.goto(cancelUrl);
+  await expect(planning).toBeHidden();
+  await arrange.click();
+  await expect(draftReason).toHaveValue("");
+  await expect(arrangements.getByText("No return plans yet.")).toBeVisible();
+  const planQuantity = planning.getByRole("spinbutton");
+  const product = planning.getByRole("combobox").first();
+  const type = planning.getByRole("combobox").last();
+  const add = planning.getByRole("button", { name: "Add plan" });
+  for (const invalid of ["0", "-1"]) {
+    await planQuantity.fill(invalid);
+    await expect(add).toBeDisabled();
+  }
+  async function choose(trigger: ReturnType<Page["getByRole"]>, name: string | RegExp) {
+    await trigger.click();
+    await page.getByRole("option", { name, exact: typeof name === "string" }).click();
+  }
+  async function addPlan(name: RegExp, quantity: string) {
+    await page.getByRole("button", { name: "Arrange returns", exact: true }).click();
+    await choose(product, name);
+    await planQuantity.fill(quantity);
+    if (name.source === "Browser Base" && quantity === "5") await draftReason.fill("First partial return browser verification");
+    await planning.getByRole("button", { name: "Add plan" }).click();
+    await expect(arrangements.getByRole("button", { name: "Edit", exact: true })).toBeVisible();
+  }
+  await addPlan(/Browser Base/, "5");
+  await expect(arrangements.getByText(/Browser Base.*Return Expected.*5.*DRAFT/)).toHaveCount(1);
+  await expect(page.getByText(/1 to arrange/).filter({ visible: true })).toBeVisible();
+  await expect(page.getByText(/4 to arrange/).filter({ visible: true })).toBeVisible();
+  await expect(planning).toBeHidden();
+  await page.reload();
+  await expect(arrangements.getByText(/Browser Base.*Return Expected.*5.*DRAFT/)).toBeVisible();
+  await expect(planning).toBeHidden();
+  await page.screenshot({ path: info.outputPath("arrange-after-save.png"), animations: "disabled" });
+  expect(keyWarnings, "Browser console warnings after Add plan").toEqual([]);
+  if (process.env.RETURNS_E2E_FOCUS_PLANNING === "1") return;
+  await arrangements.getByRole("button", { name: "Edit", exact: true }).click();
+  await planQuantity.fill("6");
+  await planning.getByRole("button", { name: "Save plan" }).click();
+  await expect(arrangements.getByText(/Return Expected.*6/)).toBeVisible();
+  await arrangements.getByRole("button", { name: "Confirm", exact: true }).click();
+  await expect(arrangements.getByText("(CONFIRMED)")).toHaveCount(1);
+  const errors = page.locator('[data-sonner-toast][data-type="error"]');
+  await arrange.click();
+  await expect(product).toContainText("Browser Branded");
+  await planQuantity.fill("1.5");
+  await add.click();
+  await expect(errors.filter({ hasText: "Return plan details are invalid." })).toBeVisible();
+  await expect(planQuantity).toHaveValue("1.5");
+  await planQuantity.fill("5");
+  await add.click();
+  await expect(errors.filter({ hasText: /Unable to create the return plan|exceeds the remaining/ })).toBeVisible();
+  await expect(arrangements.getByRole("button", { name: "Edit", exact: true })).toHaveCount(0);
+  await expect(planQuantity).toHaveValue("5");
+  await planning.getByRole("button", { name: "Close planning" }).click();
+  await unsaved.getByRole("button", { name: "Discard & Leave" }).click();
+  await expect(planning).toBeHidden();
+  const voidPlan = arrangements.getByRole("button", { name: "Void", exact: true });
+  await expect(voidPlan).toBeDisabled();
+  await arrangements.getByPlaceholder("Correction reason").fill("Correct the original return plan");
+  await expect(voidPlan).toBeEnabled();
+  await arrangements.getByPlaceholder("Correction reason").clear();
+  await expect(voidPlan).toBeDisabled();
+  await arrangements.getByPlaceholder("Correction reason").fill("Correct the original return plan");
+  await voidPlan.click();
+  await expect(arrangements.getByText(/VOIDED.*Correct the original return plan/)).toBeVisible();
+  await addPlan(/Browser Base/, "6");
+  await arrangements.getByRole("button", { name: "Confirm", exact: true }).click();
+  await expect(arrangements.getByText("(CONFIRMED)")).toHaveCount(1);
+  await addPlan(/Browser Branded/, "2");
+  await arrangements.getByRole("button", { name: "Confirm", exact: true }).click();
+  await expect(arrangements.getByText("(CONFIRMED)")).toHaveCount(2);
+  await arrange.click();
+  await type.focus();
+  await page.keyboard.press("Space");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(type).toHaveText(/^Retained by customer/);
+  await planning.getByPlaceholder("Reason / arrangement").fill("Two units stay with customer");
+  await planQuantity.fill("2");
+  await add.click();
+  await expect(arrange).toHaveCount(0);
+  await page.getByRole("button", { name: "Approve products kept by customer", exact: true }).click();
+  const retained = card(page, "Customer-retained approval");
+  await retained.getByPlaceholder("Documented arrangement").fill("Customer keeps two units");
+  await expect(retained.getByRole("button", { name: "Approve" })).toBeDisabled();
+  await retained.getByPlaceholder("Supporting reference").fill("BROWSER-RETENTION");
+  await retained.getByRole("button", { name: "Approve" }).click();
+  await expect(page.getByRole("button", { name: "Approve products kept by customer", exact: true })).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Receive returned products", exact: true }).click();
+  const receipt = card(page, "Receive returned products");
+  const quantities = receipt.getByRole("spinbutton");
+  await quantities.nth(0).fill("3");
+  await receipt.getByPlaceholder("Receipt reference").fill("BROWSER-FIRST");
+  await receipt.getByRole("button", { name: "Record receipt batch" }).click();
+  await expect(receipt.getByText(/BROWSER-FIRST/)).toBeVisible();
+  await quantities.nth(0).fill("3");
+  await quantities.nth(1).fill("2");
+  await receipt.getByPlaceholder("Receipt reference").fill("BROWSER-SECOND");
+  await receipt.getByPlaceholder("Receipt notes").fill("Additional mixed batch");
+  await receipt.getByRole("button", { name: "Record receipt batch" }).click();
+  await expect(page.getByRole("button", {name:"Receive returned products",exact:true})).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Receive returned products", exact: true })).toHaveCount(0);
+  await arrangements.getByPlaceholder("Correction reason").first().fill("Must preserve finalized receipt");
+  await arrangements.getByRole("button", { name: "Void", exact: true }).first().click();
+  await expect(errors.filter({ hasText: /Unable to void the plan/ })).toBeVisible();
+  await expect(arrangements.getByText("(CONFIRMED)")).toHaveCount(3);
+  await arrangements.getByPlaceholder("Correction reason").first().clear();
+
+  await page.getByRole("button", { name: "Check product condition", exact: true }).click();
+  const inspection = card(page, "Check product condition");
+  async function inspect(source: RegExp, quantity: string, finding: string, outcome = "Suitable for resale") {
+    await choose(inspection.getByRole("combobox").first(), source);
+    await choose(inspection.getByRole("combobox").last(), outcome);
+    await inspection.getByRole("spinbutton").fill(quantity);
+    await inspection.getByPlaceholder("Condition findings").fill(finding);
+    await inspection.getByRole("button", { name: "Record inspection" }).click();
+    const history = page.locator("details").filter({ has: page.getByText("Return evidence and restoration history", { exact: true }) });
+    if (await history.getAttribute("open") === null) await history.locator("summary").click();
+    await expect(history.getByText(finding, { exact: false })).toBeVisible();
+  }
+  await choose(inspection.getByRole("combobox").first(), /Browser Branded.*remaining 2/);
+  await inspection.getByRole("spinbutton").fill("3");
+  await inspection.getByPlaceholder("Condition findings").fill("Rejected excess inspection");
+  await inspection.getByRole("button", { name: "Record inspection" }).click();
+  await expect(errors.filter({ hasText: /Unable to record the inspection batch|exceeds the remaining/ })).toBeVisible();
+  await inspection.getByRole("spinbutton").fill("1");
+  await inspection.getByPlaceholder("Condition findings").fill("First branded unit intact");
+  await inspection.getByRole("button", { name: "Record inspection" }).click();
+  await expect(inspection.getByText(/First branded unit intact/)).toBeVisible();
+  await inspect(/Browser Branded.*remaining 1/, "1", "Second branded unit intact");
+  // The two base receipts have the same accessible name until one is partially inspected.
+  await inspection.getByRole("combobox").first().click();
+  await page.getByRole("option", { name: /Browser Base.*remaining 3/ }).first().click();
+  await inspection.getByRole("spinbutton").fill("1");
+  await inspection.getByPlaceholder("Condition findings").fill("One base unit intact");
+  await inspection.getByRole("button", { name: "Record inspection" }).click();
+  await expect(inspection.getByText(/One base unit intact/)).toBeVisible();
+  await inspect(/Browser Base.*remaining 2/, "2", "Two base units damaged", "Not suitable for resale");
+  await inspect(/Browser Base.*remaining 3/, "3", "Three base units intact");
+
+  await page.getByRole("button", { name: "Confirm return outcome", exact: true }).click();
+  const dispositions = card(page, "Confirm return outcome");
+  const confirm = dispositions.getByRole("button", { name: "Confirm", exact: true });
+  for (let count = 5; count > 0; count--) {
+    await expect(confirm).toHaveCount(count);
+    await confirm.first().click();
+  }
+  await expect(page.getByRole("button", { name: "Confirm return outcome", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Return eligible products to stock", exact: true }).click();
+  const inventory = card(page, "Return eligible products to stock");
+  const choices = inventory.getByRole("checkbox");
+  await expect(choices).toHaveCount(4);
+  for (const checkbox of await choices.all()) await checkbox.check();
+  await expect(inventory.getByRole("checkbox", { name: /Browser Base.*current 14.*projected 18/ })).toHaveCount(2);
+  const branded = inventory.getByRole("checkbox", { name: /Browser Branded/ });
+  await expect(inventory.getByRole("checkbox", { name: /Browser Branded.*current 16.*projected 18/ })).toHaveCount(2);
+  for (const row of await branded.all()) {
+    await row.uncheck();
+    await expect(inventory.getByRole("checkbox", { name: /Browser Branded.*current 16.*projected 17/ })).toHaveCount(2);
+    await expect(inventory.getByRole("checkbox", { name: /Browser Base.*current 14.*projected 18/ })).toHaveCount(2);
+    await row.check();
+  }
+  const oneBaseUnit = inventory.getByRole("checkbox", { name: /Browser Base.*1 unit/ });
+  await oneBaseUnit.focus();
+  await page.keyboard.press("Space");
+  await expect(oneBaseUnit).not.toBeChecked();
+  await expect(inventory.getByRole("checkbox", { name: /Browser Base.*projected 17/ })).toHaveCount(2);
+  await oneBaseUnit.check();
+  const review = inventory.getByRole("button", { name: "Review restoration" });
+  await expect(review).toBeDisabled();
+  await inventory.getByPlaceholder("Inventory restoration reason").fill("Verified mixed return received");
+  const dark = page.getByRole("button", { name: "Switch to dark mode" });
+  if (!(await dark.isVisible())) await page.getByRole("button", { name: "Switch to light mode" }).click();
+  await expect(page.locator("html")).toHaveClass(/\blight\b/);
+  await review.click();
+  const dialog = page.getByRole("alertdialog");
+  await expect(dialog.getByText("6 total unit(s)")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Cancel", exact: true })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(dialog.getByRole("button", { name: "Restore Inventory", exact: true })).toBeFocused();
+  await expect(dialog.getByText(/Browser Base.*4 selected.*current 14.*projected 18/)).toBeVisible();
+  await expect(dialog.getByText(/Browser Branded.*2 selected.*current 16.*projected 18/)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(review).toBeFocused();
+  await dark.click();
+  await expect(page.locator("html")).toHaveClass(/\bdark\b/);
+  await expect(inventory.getByPlaceholder("Inventory restoration reason")).toHaveValue("Verified mixed return received");
+  await review.click();
+  await expect(dialog.getByText("6 total unit(s)")).toBeVisible();
+  await dialog.getByRole("button", { name: "Restore Inventory", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await page.getByRole("navigation", { name: "Cancellation stages" }).getByRole("button", { name: "Product Returns", exact: true }).click();
+  await expect(page.getByText("Return obligations resolved. Review the recorded evidence below.")).toBeVisible();
+  await expect(page.getByText("Return evidence and restoration history", { exact: true })).toBeVisible();
+  await page.screenshot({path:info.outputPath("04-returns-completed.png"),animations:"disabled"});
+  expect(keyWarnings, "React list-key warnings throughout cancellation").toEqual([]);
+  await page.getByRole("button", { name: "Back to Sales" }).click();
+  await expect(page).toHaveURL(/\/sales(?:\?|$)/);
+  await expect(page.getByRole("textbox", { name: "Search records" })).toHaveValue(fixture.bill);
+  for (const [key, value] of Object.entries(directoryState)) {
+    expect(new URL(page.url()).searchParams.get(key)).toBe(value);
+  }
+  await page.goto("/sales?size=10&sort=bill&direction=desc&status=ACTIVE");
+  await page.getByRole("link", { name: "Next page" }).click();
+  await expect(page).toHaveURL(/[?&]page=2(?:&|$)/);
+  const pageTwoRow = page.getByRole("row").filter({ has: page.getByText(fixture.bill, { exact: true }) });
+  await pageTwoRow.getByRole("checkbox").check();
+  await page.getByRole("button", { name: "Cancel Sale", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`/sales/${fixture.id}/cancel`));
+  await page.getByRole("button", { name: "Back to Sales" }).click();
+  await expect(page).toHaveURL(/\/sales\?.*[?&]page=2(?:&|$)|\/sales\?page=2(?:&|$)/);
+  await expect(pageTwoRow).toBeVisible();
+});
+
+test("STAFF can draft a return plan but cannot confirm without approval", async ({ page }, info) => {
+  test.skip(info.project.name !== "mobile", "Representative mobile mutation uses an independent sale.");
+  const fixture = JSON.parse(process.env.RETURNS_E2E_WORKFLOW_STAFF!);
+  await login(page, "STAFF");
+  await page.goto(`/sales/${fixture.id}/cancel`);
+  const planning = card(page, "Return planning");
+  const arrangements = card(page, "Return arrangements");
+  await expect(planning).toBeHidden();
+  await page.getByRole("button", { name: "Arrange returns", exact: true }).click();
+  await expect(planning.getByRole("combobox").first()).toBeFocused();
+  await page.screenshot({ path: info.outputPath("arrange-mobile-focus.png"), animations: "disabled" });
+  await planning.getByRole("button", { name: "Add plan" }).click();
+  await arrangements.getByRole("button", { name: "Edit", exact: true }).click();
+  if (process.env.RETURNS_E2E_FOCUS_PLANNING === "1") return;
+  await planning.getByRole("spinbutton").fill("2");
+  await planning.getByRole("button", { name: "Save plan" }).click();
+  await expect(arrangements.getByText(/Return Expected.*2/)).toBeVisible();
+  const confirm = arrangements.getByRole("button", { name: "Confirm", exact: true });
+  await expect(confirm).toBeDisabled();
+  const password = page.getByPlaceholder("Administrator password for protected actions");
+  await password.fill(process.env.RETURNS_E2E_PASSWORD!);
+  await page.getByRole("button", { name: "Clear password" }).click();
+  await expect(password).toHaveValue("");
+  await expect(confirm).toBeDisabled();
+  await expect(arrangements.getByText("(DRAFT)")).toBeVisible();
+  await password.fill("invalid-disposable-password");
+  await confirm.click();
+  await expect(page.getByText("Administrator authorization failed.", { exact: true }).filter({ visible: true })).toBeVisible();
+  await expect(password).toHaveValue("");
+  await expect(arrangements.getByText("(DRAFT)")).toBeVisible();
+  await password.fill(process.env.RETURNS_E2E_PASSWORD!);
+  await confirm.click();
+  await expect(arrangements.getByText("(CONFIRMED)")).toBeVisible();
+  await expect(password).toHaveValue("");
+  await page.getByRole("button", { name: "Receive returned products", exact: true }).click();
+  const receipt = card(page, "Receive returned products");
+  await receipt.getByRole("spinbutton").first().fill("1");
+  await receipt.getByPlaceholder("Receipt reference").fill("STAFF-BROWSER");
+  await receipt.getByRole("button", { name: "Record receipt batch" }).click();
+  await expect(receipt.getByText(/STAFF-BROWSER/)).toBeVisible();
+  await page.getByRole("button", { name: "Check product condition", exact: true }).click();
+  const inspection = card(page, "Check product condition");
+  await inspection.getByRole("combobox").first().click();
+  await page.getByRole("option", { name: /remaining 1/ }).click();
+  await inspection.getByPlaceholder("Condition findings").fill("STAFF browser inspection");
+  await inspection.getByRole("button", { name: "Record inspection" }).click();
+  await expect(page.getByRole("button", {name:"Confirm return outcome",exact:true})).toBeVisible();
+  await page.getByRole("button", { name: "Arrange returns", exact: true }).click();
+  await expect(planning.getByRole("combobox").first()).toBeFocused();
+  await planning.getByRole("combobox").last().click();
+  await page.getByRole("option", { name: "Retained by customer", exact: true }).click();
+  await planning.getByPlaceholder("Reason / arrangement").fill("Customer intends to retain one unit");
+  await planning.getByRole("button", { name: "Add plan" }).click();
+  await page.getByRole("button", { name: "Approve products kept by customer", exact: true }).click();
+  const retained = card(page, "Customer-retained approval");
+  await expect(retained.getByText("An active ADMIN session is required.")).toBeVisible();
+  await retained.getByPlaceholder("Documented arrangement").fill("Retain one unit");
+  await retained.getByPlaceholder("Supporting reference").fill("STAFF-RETAINED");
+  await expect(retained.getByRole("button", { name: "Approve" })).toBeDisabled();
+  await expect(arrangements.getByRole("button", { name: "Confirm", exact: true })).toHaveCount(0);
+});

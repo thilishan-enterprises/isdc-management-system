@@ -10,6 +10,7 @@ type ToastMessage = {
   type: ToastType;
   title: string;
   description?: string;
+  clearParams?: readonly string[];
 };
 
 type Props = {
@@ -43,6 +44,11 @@ export function RouteToast({ messages }: Props) {
 
     if (!message) return;
 
+    const description = message.description?.replace(
+      /\{([A-Za-z0-9_-]+)\}/g,
+      (_placeholder, name: string) => params.get(name) ?? "",
+    );
+
     const notificationKey = `${pathname}?${query}`;
 
     // Skip duplicate effect executions.
@@ -56,6 +62,7 @@ export function RouteToast({ messages }: Props) {
     // the page does not show the same toast again.
     params.delete("created");
     params.delete("error");
+    for (const name of message.clearParams ?? []) params.delete(name);
 
     const remainingQuery = params.toString();
 
@@ -69,25 +76,25 @@ export function RouteToast({ messages }: Props) {
     switch (message.type) {
       case "success":
         notify.success(message.title, {
-          description: message.description,
+          description,
         });
         break;
 
       case "error":
         notify.error(message.title, {
-          description: message.description,
+          description,
         });
         break;
 
       case "warning":
         notify.warning(message.title, {
-          description: message.description,
+          description,
         });
         break;
 
       case "info":
         notify.info(message.title, {
-          description: message.description,
+          description,
         });
         break;
     }

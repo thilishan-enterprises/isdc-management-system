@@ -6,7 +6,9 @@ import { usePathname } from "next/navigation";
 export function AppMain({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const usesTableWorkspace =
-    pathname === "/customers" || pathname === "/customers/import/history";
+    pathname === "/customers" ||
+    pathname === "/customers/import/history" ||
+    pathname === "/sales";
   const usesImportWorkspace = pathname === "/customers/import";
 
   return (
