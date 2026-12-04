@@ -139,28 +139,28 @@ async function EmployeesContent({ searchParams }: EmployeesPageProps) {
             </p>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
+              <table className="w-full text-left">
                 <thead className="bg-slate-950 text-slate-400">
                   <tr>
-                    <th className="px-5 py-3 font-medium">Name</th>
-                    <th className="px-5 py-3 font-medium">Mobile</th>
-                    <th className="px-5 py-3 font-medium">Commission</th>
-                    <th className="px-5 py-3 font-medium">Status</th>
+                    <th>Name</th>
+                    <th>Mobile</th>
+                    <th>Commission</th>
+                    <th>Status</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/10">
                   {employees.map((employee) => (
                     <tr key={employee.id}>
-                      <td className="px-5 py-4 font-medium">
+                      <td className="font-medium">
                         {employee.fullName}
                       </td>
-                      <td className="px-5 py-4 text-slate-300">
+                      <td className="text-slate-300">
                         {employee.mobile || "—"}
                       </td>
-                      <td className="px-5 py-4 text-slate-300">
+                      <td className="text-slate-300">
                         {Number(employee.commissionRate).toFixed(2)}%
                       </td>
-                      <td className="px-5 py-4">
+                      <td>
                         <span
                           className={
                             employee.isActive

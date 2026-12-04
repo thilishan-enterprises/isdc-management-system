@@ -72,13 +72,18 @@ export async function collectionDue(query: string, employee: string, period: str
 const historyFields = {
   id: true, amount: true, paymentDate: true, method: true, status: true, notes: true, createdAt: true,
   collectedBy: { select: { fullName: true } },
-  sale: { select: { billNumber: true, customer: { select: { fullName: true } }, customerSnapshot: { select: { fullName: true } } } },
+  sale: { select: { id: true, billNumber: true, salesEmployee: { select: { fullName: true } },
+    customer: { select: { fullName: true } }, customerSnapshot: { select: { fullName: true } } } },
   collectionBatch: { select: { id: true, kind: true, enteredBy: { select: { username: true } } } },
   allocations: { orderBy: [{ installment: { dueDate: "asc" } }, { id: "asc" }],
     select: { id: true, amount: true, installment: { select: { installmentNumber: true, dueDate: true } } } },
 } satisfies Prisma.PaymentSelect;
 
 export type PaymentHistoryRow = Prisma.PaymentGetPayload<{ select: typeof historyFields }>;
+
+export function paymentDetails(id: string) {
+  return prisma.payment.findUnique({ where: { id }, select: historyFields });
+}
 
 export function paymentHistory(filters: { query: string; employee: string; from: Date | null; to: Date | null; method: string; kind: string; status: string; receipt: string; bill: string; direction: "asc" | "desc"; sort: string }, page: number) {
   const order: Prisma.PaymentOrderByWithRelationInput = filters.sort === "amount" ? { amount: filters.direction } :

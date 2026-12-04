@@ -282,14 +282,14 @@ async function CustomersContent({ searchParams }: CustomersPageProps) {
       ),
 
       nic: (
-        <span className="whitespace-nowrap font-mono text-xs text-muted-foreground">
+        <span className="whitespace-nowrap font-mono text-muted-foreground">
           {customer.nic}
         </span>
       ),
 
       mobile: (
         <div className="space-y-0.5">
-          <p className="whitespace-nowrap text-sm">
+          <p className="whitespace-nowrap">
             <WhatsAppPhone phone={customer.mobile} />
           </p>
 
@@ -302,17 +302,17 @@ async function CustomersContent({ searchParams }: CustomersPageProps) {
       ),
 
       address: (
-        <p className="max-w-[300px] text-sm leading-5">{customer.address}</p>
+        <p className="max-w-[300px]">{customer.address}</p>
       ),
 
       area: (
-        <span className="text-xs text-muted-foreground">
+        <span className="text-muted-foreground">
           {customer.area || "—"}
         </span>
       ),
 
       registered: (
-        <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs text-muted-foreground">
+        <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-muted-foreground">
           <CalendarDays className="size-3.5" />
           {formatRegisteredDate(customer.createdAt)}
         </span>
@@ -360,7 +360,8 @@ async function CustomersContent({ searchParams }: CustomersPageProps) {
                 startName: "createdFrom",
                 endName: "createdTo",
               }}
-              actions={
+              actionSelectionScope="customers"
+              unselectedActions={
                 <>
                   <a
                     href={exportUrl}

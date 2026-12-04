@@ -152,7 +152,57 @@ export async function migrateWithHistoricalSettlementFixture(db, verifiedTestUrl
     await copyFile(join(source, collectionMigration, "migration.sql"), join(stage, "migrations", collectionMigration, "migration.sql"));
     run(config);
     await db.query(`UPDATE "Sale" SET status='WRITTEN_OFF' WHERE id='collection-legacy-sale'`);
+    await mkdir(join(stage, "migrations", restrictionMigration));
+    await copyFile(join(source, restrictionMigration, "migration.sql"), join(stage, "migrations", restrictionMigration, "migration.sql"));
+    run(config);
+    await db.query(`INSERT INTO "ProductCategory"(id,name,"updatedAt") VALUES ('inventory-legacy-category','Legacy inventory category',NOW());
+      INSERT INTO "Brand"(id,name,"updatedAt") VALUES ('inventory-legacy-brand','Legacy inventory brand',NOW());
+      INSERT INTO "Product"(id,name,"categoryId",price,"stockQuantity","updatedAt") VALUES
+        ('inventory-legacy-product','Legacy Balances','inventory-legacy-category',100,9,NOW()),
+        ('inventory-legacy-duplicate',' legacy balances ','inventory-legacy-category',200,11,NOW());
+      INSERT INTO "ProductBrand"(id,"productId","brandId",price,"stockQuantity","updatedAt") VALUES
+        ('inventory-legacy-variant','inventory-legacy-product','inventory-legacy-brand',300,7,NOW());`);
+    const costMigration = "20261203190000_add_inventory_costing";
+    if (names.length !== 32 || names[31] !== costMigration) throw new Error("Expected the 31-migration inventory costing baseline.");
+    for (const name of names.slice(collectionBoundary + 2, 31)) {
+      await mkdir(join(stage, "migrations", name));
+      await copyFile(join(source, name, "migration.sql"), join(stage, "migrations", name, "migration.sql"));
+    }
+    run(config);
+    const inventorySnapshot = async (afterUpgrade) => {
+      const columns = {
+        Product: ["buyingPrice", "buyingReference", "knownInventoryCost", "inventoryCostKnown"],
+        ProductBrand: ["buyingPrice", "buyingReference", "knownInventoryCost", "inventoryCostKnown"],
+        InventoryMovement: ["costBasis", "movementCost", "previousKnownCost", "resultingKnownCost", "previousCostKnown", "resultingCostKnown", "purchaseUnitCost"],
+        ProductPriceChange: ["priceType"],
+        Sale: [], SaleItem: [], Installment: [], Payment: [], SaleReturnDisposition: [],
+      };
+      const snapshot = {};
+      for (const [table, additions] of Object.entries(columns)) {
+        snapshot[table] = (await db.query(`SELECT (to_jsonb(t) - $1::text[])::text AS record FROM "${table}" t ORDER BY id`,
+          [afterUpgrade ? additions : []])).rows;
+      }
+      return snapshot;
+    };
+    const beforeCosting = await inventorySnapshot(false);
     run("prisma7.config.ts");
+    const afterCosting = await inventorySnapshot(true);
+    if (JSON.stringify(beforeCosting) !== JSON.stringify(afterCosting)) throw new Error("The costing migration changed historical records.");
+    const fabricatedCost = await db.query(`
+      SELECT 1 FROM "Product" WHERE "buyingPrice" IS NOT NULL OR "inventoryCostKnown" OR "knownInventoryCost" <> 0
+      UNION ALL SELECT 1 FROM "ProductBrand" WHERE "buyingPrice" IS NOT NULL OR "inventoryCostKnown" OR "knownInventoryCost" <> 0
+      UNION ALL SELECT 1 FROM "InventoryMovement" WHERE "costBasis" IS NOT NULL OR "movementCost" IS NOT NULL
+      LIMIT 1
+    `);
+    if (fabricatedCost.rowCount) throw new Error("The costing migration fabricated legacy cost evidence.");
+    console.log("PASS historical upgrade from 31 to 32 migrations with unchanged inventory and financial records");
+    const inventory = await db.query(`SELECT id,"stockQuantity","openingBaseline","lowStockThreshold" FROM "Product"
+      WHERE id LIKE 'inventory-legacy-%' UNION ALL SELECT id,"stockQuantity","openingBaseline","lowStockThreshold"
+      FROM "ProductBrand" WHERE id='inventory-legacy-variant' ORDER BY id`);
+    if (JSON.stringify(inventory.rows.map(row=>[row.id,row.stockQuantity,row.openingBaseline,row.lowStockThreshold])) !==
+      JSON.stringify([["inventory-legacy-duplicate",11,11,0],["inventory-legacy-product",9,9,0],["inventory-legacy-variant",7,7,0]])) {
+      throw new Error("The inventory cutover changed or fabricated legacy stock balances.");
+    }
     const legacySale = await db.query(`
       SELECT status::text, "collectionSuspendedAt",
         (SELECT count(*)::int FROM "CollectionRestrictionEvent" WHERE "saleId"='collection-legacy-sale') AS events

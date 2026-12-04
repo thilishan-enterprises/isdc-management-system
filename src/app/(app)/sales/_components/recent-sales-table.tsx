@@ -255,31 +255,35 @@ export function DetailsContent({ sale }: { sale: RecentSaleDetails }) {
 
       <DetailSection icon={Package} title="Purchased products">
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[620px] text-left text-xs">
+          <table className="w-full min-w-[620px] text-left">
             <thead className="text-muted-foreground">
               <tr>
-                <th className="pb-2 font-medium">Product</th>
-                <th className="pb-2 font-medium">Brand</th>
-                <th className="pb-2 text-right font-medium">Quantity</th>
-                <th className="pb-2 text-right font-medium">Unit price</th>
-                <th className="pb-2 text-right font-medium">Line total</th>
+                <th>Product</th>
+                <th>Brand</th>
+                <th className="text-right">Quantity</th>
+                <th className="text-right">Unit price</th>
+                <th className="text-right">Line total</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border/60">
               {sale.items.map((item, index) => (
                 <tr key={`${item.productName}-${index}`}>
-                  <td className="py-2.5 font-medium">{item.productName}</td>
-                  <td className="py-2.5 text-muted-foreground">
+                  <td className="font-medium">{item.productName}</td>
+                  <td className="text-muted-foreground">
                     {item.brandName || "N/A"}
                   </td>
-                  <td className="py-2.5 text-right tabular-nums">
+                  <td className="text-right tabular-nums">
                     {item.quantity}
                   </td>
-                  <td className="py-2.5 text-right tabular-nums">
+                  <td className="text-right tabular-nums">
                     {formatLKR(item.unitPrice)}
                   </td>
-                  <td className="py-2.5 text-right font-medium tabular-nums">
+                  <td className="text-right font-medium tabular-nums">
                     {formatLKR(item.lineTotal)}
+                    {item.recordedCost !== undefined && <span className="block whitespace-nowrap text-xs font-normal text-muted-foreground">
+                      {item.recordedCost === null || item.originalGrossProfit == null ? "Cost not recorded" :
+                        `Cost ${formatLKR(item.recordedCost)} ? Original gross profit ${formatLKR(item.originalGrossProfit)}`}
+                    </span>}
                   </td>
                 </tr>
               ))}
@@ -324,20 +328,20 @@ export function DetailsContent({ sale }: { sale: RecentSaleDetails }) {
               </div>
             </dl>
             <div className="overflow-x-auto rounded-lg border border-border/60">
-              <table className="w-full min-w-[420px] text-xs">
+              <table className="w-full min-w-[420px]">
                 <thead className="bg-muted/30 text-muted-foreground">
                   <tr>
-                    <th className="px-3 py-2 text-left font-medium">
+                    <th className="text-left">
                       Installment
                     </th>
-                    <th className="px-3 py-2 text-left font-medium">
+                    <th className="text-left">
                       Due date
                     </th>
-                    <th className="px-3 py-2 text-right font-medium">
+                    <th className="text-right">
                       Scheduled amount
                     </th>
-                    <th className="px-3 py-2 text-right font-medium">{sale.status === "CANCELLED" ? "Historical unpaid" : "Remaining"}</th>
-                    <th className="px-3 py-2 text-left font-medium">Payment status</th>
+                    <th className="text-right">{sale.status === "CANCELLED" ? "Historical unpaid" : "Remaining"}</th>
+                    <th className="text-left">Payment status</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/60">
@@ -346,13 +350,13 @@ export function DetailsContent({ sale }: { sale: RecentSaleDetails }) {
                     const remaining = Math.max(0, scheduled - (applied.get(entry.installmentNumber) ?? 0));
                     return (
                     <tr key={entry.installmentNumber}>
-                      <td className="px-3 py-2">#{entry.installmentNumber}</td>
-                      <td className="px-3 py-2">{formatDate(entry.dueDate)}</td>
-                      <td className="px-3 py-2 text-right font-medium tabular-nums">
+                      <td>#{entry.installmentNumber}</td>
+                      <td>{formatDate(entry.dueDate)}</td>
+                      <td className="text-right font-medium tabular-nums">
                         {formatLKR(entry.scheduledAmount)}
                       </td>
-                      <td className="px-3 py-2 text-right tabular-nums">{formatLKR(collectionDecimal(remaining))}</td>
-                      <td className="px-3 py-2">{remaining === 0 ? "Paid" : remaining < scheduled ? "Part paid" : "Unpaid"}</td>
+                      <td className="text-right tabular-nums">{formatLKR(collectionDecimal(remaining))}</td>
+                      <td>{remaining === 0 ? "Paid" : remaining < scheduled ? "Part paid" : "Unpaid"}</td>
                     </tr>
                     );
                   })}
@@ -376,25 +380,25 @@ export function DetailsContent({ sale }: { sale: RecentSaleDetails }) {
           </p>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[680px] text-xs">
+            <table className="w-full min-w-[680px]">
               <thead className="text-muted-foreground">
                 <tr>
-                  <th className="pb-2 text-left font-medium">Payment date</th>
-                  <th className="pb-2 text-left font-medium">Collected by</th>
-                  <th className="pb-2 text-left font-medium">
+                  <th className="text-left">Payment date</th>
+                  <th className="text-left">Collected by</th>
+                  <th className="text-left">
                     Allocated installments
                   </th>
-                  <th className="pb-2 text-right font-medium">Actual amount</th>
+                  <th className="text-right">Actual amount</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/60">
                 {sale.payments.map((payment) => (
                   <tr key={payment.id}>
-                    <td className="py-2.5">
+                    <td>
                       {collectionDay(new Date(payment.paymentDate))}
                     </td>
-                    <td className="py-2.5">{payment.collectedBy}</td>
-                    <td className="py-2.5 text-muted-foreground">
+                    <td>{payment.collectedBy}</td>
+                    <td className="text-muted-foreground">
                       {payment.allocations.length > 0
                         ? payment.allocations
                             .map(
@@ -404,7 +408,7 @@ export function DetailsContent({ sale }: { sale: RecentSaleDetails }) {
                             .join(", ")
                         : "Unallocated"}
                     </td>
-                    <td className="py-2.5 text-right font-semibold tabular-nums">
+                    <td className="text-right font-semibold tabular-nums">
                       {formatLKR(payment.amount)}
                     </td>
                   </tr>
@@ -480,7 +484,7 @@ export function RecentSalesTable({ sales }: { sales: RecentSaleRow[] }) {
         </div>
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[1040px] text-left text-sm">
+          <table className="w-full min-w-[1040px] text-left">
             <thead>
               <tr className="border-b border-border/70 bg-muted/35">
                 {[
@@ -495,7 +499,7 @@ export function RecentSalesTable({ sales }: { sales: RecentSaleRow[] }) {
                 ].map((label) => (
                   <th
                     key={label}
-                    className={`px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground ${["Sale Total", "Down Payment", "Balance", "First Installment"].includes(label) ? "text-right" : ""}`}
+                    className={`uppercase tracking-wide text-muted-foreground ${["Sale Total", "Down Payment", "Balance", "First Installment"].includes(label) ? "text-right" : ""}`}
                   >
                     {label}
                   </th>
@@ -517,30 +521,30 @@ export function RecentSalesTable({ sales }: { sales: RecentSaleRow[] }) {
                     }
                   }}
                 >
-                  <td className="whitespace-nowrap px-4 py-2.5 font-semibold">
+                  <td className="whitespace-nowrap font-semibold">
                     {sale.billNumber}
                   </td>
-                  <td className="max-w-[220px] truncate px-4 py-2.5 font-medium">
+                  <td className="max-w-[220px] truncate font-medium">
                     {sale.customerName}
                   </td>
-                  <td className="whitespace-nowrap px-4 py-2.5 text-right font-medium tabular-nums">
+                  <td className="whitespace-nowrap text-right font-medium tabular-nums">
                     {formatLKR(sale.totalAmount)}
                   </td>
-                  <td className="whitespace-nowrap px-4 py-2.5 text-right text-muted-foreground tabular-nums">
+                  <td className="whitespace-nowrap text-right text-muted-foreground tabular-nums">
                     {formatLKR(sale.advancePayment)}
                   </td>
-                  <td className="whitespace-nowrap px-4 py-2.5 text-right font-semibold tabular-nums">
+                  <td className="whitespace-nowrap text-right font-semibold tabular-nums">
                     {formatLKR(sale.outstandingAmount)}
                   </td>
-                  <td className="whitespace-nowrap px-4 py-2.5 text-right tabular-nums">
+                  <td className="whitespace-nowrap text-right tabular-nums">
                     {sale.firstInstallmentAmount
                       ? formatLKR(sale.firstInstallmentAmount)
                       : "N/A"}
                   </td>
-                  <td className="whitespace-nowrap px-4 py-2.5 text-xs text-muted-foreground">
+                  <td className="whitespace-nowrap text-muted-foreground">
                     {formatDate(sale.saleDate)}
                   </td>
-                  <td className="whitespace-nowrap px-4 py-2.5 text-xs font-medium">
+                  <td className="whitespace-nowrap font-medium">
                     {sale.salesmanName || "N/A"}
                   </td>
                 </tr>

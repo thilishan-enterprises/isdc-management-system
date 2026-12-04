@@ -1,16 +1,24 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
-import { ChartNoAxesColumnIncreasing } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { PageStats } from "@/components/common/page-stats";
+import { createContext, useContext, useState, type ReactNode } from "react";
+import { PageStats, PageStatsToolbarToggle } from "@/components/common/page-stats";
+
+const VisibilityContext = createContext<{ visible: boolean; setVisible: (visible: boolean) => void }>({
+  visible: true,
+  setVisible: () => {},
+});
+
+export function CollectionStatsProvider({ children }: { children: ReactNode }) {
+  const [visible, setVisible] = useState(true);
+  return <VisibilityContext.Provider value={{ visible, setVisible }}>{children}</VisibilityContext.Provider>;
+}
 
 export function CollectionStats({ children }: { children: ReactNode }) {
-  const [visible, setVisible] = useState(true);
-  if (!visible) return <div className="flex justify-end">
-    <Button type="button" variant="outline" size="icon-sm" aria-label="Show statistics" title="Show statistics" onClick={() => setVisible(true)}>
-      <ChartNoAxesColumnIncreasing className="size-4" />
-    </Button>
-  </div>;
-  return <PageStats visible={visible} onVisibleChange={setVisible} togglePlacement="overlay" togglePosition="bottom-right">{children}</PageStats>;
+  const { visible } = useContext(VisibilityContext);
+  return <PageStats visible={visible} showToggle={false}>{children}</PageStats>;
+}
+
+export function CollectionStatsToggle() {
+  const { visible, setVisible } = useContext(VisibilityContext);
+  return <PageStatsToolbarToggle visible={visible} onVisibleChange={setVisible} />;
 }

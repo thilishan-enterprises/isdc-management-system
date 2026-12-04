@@ -4,6 +4,8 @@ import { createHash } from "node:crypto";
 import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { acquireSaleLifecycleLock } from "@/lib/sale-lifecycle-lock";
+import { changeCost, costPoolSelect, restoredCost } from "@/lib/inventory-cost";
+import { lockInventoryProducts } from "@/lib/inventory-lock";
 import type { ReturnActor, ReturnResult } from "@/lib/sale-return-management";
 
 const MAX_REASON = 2_000;
@@ -35,7 +37,7 @@ export type RestorationBlockCode =
   | "ALREADY_RESTORED" | "NOT_RESTOCKABLE" | "UNFINALIZED_RECEIPT"
   | "UNFINALIZED_INSPECTION" | "INSPECTION_NOT_RESTOCKABLE" | "MISSING_SALE_ISSUE"
   | "AMBIGUOUS_SALE_ISSUE" | "MISSING_PRODUCT" | "MISSING_PRODUCT_BRAND"
-  | "INVENTORY_OWNERSHIP_MISMATCH" | "INACTIVE_DESTINATION";
+  | "INVENTORY_OWNERSHIP_MISMATCH";
 
 type Candidate = {
   id: string; quantity: number; type: string; saleItemId: string; originalProductId: string;
@@ -46,7 +48,7 @@ type Candidate = {
   saleItem: { saleId: string };
 };
 
-function blockReason(candidate: Candidate, destination: { product: { id: string; isActive: boolean; stockQuantity: number } | null; brand: { id: string; productId: string; isActive: boolean; stockQuantity: number } | null }): { code: RestorationBlockCode; message: string } | null {
+function blockReason(candidate: Candidate, destination: { product: { id: string } | null; brand: { productId: string } | null }): { code: RestorationBlockCode; message: string } | null {
   if (candidate.inventoryMovement) return { code: "ALREADY_RESTORED", message: "Inventory was already restored for this disposition." };
   if (candidate.type !== "RETURNED_RESTOCKABLE") return { code: "NOT_RESTOCKABLE", message: "Only confirmed restockable goods can be restored." };
   if (!candidate.inspectionItem?.receiptItem.receipt.finalizedAt) return { code: "UNFINALIZED_RECEIPT", message: "Finalized physical receipt evidence is required." };
@@ -57,11 +59,9 @@ function blockReason(candidate: Candidate, destination: { product: { id: string;
   if (issue.type !== "SALE_ISSUE" || issue.saleId !== candidate.saleItem.saleId || issue.saleItemId !== candidate.saleItemId) return { code: "AMBIGUOUS_SALE_ISSUE", message: "Historical inventory provenance does not uniquely match this Sale item." };
   if (issue.productId !== candidate.originalProductId || issue.productBrandId !== candidate.originalProductBrandId) return { code: "INVENTORY_OWNERSHIP_MISMATCH", message: "The original inventory identity does not match the issue ledger." };
   if (!destination.product) return { code: "MISSING_PRODUCT", message: "The original Product destination no longer exists." };
-  if (!destination.product.isActive) return { code: "INACTIVE_DESTINATION", message: "The original Product is inactive and requires ADMIN review." };
   if (candidate.originalProductBrandId) {
     if (!destination.brand) return { code: "MISSING_PRODUCT_BRAND", message: "The original ProductBrand destination no longer exists." };
     if (destination.brand.productId !== destination.product.id) return { code: "INVENTORY_OWNERSHIP_MISMATCH", message: "The original ProductBrand no longer belongs to the Product." };
-    if (!destination.brand.isActive) return { code: "INACTIVE_DESTINATION", message: "The original ProductBrand is inactive and requires ADMIN review." };
   }
   return null;
 }
@@ -111,7 +111,7 @@ export async function restoreSaleReturnInventory(input: RestoreInventoryInput, a
         select: {
           id: true, quantity: true, type: true, saleItemId: true, originalProductId: true, originalProductBrandId: true, originalProductName: true, originalBrandName: true, sourceIssueMovementId: true,
           inventoryMovement: { select: { id: true, quantity: true } }, saleItem: { select: { saleId: true } },
-          sourceIssueMovement: { select: { id: true, type: true, saleId: true, saleItemId: true, productId: true, productBrandId: true, productNameSnapshot: true, productBrandIdSnapshot: true, brandNameSnapshot: true } },
+          sourceIssueMovement: { select: { quantity: true, movementCost: true, id: true, type: true, saleId: true, saleItemId: true, productId: true, productBrandId: true, productNameSnapshot: true, productBrandIdSnapshot: true, brandNameSnapshot: true } },
           inspectionItem: { select: { outcome: true, quantity: true, inspection: { select: { finalizedAt: true } }, receiptItem: { select: { receipt: { select: { finalizedAt: true } } } } } },
         },
       });
@@ -119,11 +119,10 @@ export async function restoreSaleReturnInventory(input: RestoreInventoryInput, a
       if (rows.some((row) => row.inventoryMovement)) fail("RESTORATION_CONFLICT", "A selected disposition has already been restored. Reload and select only eligible goods.");
 
       const productIds = [...new Set(rows.map((row) => row.originalProductId))].sort();
+      await lockInventoryProducts(tx, productIds);
       const brandIds = [...new Set(rows.map((row) => row.originalProductBrandId).filter((id): id is string => Boolean(id)))].sort();
-      const [products, brands] = await Promise.all([
-        tx.product.findMany({ where: { id: { in: productIds } }, orderBy: { id: "asc" }, select: { id: true, isActive: true, stockQuantity: true } }),
-        tx.productBrand.findMany({ where: { id: { in: brandIds } }, orderBy: { id: "asc" }, select: { id: true, productId: true, isActive: true, stockQuantity: true } }),
-      ]);
+      const products = await tx.product.findMany({ where: { id: { in: productIds } }, select: { id: true, ...costPoolSelect } });
+      const brands = await tx.productBrand.findMany({ where: { id: { in: brandIds } }, select: { id: true, productId: true, ...costPoolSelect } });
       const productById = new Map(products.map((item) => [item.id, item]));
       const brandById = new Map(brands.map((item) => [item.id, item]));
       for (const row of rows) {
@@ -131,30 +130,40 @@ export async function restoreSaleReturnInventory(input: RestoreInventoryInput, a
         if (blocked) fail(blocked.code, blocked.message);
       }
 
-      const aggregates = new Map<string, { productId: string; brandId: string | null; quantity: number }>();
-      for (const row of rows) {
-        const key = `${row.originalProductId}:${row.originalProductBrandId ?? "base"}`;
-        const current = aggregates.get(key);
-        aggregates.set(key, { productId: row.originalProductId, brandId: row.originalProductBrandId, quantity: (current?.quantity ?? 0) + row.quantity });
-      }
-      const stockChanges: Array<{ productId: string; productBrandId: string | null; previousStock: number; newStock: number }> = [];
-      for (const entry of [...aggregates.values()].sort((a, b) => `${a.productId}:${a.brandId ?? ""}`.localeCompare(`${b.productId}:${b.brandId ?? ""}`))) {
-        if (entry.brandId) {
-          const updated = await tx.productBrand.update({ where: { id: entry.brandId }, data: { stockQuantity: { increment: entry.quantity } }, select: { stockQuantity: true } });
-          stockChanges.push({ productId: entry.productId, productBrandId: entry.brandId, previousStock: updated.stockQuantity - entry.quantity, newStock: updated.stockQuantity });
-        } else {
-          const updated = await tx.product.update({ where: { id: entry.productId }, data: { stockQuantity: { increment: entry.quantity } }, select: { stockQuantity: true } });
-          stockChanges.push({ productId: entry.productId, productBrandId: null, previousStock: updated.stockQuantity - entry.quantity, newStock: updated.stockQuantity });
-        }
-      }
-
+      const priorRestorations = await tx.inventoryMovement.groupBy({
+        by: ["saleItemId"],
+        where: { type: "RETURN_RESTOCK", saleItemId: { in: rows.map(row => row.saleItemId) } },
+        _sum: { quantity: true },
+      });
+      const returned = new Map(priorRestorations.map(row => [row.saleItemId, row._sum.quantity ?? 0]));
       const movementIds: string[] = [];
+      const stockChanges: Array<{ productId: string; productBrandId: string | null; previousStock: number; newStock: number }> = [];
+      const balances = new Map<string, Parameters<typeof changeCost>[0]>();
       for (const row of rows) {
         const issue = row.sourceIssueMovement!;
+        const destination = `${row.originalProductId}:${row.originalProductBrandId ?? "base"}`;
+        const pool = balances.get(destination) ?? (row.originalProductBrandId
+          ? brandById.get(row.originalProductBrandId) : productById.get(row.originalProductId));
+        if (!pool) throw new RestorationError("MISSING_PRODUCT", "The original inventory destination no longer exists.");
+        const previousStock = pool.stockQuantity;
+        const alreadyReturned = returned.get(row.saleItemId) ?? 0;
+        const originalCost = issue.movementCost === null ? null
+          : restoredCost(issue.movementCost, issue.quantity, alreadyReturned, row.quantity);
+        returned.set(row.saleItemId, alreadyReturned + row.quantity);
+        const cost = changeCost(pool, row.quantity, originalCost, originalCost === null ? "UNKNOWN" : "ORIGINAL_SALE");
+        const resultingStock = cost.balance.stockQuantity;
+        balances.set(destination, cost.balance);
+        if (row.originalProductBrandId) {
+          await tx.productBrand.update({ where: { id: row.originalProductBrandId }, data: cost.balance });
+        } else {
+          await tx.product.update({ where: { id: row.originalProductId }, data: cost.balance });
+        }
+        stockChanges.push({ productId: row.originalProductId, productBrandId: row.originalProductBrandId, previousStock, newStock: resultingStock });
         const movement = await tx.inventoryMovement.create({ data: {
           productId: row.originalProductId, productBrandId: row.originalProductBrandId,
           productNameSnapshot: issue.productNameSnapshot, productBrandIdSnapshot: issue.productBrandIdSnapshot,
           brandNameSnapshot: issue.brandNameSnapshot, type: "RETURN_RESTOCK", direction: "IN", quantity: row.quantity,
+          previousStock, resultingStock, ...cost.evidence,
           saleId: input.saleId, saleItemId: row.saleItemId, returnDispositionId: row.id, actorUserId: actor.actorId,
           reason, originatingEventKey: `sale-return-restock:${row.id}`,
         }, select: { id: true } });

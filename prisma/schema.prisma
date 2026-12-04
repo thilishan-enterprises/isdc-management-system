@@ -150,6 +150,8 @@ enum SaleReturnInspectionOutcome {
 }
 
 enum InventoryMovementType {
+  OPENING_STOCK
+  STOCK_IN
   SALE_ISSUE
   RETURN_RESTOCK
   DELETION_RESTOCK
@@ -231,6 +233,7 @@ model User {
   inspectedSaleReturnBatches     SaleReturnInspection[]       @relation("SaleReturnInspectionInspectedBy")
   finalizedSaleReturnInspections SaleReturnInspection[]       @relation("SaleReturnInspectionFinalizedBy")
   inventoryMovements             InventoryMovement[]          @relation("InventoryMovementActor")
+  inventoryCommands              InventoryCommand[]
   deletedSaleTombstones          SaleDeletionTombstone[]      @relation("SaleDeletionDeletedBy")
   approvedSaleTombstones         SaleDeletionTombstone[]      @relation("SaleDeletionApprovedBy")
 }
@@ -268,6 +271,8 @@ model CustomerPhone {
 model ProductCategory {
   id        String   @id @default(cuid())
   name      String   @unique
+  isActive  Boolean  @default(true)
+  catalogManaged Boolean @default(true)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -277,6 +282,8 @@ model ProductCategory {
 model Brand {
   id        String   @id @default(cuid())
   name      String   @unique
+  isActive  Boolean  @default(true)
+  catalogManaged Boolean @default(true)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -284,28 +291,42 @@ model Brand {
 }
 
 model Product {
+  buyingPrice Decimal? @db.Decimal(12, 2)
+  buyingReference Decimal? @db.Decimal(12, 2)
+  knownInventoryCost Decimal @default(0) @db.Decimal(24, 2)
+  inventoryCostKnown Boolean @default(false)
   id            String   @id @default(cuid())
   name          String
   description   String?  @db.Text
   price         Decimal  @db.Decimal(12, 2)
   stockQuantity Int      @default(0)
   isActive      Boolean  @default(true)
-  categoryId    String
+  categoryId    String?
+  lowStockThreshold Int @default(0)
+  openingBaseline Int?
+  catalogManaged Boolean @default(true)
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
-  category           ProductCategory     @relation(fields: [categoryId], references: [id])
+  category           ProductCategory?    @relation(fields: [categoryId], references: [id])
+  priceChanges ProductPriceChange[]
   productBrands      ProductBrand[]
   saleItems          SaleItem[]
   inventoryMovements InventoryMovement[]
 }
 
 model ProductBrand {
+  buyingPrice Decimal? @db.Decimal(12, 2)
+  buyingReference Decimal? @db.Decimal(12, 2)
+  knownInventoryCost Decimal @default(0) @db.Decimal(24, 2)
+  inventoryCostKnown Boolean @default(false)
   id            String   @id @default(cuid())
   productId     String
   brandId       String
   price         Decimal  @db.Decimal(12, 2)
   stockQuantity Int      @default(0)
+  lowStockThreshold Int @default(0)
+  openingBaseline Int?
   isActive      Boolean  @default(true)
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
@@ -314,6 +335,7 @@ model ProductBrand {
   brand              Brand               @relation(fields: [brandId], references: [id])
   saleItems          SaleItem[]
   inventoryMovements InventoryMovement[]
+  priceChanges ProductPriceChange[]
 
   @@unique([productId, brandId])
   @@index([brandId])
@@ -1032,6 +1054,13 @@ model SaleReturnDisposition {
 }
 
 model InventoryMovement {
+  costBasis String? @db.VarChar(32)
+  movementCost Decimal? @db.Decimal(24, 2)
+  previousKnownCost Decimal? @db.Decimal(24, 2)
+  resultingKnownCost Decimal? @db.Decimal(24, 2)
+  previousCostKnown Boolean?
+  resultingCostKnown Boolean?
+  purchaseUnitCost Decimal? @db.Decimal(12, 2)
   id                     String                     @id @default(cuid())
   productId              String
   productBrandId         String?
@@ -1041,6 +1070,11 @@ model InventoryMovement {
   type                   InventoryMovementType
   direction              InventoryMovementDirection
   quantity               Int
+  previousStock          Int?
+  resultingStock         Int?
+  businessDate           DateTime? @db.Date
+  postingOrder           BigInt? @default(dbgenerated("nextval('inventory_posting_order'::regclass)"))
+  inventoryCommandId     String?
   saleId                 String?
   saleItemId             String?
   returnDispositionId    String?                    @unique
@@ -1050,6 +1084,7 @@ model InventoryMovement {
   createdAt              DateTime                   @default(now())
 
   product               Product                 @relation(fields: [productId], references: [id], onDelete: Restrict)
+  inventoryCommand      InventoryCommand? @relation(fields: [inventoryCommandId], references: [id], onDelete: Restrict)
   productBrand          ProductBrand?           @relation(fields: [productBrandId], references: [id], onDelete: Restrict)
   sale                  Sale?                   @relation(fields: [saleId], references: [id], onDelete: SetNull)
   saleItem              SaleItem?               @relation(fields: [saleItemId], references: [id], onDelete: SetNull)
@@ -1060,6 +1095,42 @@ model InventoryMovement {
   @@index([productId, createdAt])
   @@index([productBrandId, createdAt])
   @@index([saleId, createdAt])
+  @@index([inventoryCommandId])
+}
+
+model InventoryCommand {
+  id        String @id @default(cuid())
+  actorId   String
+  actor     User @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  key       String @db.Uuid
+  digest    String @db.VarChar(64)
+  kind      String @db.VarChar(32)
+  reference String? @db.VarChar(200)
+  filename  String? @db.VarChar(255)
+  result    Json
+  createdAt DateTime @default(now())
+  movements InventoryMovement[]
+  priceChanges ProductPriceChange[]
+
+  @@unique([actorId, key])
+  @@index([kind, createdAt])
+}
+
+model ProductPriceChange {
+  id        String @id @default(cuid())
+  productId String
+  product   Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+  productBrandId String?
+  productBrand ProductBrand? @relation(fields: [productBrandId], references: [id], onDelete: Restrict)
+  commandId String
+  command InventoryCommand @relation(fields: [commandId], references: [id], onDelete: Restrict)
+  priceType String @default("SELLING") @db.VarChar(20)
+  previousPrice Decimal? @db.Decimal(12, 2)
+  newPrice Decimal @db.Decimal(12, 2)
+  reason String? @db.VarChar(1000)
+  createdAt DateTime @default(now())
+
+  @@index([productId, createdAt])
 }
 
 model SaleDeletionTombstone {

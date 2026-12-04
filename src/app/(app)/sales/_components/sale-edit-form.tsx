@@ -234,9 +234,9 @@ export function SaleEditForm({
         <Card size="sm">
           <CardHeader className="border-b"><CardTitle>Products</CardTitle></CardHeader>
           <CardContent className="overflow-x-auto px-0">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b bg-muted/40 text-muted-foreground"><tr><th className="px-3 py-2">Product</th><th className="px-3 py-2">Brand</th><th className="px-3 py-2 text-right">Qty</th><th className="px-3 py-2 text-right">Unit Price</th><th className="px-3 py-2 text-right">Total</th></tr></thead>
-              <tbody>{sale.items.map((item) => <tr key={item.id} className="border-b last:border-0"><td className="px-3 py-2 font-medium">{item.productName}</td><td className="px-3 py-2">{item.brandName ?? "—"}</td><td className="px-3 py-2 text-right tabular-nums">{item.quantity}</td><td className="px-3 py-2 text-right tabular-nums">{formatLKR(item.unitPrice)}</td><td className="px-3 py-2 text-right font-medium tabular-nums">{formatLKR(item.lineTotal)}</td></tr>)}</tbody>
+            <table className="w-full text-left">
+              <thead className="border-b bg-muted/40 text-muted-foreground"><tr><th>Product</th><th>Brand</th><th className="text-right">Qty</th><th className="text-right">Unit Price</th><th className="text-right">Total</th></tr></thead>
+              <tbody>{sale.items.map((item) => <tr key={item.id} className="border-b last:border-0"><td className="font-medium">{item.productName}</td><td>{item.brandName ?? "—"}</td><td className="text-right tabular-nums">{item.quantity}</td><td className="text-right tabular-nums">{formatLKR(item.unitPrice)}</td><td className="text-right font-medium tabular-nums">{formatLKR(item.lineTotal)}</td></tr>)}</tbody>
             </table>
           </CardContent>
         </Card>
@@ -244,7 +244,7 @@ export function SaleEditForm({
         <Card size="sm">
           <CardHeader className="border-b"><CardTitle>Payment history</CardTitle></CardHeader>
           <CardContent className="overflow-x-auto px-0">
-            {sale.payments.length ? <table className="w-full text-left text-xs"><thead className="border-b bg-muted/40 text-muted-foreground"><tr><th className="px-3 py-2">Date</th><th className="px-3 py-2">Collected By</th><th className="px-3 py-2">Status</th><th className="px-3 py-2 text-right">Amount</th></tr></thead><tbody>{sale.payments.map((payment) => <tr key={payment.id} className="border-b last:border-0"><td className="px-3 py-2 whitespace-nowrap">{formatDate(payment.paymentDate)}</td><td className="px-3 py-2">{payment.collectedBy}</td><td className="px-3 py-2">{payment.status}</td><td className="px-3 py-2 text-right font-medium tabular-nums">{formatLKR(payment.amount)}</td></tr>)}</tbody></table> : <p className="px-3 py-4 text-sm text-muted-foreground">No payment history.</p>}
+            {sale.payments.length ? <table className="w-full text-left"><thead className="border-b bg-muted/40 text-muted-foreground"><tr><th>Date</th><th>Collected By</th><th>Status</th><th className="text-right">Amount</th></tr></thead><tbody>{sale.payments.map((payment) => <tr key={payment.id} className="border-b last:border-0"><td className="whitespace-nowrap">{formatDate(payment.paymentDate)}</td><td>{payment.collectedBy}</td><td>{payment.status}</td><td className="text-right font-medium tabular-nums">{formatLKR(payment.amount)}</td></tr>)}</tbody></table> : <p className="px-3 py-4 text-sm text-muted-foreground">No payment history.</p>}
           </CardContent>
         </Card>
       </div>
@@ -252,7 +252,7 @@ export function SaleEditForm({
       <Card size="sm">
         <CardHeader className="border-b"><CardTitle>Installment schedule</CardTitle></CardHeader>
         <CardContent className="max-h-72 overflow-auto px-0">
-          {sale.installments.length ? <table className="w-full text-left text-xs"><thead className="sticky top-0 border-b bg-card text-muted-foreground"><tr><th className="px-3 py-2">Installment</th><th className="px-3 py-2">Due Date</th><th className="px-3 py-2 text-right">Scheduled Amount</th></tr></thead><tbody>{sale.installments.map((installment) => <tr key={installment.id} className="border-b last:border-0"><td className="px-3 py-2 tabular-nums">#{installment.installmentNumber}</td><td className="px-3 py-2">{formatDate(installment.dueDate)}</td><td className="px-3 py-2 text-right font-medium tabular-nums">{formatLKR(installment.scheduledAmount)}</td></tr>)}</tbody></table> : <p className="px-3 py-4 text-sm text-muted-foreground">No installment schedule.</p>}
+          {sale.installments.length ? <table className="w-full text-left"><thead className="sticky top-0 border-b bg-card text-muted-foreground"><tr><th>Installment</th><th>Due Date</th><th className="text-right">Scheduled Amount</th></tr></thead><tbody>{sale.installments.map((installment) => <tr key={installment.id} className="border-b last:border-0"><td className="tabular-nums">#{installment.installmentNumber}</td><td>{formatDate(installment.dueDate)}</td><td className="text-right font-medium tabular-nums">{formatLKR(installment.scheduledAmount)}</td></tr>)}</tbody></table> : <p className="px-3 py-4 text-sm text-muted-foreground">No installment schedule.</p>}
         </CardContent>
       </Card>
 

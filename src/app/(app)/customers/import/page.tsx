@@ -559,8 +559,8 @@ export default function CustomerImportPage() {
               </div>
             </div>
             <div className="min-h-0 flex-1 overflow-auto overscroll-contain max-md:max-h-[55vh]">
-              <table className="w-full min-w-[900px] text-left text-sm">
-                <thead className="sticky top-0 z-10 bg-muted text-xs text-muted-foreground shadow-[0_1px_0_var(--border)]">
+              <table className="w-full min-w-[900px] text-left">
+                <thead className="sticky top-0 z-10 bg-muted text-muted-foreground shadow-[0_1px_0_var(--border)]">
                   <tr>
                     {[
                       "Row",
@@ -571,20 +571,20 @@ export default function CustomerImportPage() {
                       "Status",
                       "Validation Issues",
                     ].map((header) => (
-                      <th key={header} className="px-3 py-2.5 font-medium">{header}</th>
+                      <th key={header}>{header}</th>
                     ))}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/60">
                   {pagedRows.map((row) => (
                     <tr key={row.rowNumber} className="transition-colors hover:bg-muted/20">
-                      <td className="px-3 py-2.5 tabular-nums">{row.rowNumber}</td>
-                      <td className={`px-3 py-2.5 font-medium ${issueCellClass(row, "fullName")}`}>{row.data.fullName || "—"}</td>
-                      <td className={`px-3 py-2.5 font-mono text-xs ${issueCellClass(row, "nic")}`}>{row.data.nic || "—"}</td>
-                      <td className={`px-3 py-2.5 ${issueCellClass(row, "mobile")}`}>{row.data.mobile || "—"}</td>
-                      <td className={`px-3 py-2.5 ${issueCellClass(row, "additionalMobile")}`}>{row.data.additionalMobile || "—"}</td>
-                      <td className="px-3 py-2.5"><span className={`inline-flex rounded-full px-2 py-1 text-[11px] font-medium capitalize ${previewStatusClass(row.status)}`}>{row.status.replace("-", " ")}</span></td>
-                      <td className="max-w-md px-3 py-2.5 text-xs text-muted-foreground">
+                      <td className="tabular-nums">{row.rowNumber}</td>
+                      <td className={`font-medium ${issueCellClass(row, "fullName")}`}>{row.data.fullName || "—"}</td>
+                      <td className={`font-mono ${issueCellClass(row, "nic")}`}>{row.data.nic || "—"}</td>
+                      <td className={`${issueCellClass(row, "mobile")}`}>{row.data.mobile || "—"}</td>
+                      <td className={`${issueCellClass(row, "additionalMobile")}`}>{row.data.additionalMobile || "—"}</td>
+                      <td><span className={`inline-flex rounded-full px-2 py-1 text-[11px] font-medium capitalize ${previewStatusClass(row.status)}`}>{row.status.replace("-", " ")}</span></td>
+                      <td className="max-w-md text-muted-foreground">
                         {row.issues.map((issue) => issue.message).join(" · ") || <span className="text-emerald-700 dark:text-emerald-400">Ready to import</span>}
                       </td>
                     </tr>

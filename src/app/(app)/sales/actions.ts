@@ -1,10 +1,14 @@
 "use server";
 
+import { changeCost, costPoolSelect } from "@/lib/inventory-cost";
+
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth-guards";
+import { lockInventoryProducts } from "@/lib/inventory-lock";
 import { normalizeNic, validateCustomerContact } from "@/lib/customer-contact";
 import { customerPhoneOwnershipWhere } from "@/lib/customer-ownership";
 import { authorizeCustomerMutation } from "@/lib/customer-admin-approval";
@@ -206,6 +210,7 @@ export async function createSaleRegistration(
         SELECT id FROM "Employee" WHERE id=${salesEmployeeId} AND "isActive" FOR SHARE
       `;
       if (!employee) throw new Error("EMPLOYEE_UNAVAILABLE");
+      await lockInventoryProducts(tx, items.map(item => item.productId));
 
       const saleItems: {
         productId: string;
@@ -215,6 +220,8 @@ export async function createSaleRegistration(
         quantity: number;
         unitPrice: ReturnType<typeof formatCents>;
         lineTotal: ReturnType<typeof formatCents>;
+        previousStock: number;
+        costEvidence: ReturnType<typeof changeCost>["evidence"];
       }[] = [];
       // Validate and deduct stock for every selected item.
       for (const item of items) {
@@ -226,14 +233,13 @@ export async function createSaleRegistration(
           select: {
             id: true,
             name: true,
-            stockQuantity: true,
+            ...costPoolSelect,
             productBrands: {
-              where: {
-                isActive: true,
-              },
               select: {
                 id: true,
-                stockQuantity: true,
+                isActive: true,
+                brandId: true,
+                ...costPoolSelect,
                 brand: { select: { name: true } },
               },
             },
@@ -243,6 +249,8 @@ export async function createSaleRegistration(
           throw new Error("PRODUCT_UNAVAILABLE");
         }
         let selectedProductBrandId: string | null = null;
+        let previousStock = product.stockQuantity;
+        let costEvidence: ReturnType<typeof changeCost>["evidence"];
         if (product.productBrands.length > 0) {
           if (!item.productBrandId) {
             throw new Error("PRODUCT_BRAND_REQUIRED");
@@ -250,9 +258,17 @@ export async function createSaleRegistration(
           const productBrand = product.productBrands.find(
             (option) => option.id === item.productBrandId,
           );
-          if (!productBrand) {
+          if (!productBrand?.isActive) {
             throw new Error("PRODUCT_BRAND_UNAVAILABLE");
           }
+          const [activeBrand] = await tx.$queryRaw<{ id: string }[]>`
+            SELECT id FROM "Brand" WHERE id=${productBrand.brandId} AND "isActive" FOR SHARE
+          `;
+          if (!activeBrand) throw new Error("PRODUCT_BRAND_UNAVAILABLE");
+          previousStock = productBrand.stockQuantity;
+          if (previousStock < item.quantity) throw new Error("INSUFFICIENT_STOCK");
+          const cost = changeCost(productBrand, -item.quantity, null, "AVERAGE");
+          costEvidence = cost.evidence;
           const stockUpdate = await tx.productBrand.updateMany({
             where: {
               id: productBrand.id,
@@ -262,11 +278,7 @@ export async function createSaleRegistration(
                 gte: item.quantity,
               },
             },
-            data: {
-              stockQuantity: {
-                decrement: item.quantity,
-              },
-            },
+            data: cost.balance,
           });
           if (stockUpdate.count !== 1) {
             throw new Error("INSUFFICIENT_STOCK");
@@ -276,6 +288,9 @@ export async function createSaleRegistration(
           if (item.productBrandId) {
             throw new Error("PRODUCT_BRAND_UNAVAILABLE");
           }
+          if (previousStock < item.quantity) throw new Error("INSUFFICIENT_STOCK");
+          const cost = changeCost(product, -item.quantity, null, "AVERAGE");
+          costEvidence = cost.evidence;
           const stockUpdate = await tx.product.updateMany({
             where: {
               id: product.id,
@@ -284,17 +299,15 @@ export async function createSaleRegistration(
                 gte: item.quantity,
               },
             },
-            data: {
-              stockQuantity: {
-                decrement: item.quantity,
-              },
-            },
+            data: cost.balance,
           });
           if (stockUpdate.count !== 1) {
             throw new Error("INSUFFICIENT_STOCK");
           }
         }
         saleItems.push({
+          previousStock,
+          costEvidence,
           productId: product.id,
           productBrandId: selectedProductBrandId,
           productName: product.name,
@@ -504,11 +517,15 @@ export async function createSaleRegistration(
             type: "SALE_ISSUE" as const,
             direction: "OUT" as const,
             quantity: source.quantity,
+            previousStock: source.previousStock,
+            resultingStock: source.previousStock - source.quantity,
+            businessDate: saleDate,
             saleId: createdSale.id,
             saleItemId: createdItem.id,
             actorUserId: session.user.id,
             reason: "Stock issued for sale registration",
             originatingEventKey: `sale-issue:${createdSale.id}:${createdItem.id}`,
+            ...source.costEvidence,
           };
         }),
       });
@@ -519,7 +536,7 @@ export async function createSaleRegistration(
         });
         break;
       } catch (error) {
-        if (hasPrismaCode(error, "P2034") && attempt < 2) continue;
+        if (attempt < 2 && (hasPrismaCode(error, "P2034") || isRawSaleSerializationConflict(error))) continue;
         throw error;
       }
     }
@@ -959,6 +976,13 @@ type VerifiedRecord = CustomerRecordCheckInput & {
 
 type VerificationInput = Omit<VerifiedRecord, "profileUpdateApprovedById">;
 
+function isRawSaleSerializationConflict(error: unknown) {
+  // The brand row lock is a raw query, so PostgreSQL can report 40001 through P2010.
+  if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2010") return false;
+  const adapter = error.meta?.driverAdapterError as { cause?: { originalCode?: string } } | undefined;
+  return error.meta?.code === "40001" || adapter?.cause?.originalCode === "40001";
+}
+
 function recordSecret(): string {
   const secret = process.env.AUTH_SECRET ?? process.env.NEXTAUTH_SECRET;
   if (!secret || secret.length < 32) {
@@ -1165,6 +1189,8 @@ export type RecentSaleDetails = {
     quantity: number;
     unitPrice: string;
     lineTotal: string;
+    recordedCost?: string | null;
+    originalGrossProfit?: string | null;
   }>;
   installments: Array<{
     installmentNumber: number;
@@ -1196,7 +1222,8 @@ export async function getRecentSaleDetails(
   | { success: true; sale: RecentSaleDetails }
   | { success: false; error: string }
 > {
-  await requireUser();
+  const session = await requireUser();
+  const includeCost = session.user.role === "ADMIN";
 
   if (!saleId) return { success: false, error: "Sale details are unavailable." };
 
@@ -1237,6 +1264,7 @@ export async function getRecentSaleDetails(
       items: {
         orderBy: { createdAt: "asc" },
         select: {
+          id: true,
           productName: true,
           quantity: true,
           unitPrice: true,
@@ -1283,6 +1311,11 @@ export async function getRecentSaleDetails(
 
   if (!sale) return { success: false, error: "Sale details were not found." };
 
+  const issueCosts = includeCost ? await prisma.inventoryMovement.findMany({
+    where: { saleId, type: "SALE_ISSUE", costBasis: { not: null } },
+    select: { saleItemId: true, movementCost: true },
+  }) : [];
+  const costsByItem = new Map(issueCosts.map(row => [row.saleItemId, row.movementCost]));
   const customer = sale.customerSnapshot ?? sale.customer;
 
   return {
@@ -1304,6 +1337,10 @@ export async function getRecentSaleDetails(
         quantity: item.quantity,
         unitPrice: String(item.unitPrice),
         lineTotal: String(item.lineTotal),
+        ...(includeCost && {
+          recordedCost: costsByItem.get(item.id)?.toFixed(2) ?? null,
+          originalGrossProfit: costsByItem.get(item.id) == null ? null : item.lineTotal.minus(costsByItem.get(item.id)!).toFixed(2),
+        }),
       })),
       installments: sale.installments.map((installment) => ({
         installmentNumber: installment.installmentNumber,

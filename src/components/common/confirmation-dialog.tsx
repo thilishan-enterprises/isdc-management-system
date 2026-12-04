@@ -1,8 +1,8 @@
 "use client";
 
-import { useRef, type ReactNode } from "react";
+import { useRef, type ReactNode, type RefObject } from "react";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
-import { AlertTriangle, Loader2, X } from "lucide-react";
+import { AlertTriangle, CircleCheck, Loader2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -14,7 +14,11 @@ type ConfirmationDialogProps = {
   cancelLabel?: string;
   pending?: boolean;
   confirmDisabled?: boolean;
+  cancelDisabled?: boolean;
+  pendingLabel?: string;
+  finalFocus?: RefObject<HTMLElement | null>;
   compact?: boolean;
+  tone?: "destructive" | "neutral";
   onConfirm: () => void;
   onCancel: () => void;
   children?: ReactNode;
@@ -28,7 +32,11 @@ export function ConfirmationDialog({
   cancelLabel = "Cancel",
   pending = false,
   confirmDisabled = false,
+  cancelDisabled = false,
+  pendingLabel = "Please wait...",
+  finalFocus,
   compact = false,
+  tone = "destructive",
   onConfirm,
   onCancel,
   children,
@@ -39,7 +47,7 @@ export function ConfirmationDialog({
     <AlertDialog.Root
       open={open}
       onOpenChange={(nextOpen) => {
-        if (!nextOpen && !pending) onCancel();
+        if (!nextOpen && !pending && !cancelDisabled) onCancel();
       }}
     >
       <AlertDialog.Portal>
@@ -47,13 +55,14 @@ export function ConfirmationDialog({
         <AlertDialog.Viewport className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto p-4">
           <AlertDialog.Popup
             initialFocus={cancelButtonRef}
+            finalFocus={finalFocus}
             className={cn("w-full max-w-md overflow-hidden rounded-xl border border-border bg-background outline-none data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95",
               compact ? "flex max-h-[calc(100dvh-2rem)] flex-col shadow-lg" : "shadow-2xl")}
           >
             <div className={cn("flex items-start justify-between gap-3 border-b border-border/70", compact ? "shrink-0 p-3 sm:p-4" : "px-5 py-4")}>
               <div className="flex min-w-0 items-center gap-3">
-                <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-destructive/10 text-destructive">
-                  <AlertTriangle className="size-5" aria-hidden="true" />
+                <div className={cn("flex size-10 shrink-0 items-center justify-center rounded-lg", tone === "neutral" ? "bg-primary/10 text-primary" : "bg-destructive/10 text-destructive")}>
+                  {tone === "neutral" ? <CircleCheck className="size-5" aria-hidden="true" /> : <AlertTriangle className="size-5" aria-hidden="true" />}
                 </div>
                 <div className="min-w-0">
                   <AlertDialog.Title className="text-base font-semibold">
@@ -67,7 +76,7 @@ export function ConfirmationDialog({
                 variant="ghost"
                 size="icon"
                 onClick={onCancel}
-                disabled={pending}
+                disabled={pending || cancelDisabled}
                 aria-label="Close dialog"
                 className="-mr-1 -mt-1"
               >
@@ -89,19 +98,19 @@ export function ConfirmationDialog({
                 variant="outline"
                 size={compact ? "default" : "lg"}
                 onClick={onCancel}
-                disabled={pending}
+                disabled={pending || cancelDisabled}
               >
                 {cancelLabel}
               </Button>
               <Button
                 type="button"
-                variant="destructive"
+                variant={tone === "neutral" ? "default" : "destructive"}
                 size={compact ? "default" : "lg"}
                 onClick={onConfirm}
                 disabled={pending || confirmDisabled}
               >
                 {pending && <Loader2 className="size-4 animate-spin" />}
-                {pending ? "Please wait..." : confirmLabel}
+                {pending ? pendingLabel : confirmLabel}
               </Button>
             </div>
           </AlertDialog.Popup>

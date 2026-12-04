@@ -1,8 +1,9 @@
 import { Suspense, type ReactNode } from "react";
 import Link from "next/link";
 import { connection } from "next/server";
-import { ArrowDownToLine, CalendarClock, History, Layers, Plus } from "lucide-react";
+import { Banknote, CalendarClock, CircleDollarSign, History, Layers, Plus, ReceiptText, Wallet } from "lucide-react";
 import { Prisma } from "@/generated/prisma/client";
+import { HeaderBackLink } from "@/components/common/header-back-link";
 import { PageHeader } from "@/components/layout/page-header";
 import { PageWorkspace } from "@/components/layout/page-workspace";
 import { DataTable, type DataTableColumn, type DataTableRow } from "@/components/common/data-table";
@@ -13,9 +14,12 @@ import { requireUser } from "@/lib/auth-guards";
 import { prisma } from "@/lib/prisma";
 import { collectionDay, collectionDate, collectionDayMs } from "@/lib/collection-money";
 import { readCollectionSale } from "@/lib/collections";
-import { batchHistory, collectionDue, collectionOverview, collectionPageSize, paymentHistory, type PaymentHistoryRow } from "@/lib/collection-views";
+import { batchHistory, collectionDue, collectionOverview, collectionPageSize, paymentDetails, paymentHistory, type PaymentHistoryRow } from "@/lib/collection-views";
+import { Skeleton } from "@/components/ui/skeleton";
+import { collectionReturnTo } from "./collection-navigation";
 import { CollectionForm } from "./collection-form";
-import { CollectionStats } from "./collection-stats";
+import { CollectionStats, CollectionStatsProvider, CollectionStatsToggle } from "./collection-stats";
+import { CollectionTabs, collectionTabs } from "./collection-tabs";
 
 type Params = Record<string, string | string[] | undefined>;
 const currency = new Intl.NumberFormat("en-LK", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -23,18 +27,11 @@ const timestamp = new Intl.DateTimeFormat("en-LK", { timeZone: "Asia/Colombo", d
 const money = (value: { toString(): string } | number | null) => value === null ? "—" : `LKR ${currency.format(Number(value))}`;
 const text = (params: Params, key: string) => typeof params[key] === "string" ? params[key].slice(0, 100).trim() : "";
 
-const tabs = [
-  { key: "overview", label: "Overview", icon: ArrowDownToLine },
-  { key: "due", label: "Due & overdue", icon: CalendarClock },
-  { key: "payments", label: "Payment History", icon: History },
-  { key: "batches", label: "Batch History", icon: Layers },
-] as const;
-
 export function CollectionsLoading() {
   return <div role="status" className="space-y-3">
     <span className="sr-only">Loading collections…</span>
-    <div className="h-10 animate-pulse rounded-lg bg-muted" />
-    <div className="h-48 animate-pulse rounded-xl bg-muted" />
+    <Skeleton className="h-10" />
+    <Skeleton className="h-48" />
   </div>;
 }
 
@@ -48,71 +45,138 @@ const paymentColumns: DataTableColumn[] = [
   { key: "amount", header: "Amount", sortable: true, align: "right", className: "tabular-nums" },
   { key: "method", header: "Method / type" },
   { key: "collector", header: "Collected by" },
-  { key: "details", header: "Payment details" },
+
 ];
 
-function paymentRows(rows: PaymentHistoryRow[]): DataTableRow[] {
-  return rows.map(row => ({ id: row.id, cells: {
-    bill: <><strong>{row.sale.billNumber}</strong><span className="block max-w-56 break-words text-xs text-muted-foreground">{(row.sale.customerSnapshot ?? row.sale.customer).fullName}</span></>,
-    date: collectionDay(row.paymentDate),
-    amount: <strong>{money(row.amount)}</strong>,
-    method: <>{row.method === "CASH" ? "Cash" : row.method === "BANK_TRANSFER" ? "Bank transfer" : "Not recorded"}
-      <span className="block text-xs text-muted-foreground">{row.collectionBatch.kind === "INDIVIDUAL" ? "Individual" : row.collectionBatch.kind === "BATCH" ? "Batch" : "Historical group"}</span></>,
-    collector: row.collectedBy.fullName,
-    details: <details className="max-w-72"><summary className="cursor-pointer font-medium text-primary">Details</summary>
-      <p className="mt-1 break-all text-xs">Reference {row.id}</p>
-      <p className="text-xs text-muted-foreground">{row.status === "POSTED" ? "Posted" : "Voided"} · {row.collectionBatch.enteredBy.username} · {timestamp.format(row.createdAt)}</p>
-      {row.collectionBatch.kind !== "INDIVIDUAL" && <Link className="block text-xs text-primary underline" href={`/collections?view=payments&receipt=${row.collectionBatch.id}`}>View collection group</Link>}
-      {row.notes && <p className="wrap-anywhere whitespace-pre-wrap">{row.notes}</p>}
-      {row.allocations.length > 0 ? <ul className="mt-1 space-y-1 text-xs">{row.allocations.map(allocation =>
-        <li key={allocation.id}>Installment {allocation.installment.installmentNumber} · {collectionDay(allocation.installment.dueDate)} · {money(allocation.amount)}</li>)}</ul> :
-        <p className="text-xs text-muted-foreground">No allocation recorded.</p>}
-    </details>,
-  } }));
+const methodLabel = (method: string | null) => method === "CASH" ? "Cash" : method === "BANK_TRANSFER" ? "Bank transfer" : "Not recorded";
+function collectionHref(params: Record<string,string>, changes: Record<string,string>) {
+  const query = new URLSearchParams(params);
+  for (const [key,value] of Object.entries(changes)) {
+    if (value) query.set(key,value);
+    else query.delete(key);
+  }
+  return query.size ? "/collections?" + query.toString() : "/collections";
+}
+function paymentRows(rows: PaymentHistoryRow[], params: Record<string,string>): DataTableRow[] {
+  return rows.map(row => {
+    const href = collectionHref(params, { view: "payments", payment: row.id });
+    return { id: row.id, href, cells: {
+      bill: <><Link href={href} className="font-semibold underline-offset-2 hover:text-primary hover:underline">{row.sale.billNumber}</Link>
+        <span className="block max-w-56 whitespace-normal wrap-anywhere text-muted-foreground">{(row.sale.customerSnapshot ?? row.sale.customer).fullName}</span></>,
+      date: collectionDay(row.paymentDate),
+      amount: <span className="font-medium tabular-nums">{money(row.amount)}</span>,
+      method: <>{methodLabel(row.method)}<span className="block text-muted-foreground">{row.collectionBatch.kind === "INDIVIDUAL"
+        ? "Individual" : row.collectionBatch.kind === "BATCH" ? "Batch" : "Historical group"}{row.status === "VOIDED" && " / Voided"}</span></>,
+      collector: row.collectedBy.fullName,
+    } };
+  });
 }
 
-async function CollectionGroup({ id }: { id: string }) {
+function SummaryFields({ fields }: { fields: [string,ReactNode][] }) {
+  return <dl className="grid grid-cols-2 gap-x-4 gap-y-3 border-t bg-muted/20 p-3 text-xs lg:grid-cols-4">
+    {fields.map(([label,value]) => <div key={label} className="min-w-0">
+      <dt className="text-muted-foreground">{label}</dt>
+      <dd className="mt-0.5 wrap-anywhere font-semibold tabular-nums">{value}</dd>
+    </div>)}
+  </dl>;
+}
+
+function CollectionIdentity({ title, description, actions, children }: {
+  title: string; description: ReactNode; actions: ReactNode; children: ReactNode;
+}) {
+  return <section className="min-w-0 overflow-hidden rounded-xl border bg-card">
+    <div className="flex flex-wrap items-center justify-between gap-3 p-4">
+      <div className="flex min-w-0 items-center gap-3">
+        <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary"><ReceiptText className="size-5" aria-hidden="true" /></span>
+        <div className="min-w-0">
+          <h2 className="text-lg leading-6 font-semibold tracking-tight">{title}</h2>
+          <div className="mt-1 wrap-anywhere text-xs text-muted-foreground">{description}</div>
+        </div>
+      </div>
+      <div className="ml-auto flex flex-wrap justify-end gap-2">{actions}</div>
+    </div>
+    {children}
+  </section>;
+}
+
+async function PaymentDetail({ id, params }: { id: string; params: Record<string,string> }) {
+  const payment = await paymentDetails(id);
+  const returnTo = params.receipt ? "" : collectionReturnTo(params.returnTo, "");
+  const back = returnTo || collectionHref(params, { payment:"" });
+  const backLabel = returnTo && !params.receipt ? "Back to Collections" : "Back to Payment History";
+  if (!payment) return <PageHeader title="Payment unavailable" actions={<HeaderBackLink href={back}>{backLabel}</HeaderBackLink>} />;
+  const customer = payment.sale.customerSnapshot ?? payment.sale.customer;
+  return <>
+    <CollectionIdentity title="Collection details" description={customer.fullName + " · Bill " + payment.sale.billNumber} actions={<>
+      <Link className={buttonVariants({size:"sm",variant:"outline"})} href={"/sales?" + new URLSearchParams({q:payment.sale.billNumber})}>View sale</Link>
+      {payment.collectionBatch.kind !== "INDIVIDUAL" && !params.receipt &&
+        <Link className={buttonVariants({size:"sm",variant:"outline"})} href={collectionHref({}, { view:"payments",receipt:payment.collectionBatch.id,returnTo:back })}>
+          View collection group
+        </Link>}
+      <HeaderBackLink href={back}>{backLabel}</HeaderBackLink>
+    </>}>
+    <SummaryFields fields={[
+      ["Amount",money(payment.amount)],["Method",methodLabel(payment.method)],["Status",payment.status === "POSTED" ? "Posted" : "Voided"],
+      ["Collection date",collectionDay(payment.paymentDate)],["Collected by",payment.collectedBy.fullName],
+      ["Recorded by",payment.collectionBatch.enteredBy.username],["Recorded at",timestamp.format(payment.createdAt)],
+      ["Sold by (current assignment)",payment.sale.salesEmployee?.fullName ?? "Not recorded"],
+    ]} />
+    <div className="space-y-1 border-t p-3 text-xs">
+      <p className="wrap-anywhere text-muted-foreground">Payment reference {payment.id}</p>
+      {payment.notes && <><h3 className="font-semibold">Notes or reference</h3>
+        <p className="wrap-anywhere whitespace-pre-wrap text-muted-foreground">{payment.notes}</p></>}
+    </div>
+    </CollectionIdentity>
+    <h3 className="text-sm font-semibold">Installment allocations</h3>
+    <DataTable page={1} pageSize={payment.allocations.length || 1} pageHref={() => back} hidePagination nowrap
+      columns={[{key:"installment",header:"Installment"},{key:"due",header:"Due date"},{key:"amount",header:"Applied",align:"right"}]}
+      rows={payment.allocations.map(item => ({ id:item.id,cells:{
+        installment:"Installment " + item.installment.installmentNumber, due:collectionDay(item.installment.dueDate),
+        amount:<span className="tabular-nums">{money(item.amount)}</span>,
+      } }))} emptyTitle="No allocation recorded" />
+  </>;
+}
+
+async function CollectionGroup({ id, back }: { id: string; back?: string }) {
   const group = await prisma.collectionBatch.findUnique({
     where: { id },
-    select: { collectionDate: true, kind: true, enteredBy: { select: { username: true } },
-      payments: { select: { amount: true, status: true, collectedBy: { select: { fullName: true } } } } },
+    select: { collectionDate: true, createdAt: true, kind: true, enteredBy: { select: { username: true } },
+      payments: { select: { amount: true, method: true, status: true, collectedBy: { select: { fullName: true } } } } },
   });
   if (!group) return null;
   const total = group.payments.filter(row => row.status === "POSTED")
     .reduce((sum, row) => sum.plus(row.amount), new Prisma.Decimal(0));
   const collectors = [...new Set(group.payments.map(row => row.collectedBy.fullName))];
-  return <div className="space-y-2 rounded-xl border border-border/70 bg-card px-3.5 py-2.5">
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <div className="min-w-0">
-        <h2 className="text-sm font-semibold">{group.kind === "BATCH" ? "Batch details" : "Collection details"}</h2>
-        <p className="break-all text-xs text-muted-foreground">Reference {id}</p>
-      </div>
-      <Link className={buttonVariants({ variant: "outline", size: "sm" })} href={group.kind === "INDIVIDUAL" ? "/collections?view=payments" : "/collections?view=batches"}>
-        {group.kind === "INDIVIDUAL" ? "Back to Payment History" : "Back to Batch History"}
-      </Link>
-    </div>
-    <dl className="grid grid-cols-2 gap-2 rounded-lg bg-muted/50 p-2 text-xs md:grid-cols-5">
-      {[
-        ["Collection date", collectionDay(group.collectionDate)], ["Collector", collectors.join(", ") || "—"],
-        ["Recorded by", group.enteredBy.username], ["Payments", group.payments.length], ["Total posted", money(total)],
-      ].map(([label, value]) => <div key={label} className="min-w-0">
-        <dt className="text-muted-foreground">{label}</dt><dd className="wrap-anywhere font-medium tabular-nums">{value}</dd>
-      </div>)}
-    </dl>
-  </div>;
+  const posted = group.payments.filter(row => row.status === "POSTED");
+  const knownMethods = posted.every(row => row.method !== null);
+  const methodTotal = (method: string) => knownMethods
+    ? money(posted.filter(row => row.method === method).reduce((sum,row) => sum.plus(row.amount), new Prisma.Decimal(0)))
+    : "Not recorded";
+  return <CollectionIdentity title={group.kind === "INDIVIDUAL" ? "Collection details" : "Batch details"}
+    description={(group.kind === null ? "Historical group · " : "") + "Reference " + id}
+    actions={<HeaderBackLink href={back ?? (group.kind === "INDIVIDUAL" ? "/collections?view=payments" : "/collections?view=batches")}>
+        {back ? "Back to Collections" : group.kind === "INDIVIDUAL" ? "Back to Payment History" : "Back to Batch History"}
+      </HeaderBackLink>}>
+    <SummaryFields fields={[
+      ["Collection date", collectionDay(group.collectionDate)], ["Collector", collectors.join(", ") || "Not recorded"],
+      ["Payments", group.payments.length], ["Total posted", money(total)], ["Cash", methodTotal("CASH")],
+      ["Bank transfer", methodTotal("BANK_TRANSFER")], ["Recorded by", group.enteredBy.username], ["Recorded at", timestamp.format(group.createdAt)],
+    ]} />
+  </CollectionIdentity>;
 }
 
 async function CollectionsContent({ searchParams }: { searchParams: Promise<Params> }) {
   await connection();
   await requireUser();
   const params = await searchParams;
-  const view = tabs.find(tab => tab.key === text(params, "view"))?.key ?? "overview";
+  const view = collectionTabs.find(([key]) => key === text(params, "view"))?.[0] ?? "overview";
   const today = collectionDay();
   const query = text(params, "q");
   const employee = text(params, "employee");
   const receipt = text(params, "receipt");
   const record = text(params, "record");
   const bill = text(params, "bill");
+  const payment = text(params, "payment");
   const showForm = record !== "" || text(params, "mode") === "record";
   const page = Math.max(1, Math.min(100000, Number.parseInt(text(params, "page"), 10) || 1));
   const filter = Object.fromEntries(Object.entries(params).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
@@ -125,31 +189,42 @@ async function CollectionsContent({ searchParams }: { searchParams: Promise<Para
     values.delete("page");
     return "/collections?" + values;
   };
-  const tableProps = { page, pageHref, pageSize: collectionPageSize, density: "compact" as const };
+  const tableProps = { page, pageHref, pageSize: collectionPageSize, nowrap: true };
+  const back = collectionReturnTo(params.returnTo);
+  const backView = new URL(back, "http://localhost").searchParams.get("view");
+  const activeView = (receipt || showForm || payment) && params.returnTo ? backView ?? "overview" : view;
+  const from = text(params, "period") === "today" ? collectionDate(today) : collectionDate(text(params, "from"));
+  const end = text(params, "period") === "today" ? collectionDate(today) : collectionDate(text(params, "to"));
+  const paymentFilters: Parameters<typeof paymentHistory>[0] = { query, employee, from, to: end ? new Date(end.valueOf() + collectionDayMs) : null,
+    method: text(params, "method"), kind: text(params, "kind"), status: text(params, "status"), receipt, bill, direction, sort };
   let content: ReactNode;
   if (showForm) {
     const initial = record ? await readCollectionSale(record, today) : null;
-    content = <CollectionForm key={record || "individual"} today={today} collectors={collectors} initialBill={initial} />;
+    content = <CollectionForm key={record || "individual"} today={today} collectors={collectors} initialBill={initial} returnHref={back} />;
+  } else if (view === "payments" && payment) {
+    content = <PaymentDetail id={payment} params={filter} />;
   } else if (view === "overview") {
     const values = await collectionOverview(today);
-    const recent = await paymentHistory({ query: "", employee: "", from: null, to: null, method: "", kind: "", status: "POSTED", receipt: "", bill: "", direction: "desc", sort: "date" }, 1);
+    const recent = await paymentHistory({ ...paymentFilters, status: "POSTED" }, 1);
     const metrics = [
-      ["Today’s collections", money(values.today ?? 0), "text-emerald-700 dark:text-emerald-300"],
-      ["Payments recorded for today", String(values.count), ""],
-      ["This month", money(values.month ?? 0), ""],
-      ["Collectible outstanding", money(values.outstanding), ""],
+      { label:"Today’s collections", value:money(values.today ?? 0), Icon:Banknote, tone:"bg-emerald-500/10 text-emerald-800 dark:text-emerald-300" },
+      { label:"Payments recorded for today", value:String(values.count), Icon:History, tone:"bg-primary/10 text-primary" },
+      { label:"This month", value:money(values.month ?? 0), Icon:CalendarClock, tone:"bg-sky-500/10 text-sky-800 dark:text-sky-300" },
+      { label:"Collectible outstanding", value:money(values.outstanding), Icon:Wallet, tone:"bg-amber-500/10 text-amber-800 dark:text-amber-300" },
     ];
     content = <>
-      <CollectionStats>{metrics.map(([label, value, tone]) =>
-        <div key={label} className="min-w-0 rounded-xl border border-border/70 bg-card px-3.5 py-2.5">
-          <p className="text-xs font-medium text-muted-foreground">{label}</p>
-          <p className={"mt-1 wrap-anywhere text-base font-semibold tracking-tight tabular-nums " + tone}>{value}</p>
+      <CollectionStats>{metrics.map(({label,value,Icon,tone}) =>
+        <div key={label} className="flex min-w-0 items-center gap-3 rounded-xl border bg-card px-3 py-2.5">
+          <span className={"grid size-9 shrink-0 place-items-center rounded-lg " + tone}><Icon className="size-4" aria-hidden="true" /></span>
+          <div className="min-w-0"><p className="wrap-anywhere text-xl leading-6 font-semibold tracking-tight tabular-nums">{value}</p>
+            <p className="text-xs text-muted-foreground">{label}</p></div>
         </div>)}</CollectionStats>
       {Number(values.suspended) > 0 && <Link href="/collections?view=due&period=suspended" className="inline-flex text-xs text-amber-800 underline dark:text-amber-300">
         Suspended outstanding debt · {money(values.suspended)}
       </Link>}
-      <DataTable {...tableProps} page={1} hidePagination columns={paymentColumns} rows={paymentRows(recent.slice(0, 6))}
-        emptyTitle="No collections recorded" emptyDescription="Recorded payments will appear here." />
+      <DataTable {...tableProps} page={1} hidePagination columns={paymentColumns} sort={sort} direction={direction} sortHref={sortHref}
+        rows={paymentRows(recent.slice(0, 6), { returnTo: collectionHref(filter, {}) })}
+        emptyTitle={query ? "No matching payments" : "No collections recorded"} emptyDescription={query ? undefined : "Recorded payments will appear here."} />
     </>;
   } else if (view === "due") {
     const rows = await collectionDue(query, employee, text(params, "period"), page);
@@ -161,19 +236,19 @@ async function CollectionsContent({ searchParams }: { searchParams: Promise<Para
     ];
     content = <DataTable {...tableProps} hasNextPage={rows.length > collectionPageSize} columns={columns}
       rows={rows.slice(0, collectionPageSize).map(row => ({ id: row.id, cells: {
-        bill: <><strong>{row.bill}</strong><span className="block text-xs text-muted-foreground">{row.customer}</span></>,
+        bill: <><strong>{row.bill}</strong><span className="block max-w-56 whitespace-normal wrap-anywhere text-muted-foreground">{row.customer}</span></>,
         outstanding: <strong className="tabular-nums">{money(row.outstanding)}</strong>,
         overdue: <span className={Number(row.overdue) > 0 ? "font-medium text-amber-700 tabular-nums dark:text-amber-300" : "tabular-nums"}>{money(row.overdue)}</span>,
         today: <span className="tabular-nums">{money(row.dueToday)}</span>,
         next: collectionDay(row.nextDue), regular: <span className="tabular-nums">{money(row.regular)}</span>,
-        action: <Link className={buttonVariants({ size: "sm", variant: "outline" })} href={"/collections?mode=record&record=" + row.id}>{row.suspended ? "Review suspension" : "Record Collection"}</Link>,
+        action: <Link className={buttonVariants({ size: "sm", variant: "outline" })} href={collectionHref({}, {mode:"record",record:row.id,returnTo:collectionHref(filter,{})})}><CircleDollarSign aria-hidden="true" />{row.suspended ? "Review suspension" : "Record Collection"}</Link>,
       } }))} emptyTitle="No collectible bills" />;
   } else if (view === "batches") {
     const rows = await batchHistory(query, employee, page);
     const columns: DataTableColumn[] = [
       { key: "reference", header: "Batch reference" }, { key: "date", header: "Collection date" },
       { key: "collector", header: "Collector" }, { key: "count", header: "Payments", align: "right" },
-      { key: "total", header: "Total posted", align: "right" }, { key: "details", header: "Reconciliation" },
+      { key: "total", header: "Total posted", align: "right" }, { key: "recorded", header: "Recorded by" },
     ];
     content = <DataTable {...tableProps} hasNextPage={rows.length > collectionPageSize} columns={columns}
       rows={rows.slice(0, collectionPageSize).map(row => {
@@ -181,65 +256,60 @@ async function CollectionsContent({ searchParams }: { searchParams: Promise<Para
         const sum = (method?: string) => posted.filter(payment => !method || payment.method === method)
           .reduce((total, payment) => total.plus(payment.amount), new Prisma.Decimal(0));
         const people = [...new Set(row.payments.map(payment => payment.collectedBy.fullName))];
-        const known = !posted.some(payment => !payment.method);
-        return { id: row.id, cells: {
-          reference: <Link className="text-xs font-medium text-primary underline-offset-2 hover:underline" href={"/collections?view=payments&receipt=" + row.id}>{row.id}</Link>,
-          date: collectionDay(row.collectionDate), collector: people.join(", ") || "—", count: row.payments.length,
+        const href = collectionHref({}, { view:"payments",receipt:row.id,returnTo:collectionHref(filter,{}) });
+        return { id: row.id, href, cells: {
+          reference: <Link className="block max-w-52 truncate font-semibold underline-offset-2 hover:text-primary hover:underline" href={href} title={row.id}>{row.id}</Link>,
+          date: collectionDay(row.collectionDate),
+          collector: <span className="block max-w-52 whitespace-normal wrap-anywhere">{people.join(", ") || "—"}</span>,
+          count: <span className="tabular-nums">{row.payments.length}</span>,
           total: <strong className="tabular-nums">{money(sum())}</strong>,
-          details: <details className="text-xs"><summary className="cursor-pointer font-medium text-primary">Details</summary>
-            {row.kind === null && <p>Historical group</p>}
-            <p>Cash {known ? money(sum("CASH")) : "Not recorded"}</p>
-            <p>Bank transfer {known ? money(sum("BANK_TRANSFER")) : "Not recorded"}</p>
-            <p className="text-muted-foreground">{row.enteredBy.username} · {timestamp.format(row.createdAt)}</p>
-          </details>,
+          recorded: <>{row.enteredBy.username}<span className="block text-muted-foreground">{timestamp.format(row.createdAt)}</span></>,
         } };
       })} emptyTitle="No matching batches" />;
   } else {
-    const from = text(params, "period") === "today" ? collectionDate(today) : collectionDate(text(params, "from"));
-    const end = text(params, "period") === "today" ? collectionDate(today) : collectionDate(text(params, "to"));
-    const rows = await paymentHistory({ query, employee, from, to: end ? new Date(end.valueOf() + collectionDayMs) : null,
-      method: text(params, "method"), kind: text(params, "kind"), status: text(params, "status"), receipt, bill, direction, sort }, page);
+    const rows = await paymentHistory(paymentFilters, page);
     content = <DataTable {...tableProps} hasNextPage={rows.length > collectionPageSize} columns={paymentColumns}
-      rows={paymentRows(rows.slice(0, collectionPageSize))} sort={sort} direction={direction} sortHref={sortHref} emptyTitle="No matching payments" />;
+      rows={paymentRows(rows.slice(0, collectionPageSize), filter)} sort={sort} direction={direction} sortHref={sortHref} emptyTitle="No matching payments" />;
   }
   const actions = <>
-    {showForm ? <UnsavedChangesLink href="/collections" className={buttonVariants({ variant: "outline" })}>Back to Collections</UnsavedChangesLink> :
-      <Link href="/collections?mode=record" className={buttonVariants()}><Plus className="size-4" />Record Collection</Link>}
-    <UnsavedChangesLink href="/collections/batch" className={buttonVariants({ variant: "outline" })}><Layers className="size-4" />Batch Collection</UnsavedChangesLink>
+    {!showForm && <Link href={collectionHref({}, { mode:"record",returnTo:collectionHref(filter,{}) })} className={buttonVariants({size:"sm"})}><Plus />Record Collection</Link>}
+    <UnsavedChangesLink href={"/collections/batch?returnTo=" + encodeURIComponent(showForm ? back : collectionHref(filter,{}))} className={buttonVariants({ variant: "outline", size:"sm" })}><Layers />Batch Collection</UnsavedChangesLink>
+    {showForm && <HeaderBackLink href={back}>Back to Collections</HeaderBackLink>}
   </>;
-  return <PageWorkspace scrollMode="shell" header={showForm ? <PageHeader compact title="Record Collection" actions={actions} /> :
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <nav aria-label="Collections views" className="flex flex-wrap gap-1 rounded-lg bg-muted/55 p-1">
-        {tabs.map(({ key, label, icon: Icon }) => <Link key={key} href={key === "overview" ? "/collections" : "/collections?view=" + key}
-          aria-current={key === view ? "page" : undefined} className={buttonVariants({ size: "sm", variant: key === view ? "outline" : "ghost" })}><Icon className="size-4" />{label}</Link>)}
-      </nav>
-      <div className="flex flex-wrap gap-2">{actions}</div>
-    </div>}>
-    <div className="min-w-0 space-y-3 pb-3">
-      {!showForm && view !== "overview" && <CollectionFilters key={view} view={view} collectors={collectors} />}
-      {receipt && !showForm && view === "payments" && <CollectionGroup id={receipt} />}
+  const hasStats = !showForm && view === "overview";
+  const workspace = <PageWorkspace scrollMode="shell" header={<CollectionTabs view={activeView} />}>
+    <div className="min-w-0 space-y-3">
+      {showForm && <PageHeader compact title="Record Collection" actions={actions} />}
+      {receipt && !payment && !showForm && view === "payments" && <CollectionGroup id={receipt} back={collectionReturnTo(params.returnTo,"") || undefined} />}
+      {!showForm && !payment && <CollectionFilters key={view} view={view} collectors={collectors} actions={<>
+        {!receipt && actions}
+        {hasStats && <div className="ml-auto flex shrink-0 items-center"><CollectionStatsToggle /></div>}
+      </>} />}
+      {receipt && !payment && !showForm && view === "payments" && <h3 className="text-sm font-semibold">Associated payments</h3>}
       {content}
     </div>
   </PageWorkspace>;
+  return hasStats ? <CollectionStatsProvider>{workspace}</CollectionStatsProvider> : workspace;
 }
 
-function CollectionFilters({ view, collectors }: { view: string; collectors: { id: string; fullName: string }[] }) {
-  function field(name: string, label: string, options: [string, string][]): DataTableFilter {
-    return { name, label, placeholder: options[0][1], className: "min-w-32 flex-1 sm:flex-none",
+function CollectionFilters({ view, collectors, actions }: { view: string; collectors: { id: string; fullName: string }[]; actions: ReactNode }) {
+  const hasPaymentFilters = view === "payments" || view === "overview";
+  function field(name: string, label: string, options: [string, string][], advanced = false): DataTableFilter {
+    return { name, label, advanced, placeholder: options[0][1], className: "min-w-32 flex-1 sm:flex-none",
       options: options.slice(1).map(([value, title]) => ({ label: title, value })) };
   }
   const filters = [
-    field("employee", view === "due" ? "Original salesperson" : "Collector", [["", "All"], ...collectors.map(row => [row.id, row.fullName] as [string, string])]),
+    {...field("employee", view === "due" ? "Original salesperson" : "Collector", [["", "All"], ...collectors.map(row => [row.id, row.fullName] as [string, string])]), searchable:true},
     ...(view === "due" ? [field("period", "Due", [["", "All collectible"], ["today", "Due today"], ["overdue", "Overdue"], ["upcoming", "Upcoming"], ["suspended", "Collections Suspended"]])] : []),
-    ...(view === "payments" ? [
+    ...(hasPaymentFilters ? [
       field("period", "Date", [["", "Any date"], ["today", "Today"]]),
-      field("method", "Method", [["", "All methods"], ["CASH", "Cash"], ["BANK_TRANSFER", "Bank transfer"]]),
-      field("kind", "Type", [["", "All entries"], ["INDIVIDUAL", "Individual"], ["BATCH", "Batch"]]),
-      field("status", "Status", [["", "All statuses"], ["POSTED", "Posted"], ["VOIDED", "Voided"]]),
+      field("method", "Method", [["", "All methods"], ["CASH", "Cash"], ["BANK_TRANSFER", "Bank transfer"]], true),
+      field("kind", "Type", [["", "All entries"], ["INDIVIDUAL", "Individual"], ["BATCH", "Batch"]], true),
+      ...(view === "payments" ? [field("status", "Status", [["", "All statuses"], ["POSTED", "Posted"], ["VOIDED", "Voided"]], true)] : []),
     ] : []),
   ];
-  return <div className="overflow-hidden rounded-xl border border-border/70 bg-card [&>div]:border-b-0">
-    <DataTableToolbar searchPlaceholder="Bill, customer or reference" filters={filters}
-      dateRangeFilter={view === "payments" ? { label: "Collection date range", startName: "from", endName: "to" } : undefined} />
+  return <div role="group" aria-label="Collections toolbar">
+    <DataTableToolbar standalone fullWidthMobileSearch searchPlaceholder="Bill, customer or reference" filters={filters} actions={actions} clearFilterKeys={["sort","direction"]}
+      dateRangeFilter={hasPaymentFilters ? { label: "Collection date range", startName: "from", endName: "to" } : undefined} />
   </div>;
 }

@@ -60,7 +60,7 @@ function excelCellText(
   return { text: String(value), formula: false };
 }
 
-async function parseXlsx(buffer: ArrayBuffer): Promise<ParsedImportFile> {
+async function parseXlsx(buffer: ArrayBuffer, strictWorksheetBounds: boolean): Promise<ParsedImportFile> {
   try {
     const { default: ExcelJS } = await import("exceljs");
     const workbook = new ExcelJS.Workbook();
@@ -70,6 +70,9 @@ async function parseXlsx(buffer: ArrayBuffer): Promise<ParsedImportFile> {
     const worksheet = workbook.worksheets[0];
 
     if (!worksheet) throw new Error("The workbook contains no worksheets.");
+    if (strictWorksheetBounds && (worksheet.rowCount > IMPORT_LIMITS.maxRows + 1 || worksheet.columnCount > IMPORT_LIMITS.maxColumns)) {
+      throw new Error("Files may not exceed the supported worksheet dimensions.");
+    }
 
     const columnCount = worksheet.columnCount;
     const headers = Array.from({ length: columnCount }, (_, index) =>
@@ -151,7 +154,7 @@ function parseCsv(buffer: ArrayBuffer): ParsedImportFile {
   }
 }
 
-export async function parseImportFile(file: File) {
+export async function parseImportFile(file: File, options: { strictWorksheetBounds?: boolean } = {}) {
   if (file.size === 0) throw new Error("The selected file is empty.");
   if (file.size > IMPORT_LIMITS.maxFileBytes) throw new Error("Files may not exceed 5 MB.");
 
@@ -165,7 +168,7 @@ export async function parseImportFile(file: File) {
     bytes[3] === 0xe0;
   const extension = file.name.split(".").pop()?.toLowerCase();
 
-  if (extension === "xlsx" && isZip) return parseXlsx(buffer);
+  if (extension === "xlsx" && isZip) return parseXlsx(buffer, options.strictWorksheetBounds ?? false);
   if (extension === "xlsx" && isCompoundDocument) {
     throw new Error(
       "Password-protected or legacy Excel files are not supported. Save the file as an unprotected .xlsx file.",

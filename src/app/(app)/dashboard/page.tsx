@@ -2,6 +2,9 @@ import { Suspense } from "react";
 import { collectionDate, collectionDay, collectionDayMs } from "@/lib/collection-money";
 import { collectionOverview } from "@/lib/collection-views";
 import { connection } from "next/server";
+import Link from "next/link";
+import { getActiveSession } from "@/lib/auth-guards";
+import { inventoryStats } from "@/lib/inventory-views";
 
 import {
   Activity,
@@ -67,6 +70,8 @@ export default function DashboardPage() {
 
 async function DashboardContent() {
   await connection();
+  const session = await getActiveSession();
+  const inventory = session?.user.role === "ADMIN" ? await inventoryStats() : null;
 
   const now = new Date();
   const startOfDay = collectionDate(collectionDay(now))!;
@@ -247,6 +252,11 @@ async function DashboardContent() {
         </dl>
       </section>
 
+      {inventory && <div className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-lg border bg-card px-3.5 py-2.5 text-sm">
+        <Link className="font-medium text-primary hover:underline" href="/products?status=active">{inventory.products.toLocaleString()} active products</Link>
+        <Link className="font-medium text-primary hover:underline" href="/products?stock=low">{inventory.low.toLocaleString()} low-stock items</Link>
+        <Link className="font-medium text-primary hover:underline" href="/products?stock=out">{inventory.out.toLocaleString()} out-of-stock items</Link>
+      </div>}
       {/* Recent collections */}
       <Card className="gap-0 overflow-hidden border-border/70 bg-card py-0 shadow-sm">
         <CardHeader className="flex flex-row items-center justify-between gap-3 border-b border-border/70 px-5 py-4 sm:px-6">
@@ -287,16 +297,16 @@ async function DashboardContent() {
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[760px] text-left text-sm">
+              <table className="w-full min-w-[760px] text-left">
                 <thead>
-                  <tr className="border-b border-border/70 bg-muted/30 text-xs text-muted-foreground">
-                    <th className="px-5 py-3.5 font-medium sm:px-6">
+                  <tr className="border-b border-border/70 bg-muted/30 text-muted-foreground">
+                    <th>
                       Customer
                     </th>
-                    <th className="px-5 py-3.5 font-medium">Bill number</th>
-                    <th className="px-5 py-3.5 font-medium">Collected by</th>
-                    <th className="px-5 py-3.5 font-medium">Payment date</th>
-                    <th className="px-5 py-3.5 text-right font-medium sm:px-6">
+                    <th>Bill number</th>
+                    <th>Collected by</th>
+                    <th>Payment date</th>
+                    <th className="text-right">
                       Amount
                     </th>
                   </tr>
@@ -308,7 +318,7 @@ async function DashboardContent() {
                       key={payment.id}
                       className="border-b border-border/60 transition-colors last:border-0 hover:bg-muted/30"
                     >
-                      <td className="px-5 py-4 sm:px-6">
+                      <td>
                         <div className="flex items-center gap-3">
                           <div className="flex size-8 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[11px] font-semibold text-primary">
                             {payment.sale.customer.fullName
@@ -323,19 +333,19 @@ async function DashboardContent() {
                         </div>
                       </td>
 
-                      <td className="whitespace-nowrap px-5 py-4 font-medium text-muted-foreground">
+                      <td className="whitespace-nowrap font-medium text-muted-foreground">
                         {payment.sale.billNumber}
                       </td>
 
-                      <td className="whitespace-nowrap px-5 py-4 text-muted-foreground">
+                      <td className="whitespace-nowrap text-muted-foreground">
                         {payment.collectedBy.fullName}
                       </td>
 
-                      <td className="whitespace-nowrap px-5 py-4 text-muted-foreground">
+                      <td className="whitespace-nowrap text-muted-foreground">
                         {dateFormatter.format(payment.paymentDate)}
                       </td>
 
-                      <td className="whitespace-nowrap px-5 py-4 text-right font-semibold tabular-nums text-foreground sm:px-6">
+                      <td className="whitespace-nowrap text-right font-semibold tabular-nums text-foreground">
                         {formatCurrency(payment.amount)}
                       </td>
                     </tr>

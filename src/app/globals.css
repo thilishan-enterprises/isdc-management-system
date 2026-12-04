@@ -200,6 +200,41 @@
     -moz-osx-font-smoothing: grayscale;
   }
 
+  /* Shared table defaults. Row height is a minimum in the native table layout. */
+  :root {
+    --table-data-size: 0.75rem;
+    --table-data-line-height: 1rem;
+    --table-header-size: 0.6875rem;
+    --table-header-line-height: 1rem;
+    --table-header-weight: 600;
+    --table-row-height: 48.5px;
+    --table-cell-padding-x: 0.75rem;
+    --table-cell-padding-y: 0.375rem;
+    --table-header-padding-y: 0.5rem;
+    --table-cell-align: middle;
+  }
+
+  table {
+    font-size: var(--table-data-size);
+    line-height: var(--table-data-line-height);
+  }
+
+  :where(thead, tbody, tfoot) > tr > :where(th, td) {
+    padding: var(--table-cell-padding-y) var(--table-cell-padding-x);
+    vertical-align: var(--table-cell-align);
+  }
+
+  thead > tr > th {
+    padding-block: var(--table-header-padding-y);
+    font-size: var(--table-header-size);
+    line-height: var(--table-header-line-height);
+    font-weight: var(--table-header-weight);
+  }
+
+  tbody > tr {
+    height: var(--table-row-height);
+  }
+
   button,
   input,
   textarea,

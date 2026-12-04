@@ -15,6 +15,7 @@ import {
   createSaleRegistration,
 } from "../actions";
 import type { CustomerRecordCheckResult } from "../actions";
+import { SaleProductEntry, type SaleDraftItem } from "./sale-product-entry";
 import { CustomerRecordCheckDialog } from "./customer-record-check-dialog";
 import type { RecordChoice } from "./customer-record-check-dialog";
 import {
@@ -37,8 +38,6 @@ import {
   AlertCircle,
   CalendarDays,
   CheckCircle2,
-  Package,
-  CirclePlus,
   ReceiptText,
   ShoppingBag,
   Trash2,
@@ -46,40 +45,12 @@ import {
   Wallet,
 } from "lucide-react";
 
-type ProductBrandOption = {
-  id: string;
-  brandId: string;
-  brandName: string;
-  price: string;
-  stockQuantity: number;
-};
-
-type ProductOption = {
-  id: string;
-  name: string;
-  price: string;
-  stockQuantity: number;
-  productBrands: ProductBrandOption[];
-};
-
-type SelectedSaleItem = {
-  key: string;
-  productId: string;
-  productBrandId: string | null;
-  productName: string;
-  brandName: string | null;
-  quantity: number;
-  unitPrice: string;
-  stockQuantity: number;
-};
-
 type EmployeeOption = {
   id: string;
   fullName: string;
 };
 
 type SaleFormProps = {
-  products: ProductOption[];
   employees: EmployeeOption[];
   today: string;
   canManageEmployees: boolean;
@@ -153,7 +124,7 @@ function SummaryRow({
   );
 }
 
-export function SaleForm({ products, employees, canManageEmployees }: SaleFormProps) {
+export function SaleForm({ employees, canManageEmployees }: SaleFormProps) {
   const submitting = useRef(false);
   const [formState, formAction, isPending] = useActionState(
     async (previous: Awaited<ReturnType<typeof createSaleRegistration>>, data: FormData) => {
@@ -188,11 +159,7 @@ export function SaleForm({ products, employees, canManageEmployees }: SaleFormPr
   const lastNotifiedFormState = useRef<unknown>(null);
   const [saleDate, setSaleDate] = useState("");
   const [firstInstallmentDate, setFirstInstallmentDate] = useState("");
-  const [draftProductId, setDraftProductId] = useState("");
-  const [draftProductBrandId, setDraftProductBrandId] = useState("");
-  const [draftUnitPrice, setDraftUnitPrice] = useState("");
-  const [draftQuantity, setDraftQuantity] = useState("1");
-  const [selectedItems, setSelectedItems] = useState<SelectedSaleItem[]>([]);
+  const [selectedItems, setSelectedItems] = useState<SaleDraftItem[]>([]);
   const [advancePayment, setAdvancePayment] = useState("0");
   const [monthlyInstallmentAmount, setMonthlyInstallmentAmount] = useState("0");
   const [checkFieldErrors, setCheckFieldErrors] = useState<
@@ -349,20 +316,6 @@ export function SaleForm({ products, employees, canManageEmployees }: SaleFormPr
     }
   }
 
-  const selectedProduct = products.find(
-    (product) => product.id === draftProductId,
-  );
-
-  const selectedProductBrand = selectedProduct?.productBrands.find(
-    (option) => option.id === draftProductBrandId,
-  );
-
-  const draftStockQuantity =
-    selectedProductBrand?.stockQuantity ??
-    (selectedProduct?.productBrands.length === 0
-      ? selectedProduct.stockQuantity
-      : undefined);
-
   const totalProductAmount = selectedItems.reduce(
     (total, item) => total + moneyInput(item.unitPrice) * item.quantity,
     0,
@@ -426,94 +379,13 @@ export function SaleForm({ products, employees, canManageEmployees }: SaleFormPr
     selectedItems,
   ]);
 
-  function handleProductChange(nextProductId: string) {
-    setDraftProductId(nextProductId);
-
-    const product = products.find((item) => item.id === nextProductId);
-    const availableBrands = product?.productBrands ?? [];
-
-    if (availableBrands.length === 1) {
-      setDraftProductBrandId(availableBrands[0].id);
-      setDraftUnitPrice(availableBrands[0].price);
-    } else if (availableBrands.length === 0) {
-      setDraftProductBrandId("");
-      setDraftUnitPrice(product?.price ?? "");
-    } else {
-      setDraftProductBrandId("");
-      setDraftUnitPrice("");
-    }
-
-    setDraftQuantity("1");
-  }
-
-  function handleBrandChange(nextProductBrandId: string) {
-    setDraftProductBrandId(nextProductBrandId);
-
-    const option = selectedProduct?.productBrands.find(
-      (item) => item.id === nextProductBrandId,
-    );
-
-    setDraftUnitPrice(option?.price ?? "");
-  }
-
-  function handleAddProduct() {
+  function handleAddProduct(item: SaleDraftItem) {
     if (!recordVerified) return;
-    if (!selectedProduct || draftStockQuantity === undefined) return;
-
-    const quantity = Number(draftQuantity);
-    const price = moneyInput(draftUnitPrice);
-
-    if (
-      !Number.isInteger(quantity) ||
-      quantity < 1 ||
-      quantity > 10000 ||
-      price <= 0 ||
-      quantity > draftStockQuantity
-    ) {
-      return;
-    }
-
-    const brand = selectedProductBrand ?? null;
-
-    const existingIndex = selectedItems.findIndex(
-      (item) =>
-        item.productId === selectedProduct.id &&
-        item.productBrandId === (brand?.id ?? null),
-    );
-
-    const existingQuantity =
-      existingIndex >= 0 ? selectedItems[existingIndex].quantity : 0;
-
-    if (existingQuantity + quantity > draftStockQuantity) return;
-
-    if (existingIndex >= 0) {
-      setSelectedItems((current) =>
-        current.map((item, index) =>
-          index === existingIndex
-            ? { ...item, quantity: item.quantity + quantity }
-            : item,
-        ),
-      );
-    } else {
-      setSelectedItems((current) => [
-        ...current,
-        {
-          key: `${selectedProduct.id}-${brand?.id ?? "base"}`,
-          productId: selectedProduct.id,
-          productBrandId: brand?.id ?? null,
-          productName: selectedProduct.name,
-          brandName: brand?.brandName ?? null,
-          quantity,
-          unitPrice: price.toFixed(2),
-          stockQuantity: draftStockQuantity,
-        },
-      ]);
-    }
-
-    setDraftProductId("");
-    setDraftProductBrandId("");
-    setDraftUnitPrice("");
-    setDraftQuantity("1");
+    setSelectedItems(current => current.some(row => row.key === item.key)
+      ? current.map(row => row.key === item.key
+        ? { ...row, stockQuantity: item.stockQuantity, quantity: row.quantity + item.quantity }
+        : row)
+      : [...current, item]);
   }
 
   function handleRemoveProduct(key: string) {
@@ -523,7 +395,7 @@ export function SaleForm({ products, employees, canManageEmployees }: SaleFormPr
 
   function handleUpdateItem(
     key: string,
-    changes: Partial<Pick<SelectedSaleItem, "quantity" | "unitPrice">>,
+    changes: Partial<Pick<SaleDraftItem, "quantity" | "unitPrice">>,
   ) {
     if (!recordVerified) return;
     setSelectedItems((current) =>
@@ -561,7 +433,6 @@ export function SaleForm({ products, employees, canManageEmployees }: SaleFormPr
     Boolean(verificationToken) &&
     canCheckRecord &&
     employees.length > 0 &&
-    products.length > 0 &&
     Boolean(saleDate && (calculations.balance === 0 || firstInstallmentDate)) &&
     calculations.valid &&
     calculations.installmentCount <= 1200;
@@ -816,143 +687,7 @@ export function SaleForm({ products, employees, canManageEmployees }: SaleFormPr
                 </span>
               </div>
 
-              {products.length === 0 ? (
-                <div className="rounded-lg border border-dashed px-4 py-6 text-center">
-                  <Package className="mx-auto size-6 text-muted-foreground" />
-                  <p className="mt-2 text-sm font-medium">
-                    No active products available
-                  </p>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    Add or activate products before registering a sale.
-                  </p>
-                </div>
-              ) : (
-                <div className="rounded-xl border border-border/70 bg-muted/15 p-3">
-                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                    <FormField
-                      label="Product"
-                      htmlFor="draftProductId"
-                      required
-                    >
-                      <AppSelect
-                        id="draftProductId"
-                        value={draftProductId}
-                        onValueChange={handleProductChange}
-                        placeholder="Select Product"
-                        options={products.map((product) => ({
-                          value: product.id,
-                          label: product.name,
-                        }))}
-                        disabled={!recordVerified}
-                      />
-                    </FormField>
-
-                    <FormField label="Brand" htmlFor="draftProductBrandId">
-                      {selectedProduct &&
-                      selectedProduct.productBrands.length > 1 ? (
-                        <AppSelect
-                          id="draftProductBrandId"
-                          value={draftProductBrandId}
-                          onValueChange={handleBrandChange}
-                          placeholder="Select brand"
-                          options={selectedProduct.productBrands.map(
-                            (option) => ({
-                              value: option.id,
-                              label: option.brandName,
-                            }),
-                          )}
-                          disabled={!recordVerified}
-                        />
-                      ) : (
-                        <AppInput
-                          id="draftBrandDisplay"
-                          value={
-                            !selectedProduct
-                              ? ""
-                              : selectedProduct.productBrands.length === 0
-                                ? "No brand option"
-                                : (selectedProductBrand?.brandName ?? "")
-                          }
-                          placeholder="Select product first"
-                          readOnly
-                          disabled={!recordVerified || !selectedProduct}
-                        />
-                      )}
-                    </FormField>
-
-                    <FormField
-                      label="Quantity"
-                      htmlFor="draftQuantity"
-                      required
-                    >
-                      <AppInput
-                        id="draftQuantity"
-                        type="number"
-                        min="1"
-                        max="10000"
-                        step="1"
-                        value={draftQuantity}
-                        onChange={(event) =>
-                          setDraftQuantity(event.target.value)
-                        }
-                        placeholder="Quantity"
-                        disabled={!recordVerified || !selectedProduct}
-                        className="h-8"
-                      />
-                    </FormField>
-
-                    <FormField
-                      label="Unit Price (LKR)"
-                      htmlFor="draftUnitPrice"
-                      required
-                    >
-                      <AppInput
-                        id="draftUnitPrice"
-                        type="number"
-                        min="0.01"
-                        max="9999999999.99"
-                        step="0.01"
-                        value={draftUnitPrice}
-                        onChange={(event) =>
-                          setDraftUnitPrice(event.target.value)
-                        }
-                        placeholder="Selling price"
-                        disabled={
-                          !recordVerified ||
-                          !selectedProduct ||
-                          (selectedProduct.productBrands.length > 1 &&
-                            !selectedProductBrand)
-                        }
-                        className="h-8"
-                      />
-                    </FormField>
-                  </div>
-
-                  {selectedProduct && (
-                    <div className="mt-3 flex justify-end border-t border-border/60 pt-3">
-                      <Button
-                        type="button"
-                        size="sm"
-                        onClick={handleAddProduct}
-                        disabled={
-                          !recordVerified ||
-                          !selectedProduct ||
-                          draftStockQuantity === undefined ||
-                          (selectedProduct.productBrands.length > 1 &&
-                            !selectedProductBrand) ||
-                          !Number.isInteger(Number(draftQuantity)) ||
-                          Number(draftQuantity) < 1 ||
-                          Number(draftQuantity) > (draftStockQuantity ?? 0) ||
-                          moneyInput(draftUnitPrice) <= 0
-                        }
-                      >
-                        <CirclePlus className="size-4" />
-                        Add product
-                      </Button>
-                    </div>
-                  )}
-                </div>
-              )}
+              <SaleProductEntry items={selectedItems} verified={recordVerified} pending={isPending} onAdd={handleAddProduct} />
 
               {selectedItems.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-border/80 px-4 py-6 text-center">
@@ -1030,6 +765,7 @@ export function SaleForm({ products, employees, canManageEmployees }: SaleFormPr
                             min="0.01"
                             max="9999999999.99"
                             step="0.01"
+                            aria-describedby={item.averageCost && moneyInput(item.unitPrice) < Number(item.averageCost) ? item.key + "-cost-warning" : undefined}
                             value={item.unitPrice}
                             className="h-8"
                             disabled={!recordVerified}
@@ -1039,6 +775,9 @@ export function SaleForm({ products, employees, canManageEmployees }: SaleFormPr
                               })
                             }
                           />
+                          {item.averageCost && moneyInput(item.unitPrice) < Number(item.averageCost) && (
+                            <p id={item.key + "-cost-warning"} className="text-xs text-amber-700 dark:text-amber-300">Below average cost</p>
+                          )}
                         </div>
 
                         <div className="flex items-center justify-between sm:justify-end">
@@ -1057,7 +796,7 @@ export function SaleForm({ products, employees, canManageEmployees }: SaleFormPr
                             type="button"
                             variant="ghost"
                             size="icon"
-                            className="size-8 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                            className="size-8 text-destructive hover:bg-destructive/10 hover:text-destructive"
                             disabled={!recordVerified}
                             onClick={() => handleRemoveProduct(item.key)}
                             aria-label={`Remove ${item.productName}`}

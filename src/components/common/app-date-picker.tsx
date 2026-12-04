@@ -91,9 +91,9 @@ export function AppDatePicker({
 
         <PopoverContent
           align="start"
-          className="w-auto rounded-xl border-border/80 p-2 shadow-xl"
+          className="max-h-[min(var(--available-height,100dvh),calc(100dvh-1rem))] w-auto max-w-[calc(100vw-1rem)] overflow-auto overscroll-contain rounded-xl border-border/80 p-2 shadow-xl"
         >
-          {allowTyping && <div className="flex items-end gap-2 px-2 pt-1">
+          {allowTyping && <div className="flex shrink-0 items-end gap-2 px-2 pt-1">
             <label className="min-w-0 space-y-1 text-xs">Date (YYYY-MM-DD)
               <AppInput value={typed} placeholder="YYYY-MM-DD" onChange={event => setTyped(event.target.value)}
                 onKeyDown={event => {

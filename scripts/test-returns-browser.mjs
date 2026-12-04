@@ -60,11 +60,13 @@ try {
       IMPORT_SIGNING_SECRET: randomBytes(32).toString("hex"),
       AUTH_TRUST_HOST: "true",
     };
-    for (const args of [
+    const prismaChecks = process.argv.includes("--existing-prisma-client") ? [] : [
       ["node_modules/prisma/build/index.js", "validate", "--config", "prisma7.config.ts"],
       ["node_modules/prisma/build/index.js", "generate", "--config", "prisma7.config.ts"],
-      ["node_modules/next/dist/bin/next", "build"],
-    ]) execFileSync(process.execPath, args, { env: buildEnv, stdio: "inherit", timeout: 180_000 });
+    ];
+    for (const args of [...prismaChecks, ["node_modules/next/dist/bin/next", "build"]]) {
+      execFileSync(process.execPath, args, { env: buildEnv, stdio: "inherit", timeout: 180_000 });
+    }
   }
   const result = spawnSync(process.execPath, [
     "scripts/test-customers-application-integration.mjs",

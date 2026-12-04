@@ -45,13 +45,17 @@ const UnsavedChangesGuardContext =
   createContext<UnsavedChangesGuardContextValue | null>(null);
 
 export function useUnsavedChangesGuard() {
-  const context = useContext(UnsavedChangesGuardContext);
+  const context = useOptionalUnsavedChangesGuard();
   if (!context) {
     throw new Error(
       "useUnsavedChangesGuard must be used within UnsavedChangesGuard.",
     );
   }
   return context;
+}
+
+export function useOptionalUnsavedChangesGuard() {
+  return useContext(UnsavedChangesGuardContext);
 }
 
 export function UnsavedChangesGuard({ children }: { children: ReactNode }) {

@@ -1,0 +1,214 @@
+import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { readFile } from "node:fs/promises";
+
+async function signIn(page: Page, role: "ADMIN" | "STAFF" = "ADMIN") {
+  await page.goto("/login");
+  await page.getByLabel("Username").fill(process.env[`RETURNS_E2E_${role}`]!);
+  await page.getByLabel("Password").fill(process.env.RETURNS_E2E_PASSWORD!);
+  await page.getByRole("button", { name:"Sign in" }).click();
+  await expect(page).not.toHaveURL(/\/login/);
+}
+
+const shot = (page: Page, info: TestInfo, name: string) =>
+  page.screenshot({path:info.outputPath(name + ".png"),animations:"disabled",caret:"initial"});
+const directoryRow = (page: Page, name: string) => page.getByRole("row").filter({has:page.getByRole("link",{name,exact:true})});
+
+test("catalogue selection, searches and operation forms", async ({page}, info) => {
+  test.skip(!process.env.INVENTORY_E2E || info.project.name !== "desktop", "Runs with desktop inventory fixtures.");
+  test.setTimeout(150_000);
+  page.setDefaultTimeout(15_000);
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message => { if (/hydration|unique.*key.*prop|nativeButton|MenuGroupContext/i.test(message.text())) errors.push(message.text()); });
+  await signIn(page);
+  await page.goto("/products?q=Visual+Item");
+  await expect(page.getByRole("button",{name:"Export All"})).toBeVisible();
+  await shot(page,info,"01-products-directory");
+  const first = directoryRow(page,"Visual Item 01");
+  await first.getByRole("checkbox").check();
+  await expect(page.getByText("1 selected",{exact:true})).toBeVisible();
+  await expect(page.getByRole("button",{name:"Deactivate",exact:true})).toBeVisible();
+  await expect(page.getByRole("checkbox",{name:"Select all rows on this page"})).toHaveJSProperty("indeterminate",true);
+  await shot(page,info,"02-one-selected");
+  await page.getByRole("link",{name:"Next page"}).click();
+  await expect(page.getByText("1 selected",{exact:true})).toBeVisible();
+  await directoryRow(page,"Visual Item 22").getByRole("checkbox").check();
+  await expect(page.getByText("2 selected",{exact:true})).toBeVisible();
+  await expect(page.getByRole("link",{name:"Edit",exact:true})).toHaveCount(0);
+  await shot(page,info,"03-multiple-selected");
+  await page.getByRole("button",{name:"Export Selected"}).click();
+  const download = page.waitForEvent("download");
+  await page.getByRole("menuitem",{name:"Download CSV"}).click();
+  const csv = await readFile(await (await download).path(), "utf8");
+  expect(csv).toContain("Visual Item 01");
+  expect(csv).toContain("Visual Item 22");
+  expect(csv).not.toContain("Visual Item 21");
+  await page.getByRole("button",{name:"Clear all selected records"}).click();
+  await page.getByRole("checkbox",{name:"Select all rows on this page"}).check();
+  await expect(page.getByText("2 selected",{exact:true})).toBeVisible();
+  await page.getByRole("button",{name:"Clear all selected records"}).click();
+  await directoryRow(page,"Visual Item 22").getByRole("cell",{name:"Unbranded",exact:true}).click();
+  await expect(page.getByRole("heading",{name:"Visual Item 22"})).toBeVisible();
+  await shot(page,info,"04-row-details");
+  await page.goto("/products");
+  const filters = page.getByRole("button",{name:/^Filters/});
+  await filters.click();
+  await page.locator('[aria-label^="Brand:"]:visible').click();
+  const brandSearch = page.getByPlaceholder("Search brands",{exact:true});
+  await expect(brandSearch).toBeFocused();
+  await expect(page.getByRole("option",{name:"Visual Brand A"})).toBeVisible();
+  await shot(page,info,"05-brand-browse");
+  await brandSearch.fill("unmatched text");
+  await expect(page.getByText("No matching options")).toBeVisible();
+  await brandSearch.fill("visual brand b");
+  await expect(page.getByRole("option",{name:"Visual Brand B"})).toBeVisible();
+  await expect(page.getByRole("option",{name:"Visual Brand A"})).toHaveCount(0);
+  await shot(page,info,"06-brand-search");
+  await brandSearch.press("ArrowDown");
+  await brandSearch.press("Enter");
+  await expect(page.locator('[aria-label="Brand: Visual Brand B"]:visible')).toBeFocused();
+  await page.locator('[aria-label="Brand: Visual Brand B"]:visible').click();
+  await page.getByRole("button",{name:"Clear",exact:true}).click();
+  await expect(page.locator('[aria-label="Brand: Any brand"]:visible')).toBeVisible();
+  await page.locator('[aria-label^="Category:"]:visible').click();
+  await expect(page.getByRole("option",{name:"Visual Category"})).toBeVisible();
+  await shot(page,info,"07-category-search");
+  await page.getByRole("option",{name:"Visual Category"}).click();
+  await page.getByRole("combobox",{name:"Product Structure"}).click();
+  await page.getByRole("option",{name:"Without brands"}).click();
+  await page.getByRole("combobox",{name:"Sort By"}).click();
+  await page.getByRole("option",{name:"Z–A"}).click();
+  await page.getByRole("button",{name:"Apply filters"}).click();
+  await expect(page).toHaveURL(/direction=desc/);
+  await filters.click();
+  await expect(page.getByRole("combobox",{name:"Product Structure"})).toContainText("Without brands");
+  await expect(page.getByRole("combobox",{name:"Sort By"})).toContainText("Z–A");
+  await shot(page,info,"08-applied-filter-labels");
+  await page.reload();
+  await filters.click();
+  await expect(page.getByRole("combobox",{name:"Sort By"})).toContainText("Z–A");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button",{name:"Export All"}).click();
+  await expect(page.getByRole("menuitem",{name:"Download CSV"})).toHaveAttribute("href",/category=Visual/);
+  await page.keyboard.press("Escape");
+  await page.getByRole("textbox",{name:"Search records"}).fill("Visual Item");
+  await expect(page).toHaveURL(/q=Visual/);
+  await page.getByRole("link",{name:"Next page"}).click();
+  await expect(page).toHaveURL(/page=2/);
+  await filters.click();
+  await expect(page.getByRole("combobox",{name:"Product Structure"})).toContainText("Without brands");
+  await page.keyboard.press("Escape");
+  await page.goBack();
+  await expect(page).not.toHaveURL(/page=2/);
+  await page.goForward();
+  await expect(page).toHaveURL(/page=2/);
+  await filters.click();
+  await expect(page.getByRole("combobox",{name:"Sort By"})).toContainText("Z–A");
+  await page.getByRole("button",{name:"Clear all",exact:true}).click();
+  await expect(page).toHaveURL(/\/products\?q=Visual\+Item$/);
+  await expect(page.getByRole("combobox",{name:"Product Structure"})).toContainText("Any structure");
+  await expect(page.getByRole("combobox",{name:"Sort By"})).toContainText("A–Z");
+  await page.goto("/products/new");
+  await expect(page.getByRole("link",{name:"Products directory"})).toBeVisible();
+  await shot(page,info,"09-registration-back");
+  await page.locator('[aria-label^="Category:"]:visible').click();
+  await page.getByRole("option",{name:"Visual Category"}).click();
+  await page.getByRole("radio",{name:/^With Brands/}).click();
+  await shot(page,info,"10-structure");
+  await page.getByRole("textbox",{name:/Product name/}).fill("Consistency washer");
+  await page.locator('[aria-label^="Brand:"]:visible').click();
+  await page.getByRole("option",{name:"Visual Brand A"}).click();
+  await page.getByLabel("Selling price (LKR)").fill("1500");
+  await page.getByRole("button",{name:"Add another brand"}).click();
+  await page.locator('[aria-label="Brand: Choose a brand"]:visible').click();
+  await expect(page.getByRole("option",{name:"Visual Brand A"})).toBeDisabled();
+  await page.getByRole("option",{name:"Visual Brand B"}).click();
+  await page.getByLabel("Selling price (LKR)").last().fill("1600");
+  await page.getByRole("radio",{name:/^Without Brands/}).click();
+  await page.getByRole("radio",{name:/^With Brands/}).click();
+  await expect(page.locator('[aria-label="Brand: Visual Brand B"]:visible')).toBeVisible();
+  await expect(page.getByLabel("Selling price (LKR)").last()).toHaveValue("1600");
+  await shot(page,info,"11-multiple-brands");
+  await page.getByRole("button",{name:"Remove Brand",exact:true}).last().click();
+  await expect(page.locator('[aria-label="Brand: Visual Brand B"]:visible')).toHaveCount(0);
+  await page.getByRole("link",{name:"Products directory"}).click();
+  await page.getByRole("button",{name:"Stay on Page"}).click();
+  await page.getByRole("button",{name:"Register product"}).click();
+  await expect(page.getByRole("heading",{name:"Consistency washer"})).toBeVisible();
+  await page.goto("/products?q=Consistency+washer");
+  await page.getByRole("button",{name:"Inspect brands for Consistency washer"}).click();
+  await expect(page.getByRole("cell",{name:"Visual Brand A"})).toBeVisible();
+  await expect(page).toHaveURL(/\/products\?q=/);
+
+  for (const [scope, name, prefix] of [["brands","Visual Brand A",12],["categories","Visual Category",15]] as const) {
+    await page.goto("/products/" + scope);
+    await expect(directoryRow(page,name)).toBeVisible();
+    await expect(page.getByRole("button",{name:"Export All"})).toBeVisible();
+    await shot(page,info,`${prefix}-${scope}`);
+    await directoryRow(page,name).getByRole("checkbox").check();
+    await expect(page.getByRole("button",{name:"Deactivate",exact:true})).toBeVisible();
+    await shot(page,info,`${prefix + 1}-${scope}-selected`);
+    await page.getByRole("button",{name:"Deactivate",exact:true}).click();
+    await expect(page.getByRole("alertdialog").getByLabel("Reason")).toBeVisible();
+    await page.getByRole("alertdialog").getByRole("button",{name:"Cancel",exact:true}).click();
+    await page.getByRole("button",{name:"Export Selected"}).click();
+    const taxonomyDownload = page.waitForEvent("download");
+    await page.getByRole("menuitem",{name:"Download Excel"}).click();
+    expect((await readFile(await (await taxonomyDownload).path())).subarray(0,2).toString()).toBe("PK");
+    await page.getByRole("link",{name:"Edit",exact:true}).click();
+    await expect(page.getByRole("textbox",{name:scope === "brands" ? "Brand name" : "Category name"})).toHaveValue(name);
+    await page.goBack();
+    await directoryRow(page,name).getByRole("cell",{name:"Active",exact:true}).click();
+    await expect(page.getByRole("heading",{name,exact:true})).toBeVisible();
+    await shot(page,info,`${prefix + 2}-${scope}-details`);
+  }
+  for (const [mode, title, number] of [["","Receipt details",18],["batch","Receipt details",19],["adjust","Adjustment details",20]] as const) {
+    await page.goto("/products/stock" + (mode ? "?mode=" + mode : ""));
+    await expect(page.getByRole("heading",{name:title,exact:true})).toBeVisible();
+    await expect(page.getByRole("link",{name:"Products directory",exact:true})).toBeVisible();
+    await shot(page,info,`${number}-${mode || "individual"}-back`);
+  }
+  await page.goto("/products/stock?mode=batch");
+  await page.getByLabel("Find stock item").fill("Visual Item 01");
+  await page.getByRole("button",{name:/Visual Item 01/}).click();
+  await page.locator("#stock-quantity").fill("2");
+  await page.locator("#stock-quantity").press("Enter");
+  await page.getByRole("link",{name:"Products directory",exact:true}).click();
+  await page.getByRole("button",{name:"Stay on Page"}).click();
+  await expect(page.getByText("1 stock item · 2 units",{exact:true})).toBeVisible();
+  const bad = await page.request.post("/products/export",{data:{scope:"products",format:"csv",ids:["bad id"]}});
+  expect(bad.status()).toBe(400);
+  const missing = await page.request.post("/products/export",{data:{scope:"products",format:"csv",ids:["missing-catalogue-id"]}});
+  expect(missing.status()).toBe(404);
+  expect(errors).toEqual([]);
+});
+
+test("catalogue adapts across widths and themes", async ({page}, info) => {
+  test.skip(!process.env.INVENTORY_E2E || info.project.name !== "mobile", "Runs responsive catalogue checks.");
+  test.setTimeout(90_000);
+  page.setDefaultTimeout(15_000);
+  await signIn(page);
+  for (const theme of ["light","dark"]) {
+    await page.evaluate(value => localStorage.setItem("theme",value),theme);
+    await page.goto("/products/new");
+    await expect(page.locator("html")).toHaveClass(new RegExp(`\\b${theme}\\b`));
+    for (const width of [320,390,768,1024,1440]) {
+      await page.setViewportSize({width,height:790});
+      await expect(page.getByRole("heading",{name:"Product information"})).toBeVisible();
+      await page.locator('[aria-label^="Category:"]:visible').click();
+      await expect(page.getByRole("option",{name:"Visual Category"})).toBeInViewport();
+      await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      if (width===390 || width===768) await shot(page,info,`${theme==="light"?21:22}-${theme}-${width}`);
+      await page.keyboard.press("Escape");
+    }
+  }
+  await page.goto("/products");
+  await expect(page.getByRole("table")).toBeVisible();
+  const nonAdmin = await page.context().browser()!.newContext();
+  try {
+    const staff = await nonAdmin.newPage();
+    await signIn(staff,"STAFF");
+    const response = await staff.request.post("/products/export",{data:{scope:"products",format:"csv",ids:["visual-inventory-1"]}});
+    expect(response.status()).toBe(403);
+  } finally { await nonAdmin.close(); }
+});

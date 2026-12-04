@@ -27,6 +27,7 @@ export type DataTableColumn = {
 
 export type DataTableRow = {
   id: string;
+  href?: string;
   cells: Record<string, ReactNode>;
 };
 
@@ -70,14 +71,16 @@ type DataTableProps = {
   showExportSelected?: boolean;
 
   fillHeight?: boolean;
-  density?: "default" | "compact";
+  nowrap?: boolean;
 
   emptyTitle?: string;
   emptyDescription?: string;
 
   customerManagementRole?: "ADMIN" | "STAFF";
   onRowActivate?: (rowId: string, origin: HTMLTableRowElement) => void;
-  selectionScope?: "sales";
+  selectionScope?: "sales" | "catalogue";
+  selectionContent?: ReactNode;
+  selectionToolbarExternal?: boolean;
 };
 
 export function DataTable({
@@ -108,12 +111,14 @@ export function DataTable({
   selectionActions = [],
   showExportSelected = true,
   fillHeight = false,
-  density = "default",
+  nowrap = false,
   emptyTitle = "No records found",
   emptyDescription = "Try changing your search or filters.",
   customerManagementRole,
   onRowActivate,
   selectionScope,
+  selectionContent,
+  selectionToolbarExternal,
 }: DataTableProps) {
   const totalPages = totalRows === undefined ? null : Math.max(1, Math.ceil(totalRows / pageSize));
 
@@ -203,10 +208,12 @@ export function DataTable({
         selectionActions={selectionActions}
         showExportSelected={showExportSelected}
         fillHeight={fillHeight}
-        density={density}
+        nowrap={nowrap}
         customerManagementRole={customerManagementRole}
         onRowActivate={onRowActivate}
         selectionScope={selectionScope}
+        selectionContent={selectionContent}
+        selectionToolbarExternal={selectionToolbarExternal}
         emptyTitle={emptyTitle}
         emptyDescription={emptyDescription}
       />

@@ -28,6 +28,8 @@ type AppSelectProps = {
   required?: boolean;
   className?: string;
   id?: string;
+  ariaLabel?: string;
+  alignItemWithTrigger?: boolean;
 };
 
 export function AppSelect({
@@ -41,6 +43,8 @@ export function AppSelect({
   required = false,
   className,
   id,
+  ariaLabel,
+  alignItemWithTrigger = true,
 }: AppSelectProps) {
   const [open, setOpen] = useState(false);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -84,6 +88,7 @@ export function AppSelect({
     >
       <SelectTrigger
         id={id}
+        aria-label={ariaLabel}
         className={`h-9 w-full cursor-pointer rounded-lg border-border/80 bg-background px-3 text-sm shadow-none transition-all hover:bg-muted/30 focus-visible:ring-2 focus-visible:ring-ring/20 ${className ?? ""}`}
       >
         <SelectValue placeholder={placeholder}>
@@ -93,7 +98,8 @@ export function AppSelect({
 
       <SelectContent
         ref={contentRef}
-        className="max-h-72 rounded-xl border-border/80 p-1 shadow-lg"
+        alignItemWithTrigger={alignItemWithTrigger}
+        className={`${alignItemWithTrigger ? "max-h-72" : "max-h-[min(18rem,var(--available-height))]"} rounded-xl border-border/80 p-1 shadow-lg`}
       >
         {options.map((option) => (
           <SelectItem

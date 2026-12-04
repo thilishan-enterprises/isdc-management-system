@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type TestInfo } from "@playwright/test";
 
 async function select(page: Page, selector: string, name: string) {
   await page.locator(selector).click();
@@ -13,12 +13,29 @@ async function date(page: Page, selector: string, value: string) {
   await picker.getByRole("button", { name: "Set date", exact: true }).click();
 }
 
+async function shot(page: Page, info: TestInfo, name: string) {
+  await page.screenshot({ path: info.outputPath(name + ".png"), animations: "disabled" });
+}
+
+async function verifyCustomer(page: Page, bill: string) {
+  for (const [id, value] of Object.entries({
+    billNumber: bill, fullName: `Registration Browser ${bill}`, address: "Synthetic address",
+    nic: `42000000${bill}`, mobile: `071000${bill}`,
+  })) await page.locator(`#${id}`).fill(value);
+  await page.getByRole("button", { name: "Check Record", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Check Customer Records" })).toBeVisible();
+  const newCustomer = page.getByRole("radio", { name: /This is a genuinely new customer/ });
+  if (await newCustomer.isVisible()) await newCustomer.check();
+  await page.getByRole("button", { name: "Confirm & Continue" }).click();
+}
+
 test("registers with an explicitly selected active salesman", async ({ page }, info) => {
   test.skip(!process.env.SALE_REGISTRATION_E2E, "Requires disposable registration fixtures.");
   test.setTimeout(65_000);
   page.setDefaultTimeout(12_000);
   const admin = info.project.name === "desktop";
   const role = admin ? "ADMIN" : "STAFF";
+  test.skip(Boolean(process.env.SALE_SELECTION_BEFORE) && !admin, "The baseline uses the desktop layout.");
   const bill = admin ? "9191" : "9192";
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.name));
@@ -44,18 +61,68 @@ test("registers with an explicitly selected active salesman", async ({ page }, i
   await expect(page.locator("#billNumber")).toBeVisible();
   const devTools = page.locator("nextjs-portal");
   await expect(devTools.getByRole("button", { name: "Open issues overlay" })).toHaveCount(0);
-  for (const [id, value] of Object.entries({
-    billNumber: bill, fullName: `Registration Browser ${bill}`, address: "Synthetic address",
-    nic: `42000000${bill}`, mobile: `071000${bill}`,
-  })) await page.locator(`#${id}`).fill(value);
-  await page.getByRole("button", { name: "Check Record", exact: true }).click();
-  await expect(page.getByRole("dialog", { name: "Check Customer Records" })).toBeVisible();
-  const newCustomer = page.getByRole("radio", { name: /This is a genuinely new customer/ });
-  if (await newCustomer.isVisible()) await newCustomer.check();
-  await page.getByRole("button", { name: "Confirm & Continue" }).click();
+  const entry = page.getByRole("region", { name: "Product entry" });
+  const selectors = ["#draftCategoryId", "#draftProductId", "#draftProductBrandId"].map(id => page.locator(id));
+  const draftControls = [
+    page.locator("#draftUnitPrice"),
+    page.locator("#draftQuantity"),
+    entry.getByRole("button", { name: "Add product" }),
+  ];
+  const visibilityReview = Boolean(process.env.SALE_VISIBILITY_E2E);
+  if (visibilityReview && !admin) {
+    await page.setViewportSize({ width: 390, height: 1000 });
+    await page.getByRole("button", { name: "Switch to dark mode" }).click();
+    await expect(page.locator("html")).toHaveClass(/\bdark\b/);
+  }
+  const initialEntry = visibilityReview ? await entry.elementHandle() : null;
+  const beforeSize = await initialEntry?.evaluate(el => [el.clientWidth, el.clientHeight]);
+  if (visibilityReview) {
+    for (const control of [...selectors, ...draftControls]) {
+      await expect(control).toBeVisible();
+      await expect(control).toBeDisabled();
+    }
+    await expect(entry.getByText("Line total", { exact: true })).toBeVisible();
+    await expect(page.getByText("No products added", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Register sale", exact: true })).toBeDisabled();
+    let searchRequests = 0;
+    const countProductSearch = (request: import("@playwright/test").Request) => {
+      if (new URL(request.url()).pathname === "/sales/new" && request.method() === "POST") searchRequests++;
+    };
+    page.on("request", countProductSearch);
+    for (const selector of selectors) await selector.click({ force: true });
+    await expect(page.getByRole("listbox")).toHaveCount(0);
+    expect(searchRequests).toBe(0);
+    page.off("request", countProductSearch);
+    await entry.evaluate(el => el.closest('[data-slot="card"]')?.scrollIntoView({ block: "center" }));
+    await shot(page, info, `before-verification-${role.toLowerCase()}`);
+  }
+  await verifyCustomer(page, bill);
+  if (visibilityReview) {
+    for (const selector of selectors) await expect(selector).toBeEnabled();
+    for (const control of draftControls) await expect(control).toBeDisabled();
+    expect(await initialEntry?.evaluate(el => el.isConnected)).toBe(true);
+    expect(await entry.evaluate(el => [el.clientWidth, el.clientHeight])).toEqual(beforeSize);
+    await entry.evaluate(el => el.closest('[data-slot="card"]')?.scrollIntoView({ block: "center" }));
+    await shot(page, info, `after-verification-${role.toLowerCase()}`);
+  }
+  if (process.env.SALE_SELECTION_BEFORE) {
+    await expect(page.locator("#draftBrandDisplay")).toHaveAttribute("placeholder", "Select product first");
+    await page.locator("#draftProductId").scrollIntoViewIfNeeded();
+    await page.screenshot({ path: info.outputPath("00-before-product-selection.png") });
+    return;
+  }
   await select(page, "#draftProductId", "Registration Product");
   await select(page, "#draftProductBrandId", "Registration Brand");
   await page.locator("#draftUnitPrice").fill("1200");
+  if (process.env.SALE_SELECTION_E2E) {
+    const warning = page.getByText(/Selling price is below the recorded average inventory cost/);
+    if (admin) await expect(warning).toBeVisible();
+    else {
+      await expect(warning).toHaveCount(0);
+      expect(await page.content()).not.toMatch(/knownInventoryCost|averageCost|buyingReference|grossProfit/i);
+    }
+    await shot(page, info, admin ? "17-admin-branded-selection" : "17-staff-branded-selection");
+  }
   await page.getByRole("button", { name: "Add product" }).click();
   await date(page, "#saleDate", "2024-01-15");
   if (admin) {
@@ -151,4 +218,187 @@ test("registers with an explicitly selected active salesman", async ({ page }, i
     await expect(page.getByRole("dialog").getByText("Salesman", { exact: true })).toBeVisible();
   }
   expect(errors).toEqual([]);
+});
+
+test("discovers compatible stock from category, product or brand", async ({ page }, info) => {
+  test.skip(!process.env.SALE_SELECTION_E2E || info.project.name !== "desktop", "Uses the isolated catalogue fixture.");
+  test.setTimeout(110_000);
+  page.setDefaultTimeout(12_000);
+  await page.goto("/login");
+  await page.getByLabel("Username").fill(process.env.RETURNS_E2E_ADMIN!);
+  await page.getByLabel("Password").fill(process.env.RETURNS_E2E_PASSWORD!);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page).not.toHaveURL(/\/login/);
+  await page.goto("/sales/new", { waitUntil: "domcontentloaded" });
+  const entry = page.getByRole("region", { name: "Product entry" });
+  const add = entry.getByRole("button", { name: "Add product" });
+  const clear = entry.getByRole("button", { name: "Clear selection" });
+  const product = page.locator("#draftProductId");
+  const category = page.locator("#draftCategoryId");
+  const brand = page.locator("#draftProductBrandId");
+  const price = page.locator("#draftUnitPrice");
+  const quantity = page.locator("#draftQuantity");
+  const option = (name: string) => page.getByRole("option", { name, exact: true });
+  await entry.scrollIntoViewIfNeeded();
+  await expect(add).toBeDisabled();
+  await expect(quantity).toHaveValue("1");
+  await expect(price).toHaveValue("");
+  await shot(page, info, "02-initial");
+  await verifyCustomer(page, "9193");
+  for (const [selector, expected, image] of [
+    [category, "Registration category", "03-category-search"],
+    [product, "Registration Product", "04-product-search"],
+    [brand, "Registration Brand", "05-brand-search"],
+  ] as const) {
+    await selector.click();
+    await expect(option(expected)).toBeVisible();
+    await shot(page, info, image);
+    await page.keyboard.press("Escape");
+    await expect(selector).toBeFocused();
+  }
+  await select(page, "#draftCategoryId", "Registration category");
+  await product.click();
+  await expect(option("Selection Unbranded")).toBeVisible();
+  await expect(option("Selection Single")).toHaveCount(0);
+  await shot(page, info, "06-category-first");
+  await page.keyboard.press("Escape");
+  await select(page, "#draftProductBrandId", "Registration Brand");
+  await product.click();
+  await expect(option("Registration Product")).toBeVisible();
+  await expect(option("Selection Unbranded")).toHaveCount(0);
+  await shot(page, info, "09-category-brand");
+  await option("Registration Product").click();
+  await expect(price).toHaveValue("1000.00");
+  await expect(entry.getByText("9 in stock", { exact: true })).toBeVisible();
+  await shot(page, info, "10-branded-item");
+  await select(page, "#draftCategoryId", "Selection archived category");
+  await expect(product).toContainText("Select product");
+  await expect(brand).toContainText("Registration Brand");
+  await expect(price).toHaveValue("");
+  await select(page, "#draftProductId", "Selection Single");
+  await expect(price).toHaveValue("1500.00");
+  await clear.click();
+
+  await select(page, "#draftProductBrandId", "Registration Brand");
+  await category.click();
+  await expect(option("Selection archived category")).toBeVisible();
+  await expect(option("Selection other category")).toHaveCount(0);
+  await shot(page, info, "08-brand-first");
+  await option("Registration category").click();
+  await select(page, "#draftProductId", "Registration Product");
+  await select(page, "#draftProductBrandId", "Other Registration Brand");
+  await expect(price).toHaveValue("1100.00");
+  await brand.click();
+  await page.getByRole("button", { name: "Clear", exact: true }).click();
+  await expect(price).toHaveValue("");
+  await expect(product).toContainText("Registration Product");
+  await clear.click();
+
+  await select(page, "#draftProductId", "Registration Product");
+  await expect(category).toContainText("Registration category");
+  await expect(entry.getByText("Category (from product)", { exact: true })).toBeVisible();
+  await expect(price).toHaveValue("");
+  await shot(page, info, "07-product-first");
+  await select(page, "#draftProductId", "Selection Single");
+  await expect(brand).toContainText("Registration Brand");
+  await expect(price).toHaveValue("1500.00");
+  await expect(entry.getByText("5 in stock", { exact: true })).toBeVisible();
+  await brand.click();
+  await expect(option("Registration Brand")).toBeVisible();
+  await expect(option("Other Registration Brand")).toHaveCount(0);
+  await shot(page, info, "13-single-brand");
+  await page.keyboard.press("Escape");
+  await select(page, "#draftProductId", "Selection Unbranded");
+  await expect(brand).toContainText("Not applicable");
+  await expect(price).toHaveValue("600.00");
+  await shot(page, info, "11-unbranded");
+  await product.click();
+  const search = page.getByRole("combobox", { name: "Search products", exact: true });
+  await search.fill("Selection");
+  await expect(option("Selection Single")).toBeVisible();
+  for (const name of ["Selection Inactive Product", "Selection Out of Stock", "Selection Ineligible Parent"]) {
+    await expect(option(name)).toHaveCount(0);
+  }
+  let release!: () => void;
+  const heldSearch = new Promise<void>(resolve => { release = resolve; });
+  const olderSearch = (request: { method(): string; postData(): string | null }) =>
+    request.method() === "POST" && Boolean(request.postData()?.includes("Selection Single"));
+  const intercept = async (route: import("@playwright/test").Route) => {
+    if (olderSearch(route.request())) await heldSearch;
+    await route.continue();
+  };
+  await page.route("**/sales/new", intercept);
+  try {
+    const requested = page.waitForRequest(olderSearch, { timeout: 10_000 });
+    await search.fill("Selection Single");
+    await requested;
+    await search.fill("selection-uncategorized");
+    await expect(option("Selection Single")).toHaveCount(0);
+  } finally {
+    release();
+  }
+  await expect(option("Selection Uncategorized")).toBeVisible();
+  await expect(option("Selection Single")).toHaveCount(0);
+  await page.unroute("**/sales/new", intercept);
+  await search.press("ArrowDown");
+  await search.press("Enter");
+  await expect(category).toContainText("Uncategorized");
+  await expect(price).toHaveValue("500.00");
+  await shot(page, info, "12-uncategorized");
+  if (process.env.SALE_VISIBILITY_E2E) {
+    await page.locator("#area").fill("Draft collection area");
+    await expect(product).toBeEnabled();
+    await expect(price).toHaveValue("500.00");
+    await page.locator("#address").fill("Updated synthetic address");
+    await expect(product).toBeVisible();
+    await expect(product).toBeDisabled();
+    await expect(price).toHaveValue("500.00");
+    await verifyCustomer(page, "9193");
+    await expect(product).toBeEnabled();
+    await expect(price).toHaveValue("500.00");
+  }
+  await page.getByRole("link", { name: "Dashboard", exact: true }).click();
+  const unsaved = page.getByRole("alertdialog", { name: "Unsaved changes" });
+  await expect(unsaved).toBeVisible();
+  await unsaved.getByRole("button", { name: "Stay on Page" }).click();
+  await expect(price).toHaveValue("500.00");
+  await clear.click();
+  await expect(product).toBeFocused();
+  await shot(page, info, "20-cleared");
+
+  await select(page, "#draftProductId", "Selection Unbranded");
+  await quantity.fill("4");
+  await expect(add).toBeDisabled();
+  await shot(page, info, "14-stock-validation");
+  await quantity.fill("2");
+  await quantity.press("Enter");
+  await expect(product).toBeFocused();
+  await select(page, "#draftProductId", "Selection Unbranded");
+  await expect(entry.getByText("3 in stock · 2 in draft · 1 remaining")).toBeVisible();
+  await price.fill("650");
+  await expect(add).toBeDisabled();
+  await price.fill("600");
+  await add.click();
+  await select(page, "#draftProductId", "Selection Single");
+  await add.click();
+  await expect(page.getByText("2 Selected", { exact: true })).toBeVisible();
+  await shot(page, info, "15-multiple-lines");
+  await select(page, "#draftProductId", "Selection Uncategorized");
+  await clear.click();
+  await expect(page.getByText("2 Selected", { exact: true })).toBeVisible();
+  await page.screenshot({ path: info.outputPath("16-complete-layout.png"), fullPage: true, animations: "disabled" });
+  for (const width of [320, 390, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 920 });
+    await entry.scrollIntoViewIfNeeded();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await product.click();
+    await expect(option("Selection Single")).toBeVisible();
+    await expect(search).toBeInViewport();
+    await shot(page, info, `18-layout-${width}`);
+    await page.keyboard.press("Escape");
+  }
+  await page.getByRole("button", { name: "Switch to dark mode" }).click();
+  await expect(page.locator("html")).toHaveClass(/\bdark\b/);
+  await entry.scrollIntoViewIfNeeded();
+  await shot(page, info, "19-dark-theme");
 });

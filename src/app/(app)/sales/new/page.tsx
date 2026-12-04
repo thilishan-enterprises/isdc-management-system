@@ -55,33 +55,7 @@ async function RegisterSaleContent({ searchParams }: PageProps) {
   await searchParams;
   const session = await requireUser();
 
-  const [products, employees, recentSales] = await Promise.all([
-    prisma.product.findMany({
-      where: {
-        isActive: true,
-      },
-      orderBy: { name: "asc" },
-      select: {
-        id: true,
-        name: true,
-        price: true,
-        stockQuantity: true,
-        productBrands: {
-          where: { isActive: true },
-          orderBy: { brand: { name: "asc" } },
-          select: {
-            id: true,
-            brandId: true,
-            price: true,
-            stockQuantity: true,
-            brand: {
-              select: { name: true },
-            },
-          },
-        },
-      },
-    }),
-
+  const [employees, recentSales] = await Promise.all([
     prisma.employee.findMany({
       where: { isActive: true },
       orderBy: { fullName: "asc" },
@@ -135,20 +109,6 @@ async function RegisterSaleContent({ searchParams }: PageProps) {
     }),
   ]);
 
-  const serializedProducts = products.map((product) => ({
-    id: product.id,
-    name: product.name,
-    price: String(product.price),
-    stockQuantity: product.stockQuantity,
-    productBrands: product.productBrands.map((option) => ({
-      id: option.id,
-      brandId: option.brandId,
-      brandName: option.brand.name,
-      price: String(option.price),
-      stockQuantity: option.stockQuantity,
-    })),
-  }));
-
   const recentSaleRows = recentSales.map((sale) => {
     const customer = sale.customerSnapshot ?? sale.customer;
     const financials = calculateRecentSaleFinancials({
@@ -180,7 +140,6 @@ async function RegisterSaleContent({ searchParams }: PageProps) {
       <RouteToast messages={saleToastMessages} />
 
       <SaleForm
-        products={serializedProducts}
         employees={employees}
         canManageEmployees={session.user.role === "ADMIN"}
         today={getTodayInSriLanka()}

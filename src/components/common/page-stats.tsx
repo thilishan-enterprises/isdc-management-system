@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { ChevronDown, ChevronUp } from "lucide-react";
+import { ChartNoAxesColumnIncreasing, ChevronDown, ChevronUp } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Tooltip,
@@ -20,6 +20,24 @@ type PageStatsProps = {
   toggleIcon?: ReactNode;
   togglePosition?: "top-right" | "bottom-right";
 };
+
+export function PageStatsToolbarToggle({ visible, onVisibleChange }: {
+  visible: boolean;
+  onVisibleChange: (visible: boolean) => void;
+}) {
+  const label = visible ? "Hide statistics" : "Show statistics";
+  return (
+    <Tooltip>
+      <TooltipTrigger render={
+        <Button type="button" variant="outline" size="icon-sm" aria-label={label}
+          aria-expanded={visible} onClick={() => onVisibleChange(!visible)} />
+      }>
+        <ChartNoAxesColumnIncreasing className="size-4" />
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  );
+}
 
 export function PageStats({
   children,
@@ -40,7 +58,7 @@ export function PageStats({
     onVisibleChange?.(next);
   }
 
-  if (!children) return null;
+  if (!children || (!visible && !showToggle)) return null;
 
   const gridColumns = {
     2: "sm:grid-cols-2",

@@ -8,11 +8,13 @@ import {
 } from "@/components/common/data-table-selection-toolbar";
 import { CustomerSelectionActions } from "@/components/customers/customer-selection-actions";
 import {
-  MAX_SELECTED_CUSTOMERS,
-  useOptionalCustomerSelection,
-} from "@/components/customers/customer-selection-provider";
+  MAX_SELECTED_RECORDS,
+  useOptionalRecordSelection,
+} from "@/components/common/record-selection-provider";
 import { useOptionalSalesSelection } from "@/app/(app)/sales/_components/sales-selection-provider";
 import { isInteractiveDataTableTarget } from "./data-table-interaction";
+import { useRouter } from "next/navigation";
+import { useOptionalUnsavedChangesGuard } from "./unsaved-changes-guard";
 
 type Column = {
   key: string;
@@ -24,6 +26,7 @@ type Column = {
 
 type Row = {
   id: string;
+  href?: string;
   cells: Record<string, ReactNode>;
 };
 
@@ -40,15 +43,15 @@ type Props = {
   selectionActions?: DataTableSelectionAction[];
   showExportSelected?: boolean;
   fillHeight?: boolean;
-  density?: "default" | "compact";
+  nowrap?: boolean;
   emptyTitle: string;
   emptyDescription: string;
   customerManagementRole?: "ADMIN" | "STAFF";
   onRowActivate?: (rowId: string, origin: HTMLTableRowElement) => void;
-  selectionScope?: "sales";
+  selectionScope?: "sales" | "catalogue";
+  selectionContent?: ReactNode;
+  selectionToolbarExternal?: boolean;
 };
-
-const MAX_SELECTED_RECORDS = MAX_SELECTED_CUSTOMERS;
 
 function escapeCsv(value: string | number | null | undefined) {
   const text = String(value ?? "");
@@ -115,26 +118,36 @@ export function DataTableRows({
   selectionActions = [],
   showExportSelected = true,
   fillHeight = false,
-  density = "default",
+  nowrap = false,
   customerManagementRole,
   emptyTitle,
   emptyDescription,
   onRowActivate,
   selectionScope,
+  selectionContent,
+  selectionToolbarExternal,
 }: Props) {
   /*
    * Customers use the persistent selection provider.
    * Other tables continue using local selection.
    */
-  const customerSelection = useOptionalCustomerSelection();
+  const recordSelection = useOptionalRecordSelection();
   const salesSelection = useOptionalSalesSelection();
+  const router = useRouter();
+  const guard = useOptionalUnsavedChangesGuard();
+  function activate(row: Row, target: HTMLTableRowElement) {
+    if (onRowActivate) { onRowActivate(row.id, target); return; }
+    if (!row.href) return;
+    const navigate = () => router.push(row.href!);
+    if (guard) guard.requestNavigation(navigate); else navigate();
+  }
 
-  const useCustomerProvider =
-    selectable && Boolean(customerManagementRole) && customerSelection !== null;
+  const useRecordProvider =
+    selectable && (Boolean(customerManagementRole) || selectionScope === "catalogue") && recordSelection !== null;
   const useSalesProvider =
     selectable && selectionScope === "sales" && salesSelection !== null;
-  const providerSelection = useCustomerProvider
-    ? customerSelection
+  const providerSelection = useRecordProvider
+    ? recordSelection
     : useSalesProvider
       ? salesSelection
       : null;
@@ -446,7 +459,7 @@ export function DataTableRows({
       ].join(" ")}
     >
       {/* Selection toolbar */}
-      {selectable && (
+      {selectable && !selectionToolbarExternal && (
         <DataTableSelectionToolbar
           selectedIds={selectedIds}
           selectedOnPageCount={selectedOnPage.length}
@@ -458,6 +471,7 @@ export function DataTableRows({
           onExport={exportSelectedRecords}
           onClear={clearSelection}
         >
+          {selectionContent}
           {customerManagementRole && (
             <CustomerSelectionActions
               selectedIds={selectedIds}
@@ -521,12 +535,7 @@ export function DataTableRows({
           fillHeight ? "min-h-0 flex-1 overflow-y-auto overscroll-contain" : "",
         ].join(" ")}
       >
-        <table
-          className={[
-            "w-full border-collapse text-left",
-            density === "compact" ? "text-xs" : "text-sm",
-          ].join(" ")}
-        >
+        <table className="w-full border-collapse text-left">
           <thead
             className={
               fillHeight ? "sticky top-0 z-10 bg-muted" : "bg-muted/40"
@@ -534,7 +543,7 @@ export function DataTableRows({
           >
             <tr className="border-b border-border/70">
               {selectable && (
-                <th className="w-10 px-4 py-3">
+                <th className="w-10">
                   <input
                     type="checkbox"
                     aria-label="Select all rows on this page"
@@ -554,9 +563,8 @@ export function DataTableRows({
                 <th
                   key={column.key}
                   className={[
-                    density === "compact"
-                      ? "whitespace-nowrap px-3 py-2 text-[11px] font-semibold text-muted-foreground"
-                      : "px-4 py-3 text-xs font-semibold text-muted-foreground",
+                    "text-muted-foreground",
+                    nowrap ? "whitespace-nowrap" : "",
                     column.align === "right"
                       ? "text-right"
                       : column.align === "center"
@@ -592,24 +600,25 @@ export function DataTableRows({
               rows.map((row) => (
                 <tr
                   key={row.id}
-                  tabIndex={onRowActivate ? 0 : undefined}
+                  tabIndex={onRowActivate || row.href ? 0 : undefined}
                   aria-label={onRowActivate ? `View record ${row.id}` : undefined}
                   onClick={
-                    onRowActivate
+                    onRowActivate || row.href
                       ? (event) => {
-                          if (isInteractiveDataTableTarget(event.target)) {
+                          if ((row.href && !event.currentTarget.contains(event.target as Node)) ||
+                            isInteractiveDataTableTarget(event.target)) {
                             return;
                           }
-                          onRowActivate(row.id, event.currentTarget);
+                          activate(row, event.currentTarget);
                         }
                       : undefined
                   }
                   onKeyDown={
-                    onRowActivate
+                    onRowActivate || row.href
                       ? (event) => {
-                          if (event.key === "Enter" || event.key === " ") {
+                          if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
                             event.preventDefault();
-                            onRowActivate(row.id, event.currentTarget);
+                            activate(row, event.currentTarget);
                           }
                         }
                       : undefined
@@ -617,13 +626,13 @@ export function DataTableRows({
                   className={[
                     "transition-colors hover:bg-muted/25",
                     selectedSet.has(row.id) ? "bg-primary/5" : "",
-                    onRowActivate
+                    onRowActivate || row.href
                       ? "group cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                       : "",
                   ].join(" ")}
                 >
                   {selectable && (
-                    <td className="px-4 py-3.5">
+                    <td>
                       <input
                         type="checkbox"
                         checked={selectedSet.has(row.id)}
@@ -640,9 +649,7 @@ export function DataTableRows({
                     <td
                       key={column.key}
                       className={[
-                        density === "compact"
-                          ? "h-10 max-h-10 whitespace-nowrap px-3 py-1.5 align-middle"
-                          : "px-4 py-3.5 align-middle",
+                        nowrap ? "whitespace-nowrap" : "",
                         column.align === "right"
                           ? "text-right"
                           : column.align === "center"

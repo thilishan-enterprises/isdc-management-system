@@ -301,16 +301,16 @@ export function CustomerSelectionActions({
                   </p>
 
                   <div className="overflow-x-auto rounded-lg border border-border">
-                    <table className="w-full text-left text-sm">
+                    <table className="w-full text-left">
                       <thead className="bg-muted/50">
                         <tr>
-                          <th className="px-3 py-2 text-xs font-medium">
+                          <th>
                             Customer
                           </th>
-                          <th className="px-3 py-2 text-xs font-medium">
+                          <th>
                             Bill Number
                           </th>
-                          <th className="px-3 py-2 text-xs font-medium">
+                          <th>
                             Status
                           </th>
                         </tr>
@@ -320,13 +320,13 @@ export function CustomerSelectionActions({
                         {result.blocked.flatMap((customer) =>
                           customer.sales.map((sale) => (
                             <tr key={`${customer.id}-${sale.billNumber}`}>
-                              <td className="px-3 py-2">{customer.name}</td>
+                              <td>{customer.name}</td>
 
-                              <td className="px-3 py-2 font-mono text-xs">
+                              <td className="font-mono">
                                 {sale.billNumber}
                               </td>
 
-                              <td className="px-3 py-2">
+                              <td>
                                 {sale.status.replaceAll("_", " ")}
                               </td>
                             </tr>

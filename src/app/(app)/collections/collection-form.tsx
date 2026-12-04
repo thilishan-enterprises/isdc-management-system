@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Banknote, CheckCircle2, Pencil, Search, Trash2, Wallet, X } from "lucide-react";
+import { Banknote, CheckCircle2, Layers, Pencil, Search, Trash2, Wallet, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { AppInput } from "@/components/common/app-input";
@@ -102,11 +102,11 @@ function BillSearch({ day, employee, onSelect, inputRef, disabled, restricted }:
   </div>;
 }
 
-function Allocation({ draft }: { draft: Draft }) {
+function Allocation({ draft, expanded }: { draft: Draft; expanded?: boolean }) {
   const amount = collectionCents(draft.entry.amount) ?? 0;
   return <div className="space-y-1 text-xs">
     <p className="flex flex-wrap gap-x-3 tabular-nums"><span>Before {money(draft.sale.outstanding)}</span><strong>Received {money(amount)}</strong></p>
-    <details><summary className="cursor-pointer text-primary">Installments affected</summary>
+    <details open={expanded}><summary className="cursor-pointer text-primary">Installments affected</summary>
     {allocateCollection(draft.sale.installments, amount).allocations.map(row =>
       <p key={row.id} className="flex flex-wrap justify-between gap-x-3"><span>Installment {row.number} · {row.due}</span><strong className="tabular-nums">{money(row.applied)}</strong></p>)}
     </details>
@@ -114,8 +114,8 @@ function Allocation({ draft }: { draft: Draft }) {
   </div>;
 }
 
-export function CollectionForm({ today, collectors, batch = false, initialBill }: {
-  today: string; collectors: { id: string; fullName: string }[]; batch?: boolean; initialBill?: CollectionSale | null;
+export function CollectionForm({ today, collectors, batch = false, initialBill, returnHref = "/collections" }: {
+  today: string; collectors: { id: string; fullName: string }[]; batch?: boolean; initialBill?: CollectionSale | null; returnHref?: string;
 }) {
   const router = useRouter();
   const [day, setDay] = useState(today);
@@ -138,6 +138,7 @@ export function CollectionForm({ today, collectors, batch = false, initialBill }
   const [entryStatus, setEntryStatus] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const amountInput = useRef<HTMLInputElement>(null);
+  const reviewButton = useRef<HTMLButtonElement>(null);
   const selection = useRef(0);
   const posting = useRef(false);
   const locked = drafts.length > 0 || Boolean(review) || busy;
@@ -215,6 +216,7 @@ export function CollectionForm({ today, collectors, batch = false, initialBill }
       if (result.success) {
         notify.success(batch ? "Batch recorded" : "Collection recorded");
         setReceipt(result.id); setReview(null); setDrafts([]); setUncertain(false); clearEntry(); router.refresh();
+        requestAnimationFrame(() => input.current?.focus({ preventScroll: true }));
       } else {
         setError(result.error);
         setErrorSale("saleId" in result ? result.saleId ?? "" : "");
@@ -225,18 +227,36 @@ export function CollectionForm({ today, collectors, batch = false, initialBill }
     } finally { posting.current = false; setBusy(false); }
   }
 
-  const totals = { CASH: { count: 0, cents: 0 }, BANK_TRANSFER: { count: 0, cents: 0 } };
+  const totals = { CASH: 0, BANK_TRANSFER: 0 };
   for (const { entry } of drafts) {
-    totals[entry.method].count++;
-    totals[entry.method].cents += collectionCents(entry.amount) ?? 0;
+    totals[entry.method] += collectionCents(entry.amount) ?? 0;
   }
   const typedAmount = collectionCents(amount.trim());
+  const total = totals.CASH + totals.BANK_TRANSFER;
+  const invalidDraft = drafts.some(row => collectionCents(row.entry.amount)! > row.sale.outstanding);
+  const affectedBill = drafts.find(row => row.sale.id === errorSale)?.sale.bill;
+  const totalSummary = <dl className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs tabular-nums">
+    <div><dt className="sr-only">Entries</dt><dd>{drafts.length} payments</dd></div>
+    <div className="flex items-center gap-1"><dt className="flex items-center gap-1"><Banknote aria-hidden="true" className="size-3.5" />Cash</dt><dd>{money(totals.CASH)}</dd></div>
+    <div className="flex items-center gap-1"><dt className="flex items-center gap-1"><Wallet aria-hidden="true" className="size-3.5" />Bank transfer</dt><dd>{money(totals.BANK_TRANSFER)}</dd></div>
+    <div className="font-semibold"><dt className="sr-only">Total</dt><dd>Total {money(total)}</dd></div>
+  </dl>;
   return <section className="@container min-w-0 space-y-3 pb-2">
     {receipt && <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-card p-3">
       <span className="flex items-center gap-2"><CheckCircle2 className="size-4 text-emerald-600" />{batch ? "Batch recorded" : "Collection recorded"}</span>
-      <UnsavedChangesLink className="break-all text-sm underline" href={`/collections?view=payments&receipt=${receipt}`}>Reference {receipt}</UnsavedChangesLink>
+      <UnsavedChangesLink className="break-all text-sm underline" href={`/collections?view=payments&receipt=${receipt}&returnTo=${encodeURIComponent(returnHref)}`}>Reference {receipt}</UnsavedChangesLink>
     </div>}
-    {!review && <div className="rounded-xl border border-border/70 bg-card px-3 py-2.5 sm:px-4">
+    {batch && <section aria-label="Batch summary" className="sticky top-18 z-20 flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-card px-3 py-2.5 shadow-sm">
+      <div className="flex min-w-0 items-center gap-2.5">
+        <span className="hidden size-8 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary sm:grid"><Layers className="size-4" aria-hidden="true" /></span>
+        <div className="min-w-0 space-y-1"><h2 className="text-sm font-semibold">Batch summary</h2>{totalSummary}</div>
+      </div>
+      <Button ref={reviewButton} type="button" size="sm" disabled={!drafts.length || Boolean(sale) || busy || invalidDraft}
+        onClick={() => startReview(drafts)}>Review Batch</Button>
+    </section>}
+    <div className="grid min-w-0 items-start gap-3 @[57rem]:grid-cols-[minmax(18rem,2fr)_minmax(0,3fr)]">
+    <div className="min-w-0 space-y-3 rounded-xl border border-border/70 bg-card p-3 sm:p-4">
+      <h2 className="border-b pb-2 text-sm font-semibold">{batch ? "Batch entry" : "Payment entry"}</h2>
       <div className="grid gap-3 sm:grid-cols-[minmax(0,12rem)_minmax(0,19rem)]">
         <FormField label="Collection date" htmlFor="collection-day" required>
           <AppDatePicker id="collection-day" max={today} value={day} allowTyping disabled={locked || Boolean(amount || notes)}
@@ -248,35 +268,33 @@ export function CollectionForm({ today, collectors, batch = false, initialBill }
         </FormField>
       </div>
       {batch && drafts.length > 0 && <p className="mt-2 text-xs text-muted-foreground">Shared fields are locked while this batch has entries.</p>}
-    </div>}
-    <div className={batch && !review ? "grid min-w-0 items-start gap-3 @[57rem]:grid-cols-[minmax(18rem,2fr)_minmax(0,3fr)]" : "space-y-3"}>
-    {!review && <div className="min-w-0 space-y-3 rounded-xl border border-border/70 bg-card p-3 sm:p-4">
+
       {batch && <label className="flex items-center gap-2 text-xs font-medium">
         <Checkbox aria-labelledby="collection-assigned-only" checked={assignedOnly && Boolean(employee)} disabled={!employee} onCheckedChange={setAssignedOnly} />
         <span id="collection-assigned-only">Only sales assigned to selected salesman</span>
       </label>}
       {!batch && !sale && <label className="flex items-center gap-2 text-xs font-medium">
-        <input type="checkbox" className="size-4 accent-primary" checked={restricted} onChange={event => setRestricted(event.target.checked)} />Search suspended and written-off bills
+        <Checkbox checked={restricted} onCheckedChange={setRestricted} />Search suspended and written-off bills
       </label>}
       <BillSearch day={day} employee={batch && assignedOnly ? employee : ""} inputRef={input} onSelect={selectBill} disabled={busy || Boolean(sale)} restricted={restricted && !batch} />
       {batch && <p role="status" className="min-h-4 text-xs text-muted-foreground">{entryStatus}</p>}
       {sale && <>
         <div className="flex flex-wrap items-start justify-between gap-2">
-          <div><h2 className="text-sm font-semibold">Bill {sale.bill} · {sale.customer}</h2><p className="text-xs text-muted-foreground">{sale.products}</p></div>
+          {batch && <div className="min-w-0"><h2 className="wrap-anywhere text-sm font-semibold">Bill {sale.bill} · {sale.customer}</h2><p className="text-xs text-muted-foreground">{sale.products}</p></div>}
           <Button size="sm" type="button" variant="ghost" onClick={() => {
             if (amount || notes || method !== "CASH") setClearOpen(true);
             else { clearEntry(); requestAnimationFrame(() => input.current?.focus()); }
           }}>{editing ? "Cancel edit" : "Clear bill"}</Button>
         </div>
-        {!batch && <SaleCollectionActions key={sale.id} saleId={sale.id} onChanged={() => { void selectBill(sale.id); }} />}
+
         {!sale.eligible && <p className="text-xs text-muted-foreground">
           {sale.status === "WRITTEN_OFF" ? "Written-off bills cannot accept collections." : sale.suspended ? "Resume collections before recording a payment." : "This bill is unavailable for collection."}
         </p>}
         {sale.eligible && <form className="space-y-3 border-t pt-3" onSubmit={add}>
-        <dl className={`grid grid-cols-2 gap-x-3 gap-y-2 rounded-lg bg-muted/55 p-2.5 text-xs ${batch ? "" : "sm:grid-cols-4"}`}>
+        {batch && <dl className="grid grid-cols-2 gap-x-3 gap-y-2 rounded-lg bg-muted/55 p-2.5 text-xs">
           {[["Outstanding", money(sale.outstanding)], ["Overdue", money(sale.overdue)], ["Next unpaid installment", sale.nextDue ?? "—"], ["Regular installment", sale.regular ? money(collectionCents(sale.regular) ?? 0) : "—"]].map(([label,value]) =>
             <div key={label}><dt className="text-muted-foreground">{label}</dt><dd className="font-semibold tabular-nums">{value}</dd></div>)}
-        </dl>
+        </dl>}
         <div className={`grid gap-3 ${batch ? "" : "sm:grid-cols-2"}`}>
           <FormField label="Actual amount (LKR)" htmlFor="collection-amount" required>
             <AppInput id="collection-amount" className="font-semibold tabular-nums" ref={amountInput} value={amount} inputMode="decimal" onChange={event => setAmount(event.target.value)} required />
@@ -292,68 +310,105 @@ export function CollectionForm({ today, collectors, batch = false, initialBill }
         <details open={notes ? true : undefined} className="text-xs"><summary className="cursor-pointer text-muted-foreground">Notes or reference</summary>
           <AppTextarea aria-label="Notes or reference" className="mt-2 min-h-14" maxLength={1000} value={notes} onChange={event => setNotes(event.target.value)} />
         </details>
-        {!!typedAmount && typedAmount <= sale.outstanding && <div className="rounded-lg bg-muted/55 p-2"><p className="mb-1 text-xs font-semibold">Expected allocation</p>
+        {batch && !!typedAmount && typedAmount <= sale.outstanding && <div className="rounded-lg bg-muted/55 p-2"><p className="mb-1 text-xs font-semibold">Expected allocation</p>
           <Allocation draft={{ sale, entry: { saleId: sale.id, amount, notes, method, revision: sale.revision } }} /></div>}
-        <Button type="submit" disabled={busy}>{batch ? editing ? "Update entry" : "Add to Batch" : "Review Collection"}</Button>
+        <Button ref={batch ? undefined : reviewButton} type="submit" disabled={busy}>{batch ? editing ? "Update entry" : "Add to Batch" : "Review Collection"}</Button>
       </form>}
       </>}
+    {error && !review && <div role="alert" className="space-y-1 rounded-lg border border-destructive/40 p-2 text-sm text-destructive">
+      <p>{affectedBill && `Bill ${affectedBill}: `}{error}</p>
+
     </div>}
-    {error && (!errorSale || !review) && <div role="alert" className="space-y-1 rounded-lg border border-destructive/40 p-2 text-sm text-destructive @[57rem]:order-last @[57rem]:col-span-full">
-      <p>{errorSale && drafts.some(row => row.sale.id === errorSale) && `Bill ${drafts.find(row => row.sale.id === errorSale)?.sale.bill}: `}{error}</p>
-      {errorSale && review && !uncertain && <Button size="sm" variant="outline" type="button" disabled={busy} onClick={() => void refreshBill(errorSale)}>Refresh bill balance</Button>}
-    </div>}
-    {(batch || review) && <div className="min-w-0 space-y-3 rounded-xl border border-border/70 bg-card p-3 sm:p-4">
-      <h2 className="font-semibold">{review ? batch ? "Review batch" : "Review collection" : "Unsaved batch entries"}</h2>
-      {review && <p className="text-sm text-muted-foreground">{day} · {collectors.find(collector => collector.id === employee)?.fullName}. Confirm these payments were received.</p>}
-      {!drafts.length ? <p className="text-sm text-muted-foreground">Find a bill and add its payment to build this batch.</p> :
-        <div className="max-h-[55dvh] overflow-auto rounded-lg border border-border/70" tabIndex={0} aria-label="Draft payments">
-          <table className="w-full text-left text-xs">
-            <thead className="sticky top-0 z-10 bg-muted text-muted-foreground"><tr>
-              <th scope="col" className="px-2.5 py-2">Bill / Customer</th>
-              <th scope="col" className="px-2.5 py-2 text-right">Payment</th>
-              {batch && !review && <th scope="col" className="px-2.5 py-2 text-right">Actions</th>}
+    </div>
+    {batch ? <section className="min-w-0 overflow-hidden rounded-xl border border-border/70 bg-card shadow-sm">
+      <h2 className="border-b px-3 py-2.5 text-sm font-semibold">Unsaved batch entries</h2>
+      {!drafts.length ? <div className="space-y-1 px-4 py-8 text-center">
+        <Layers className="mx-auto mb-2 size-5 text-muted-foreground" aria-hidden="true" />
+        <p className="text-sm font-semibold">No draft payments</p>
+        <p className="text-xs text-muted-foreground">Find a bill and add its payment to build this batch.</p>
+      </div> :
+        <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Draft payments">
+          <table className="w-full text-left">
+            <thead className="bg-muted text-muted-foreground"><tr>
+              <th scope="col">Bill / Customer</th><th scope="col" className="text-right">Before</th>
+              <th scope="col" className="text-right">Payment</th><th scope="col" className="text-right">After</th>
+              <th scope="col" className="text-right">Actions</th>
             </tr></thead>
             <tbody className="divide-y">
-              {drafts.map(({ sale: row, entry }) => <tr key={row.id} className={errorSale === row.id ? "bg-destructive/5" : undefined}>
-                <td className="px-2.5 py-2 align-top">
-                  <strong>Bill {row.bill}</strong><span className="block break-words text-muted-foreground">{row.customer}</span>
-                  <details className="mt-1"><summary className="cursor-pointer text-primary">Allocation</summary>
-                    <Allocation draft={{ sale: row, entry }} />
-                    {entry.notes && <p className="break-words text-muted-foreground">{entry.notes}</p>}
-                  </details>
-                  {review && errorSale === row.id && <div role="alert" className="mt-1 space-y-1 text-destructive">
-                    <p>Bill {row.bill}: {error}</p>
-                    {!uncertain && <Button size="sm" variant="outline" type="button" disabled={busy} onClick={() => void refreshBill(row.id)}>Refresh bill balance</Button>}
-                  </div>}
-                </td>
-                <td className="px-2.5 py-2 text-right align-top tabular-nums">
-                  <strong className="whitespace-nowrap">{money(collectionCents(entry.amount)!)}</strong>
-                  <span className="block text-muted-foreground">{entry.method === "CASH" ? "Cash" : "Bank transfer"}</span>
-                </td>
-                {batch && !review && <td className="px-1 py-1 text-right align-top">
-                  <Button type="button" size="icon-sm" variant="ghost" aria-label="Edit" title="Edit payment" disabled={Boolean(sale) || busy} onClick={() => { setEditing(row.id); setSale(row); setAmount(entry.amount); setMethod(entry.method); setNotes(entry.notes); }}><Pencil className="size-3.5" /></Button>
-                  <Button type="button" size="icon-sm" variant="ghost" aria-label="Remove" title="Remove payment" disabled={editing === row.id || busy} onClick={() => {
-                    setDrafts(rows => rows.filter(draft => draft.sale.id !== row.id)); setEntryStatus(`Bill ${row.bill} removed`);
-                  }}><Trash2 className="size-3.5" /></Button>
-                </td>}
-              </tr>)}
+              {drafts.map(({ sale: row, entry }) => {
+                const received = collectionCents(entry.amount)!;
+                return <tr key={row.id} className={errorSale === row.id ? "bg-destructive/5" : undefined}>
+                  <td><strong className="whitespace-nowrap">Bill {row.bill}</strong><span className="block text-muted-foreground">{row.customer}</span>
+                    {errorSale === row.id && <span className="block text-destructive">Review this bill</span>}</td>
+                  <td className="whitespace-nowrap text-right tabular-nums">{money(row.outstanding)}</td>
+                  <td className="whitespace-nowrap text-right tabular-nums"><strong>{money(received)}</strong><span className="block text-muted-foreground">{entry.method === "CASH" ? "Cash" : "Bank transfer"}</span></td>
+                  <td className="whitespace-nowrap text-right tabular-nums">{money(row.outstanding - received)}</td>
+                  <td className="whitespace-nowrap text-right">
+                    <Button type="button" size="icon-sm" variant="ghost" aria-label="Edit" title="Edit draft payment" disabled={Boolean(sale) || busy}
+                      onClick={() => { setEditing(row.id); setSale(row); setAmount(entry.amount); setMethod(entry.method); setNotes(entry.notes); }}><Pencil className="size-3.5" /></Button>
+                    <Button type="button" size="icon-sm" variant="ghost" className="text-destructive hover:text-destructive" aria-label="Remove" title="Remove draft payment"
+                      disabled={editing === row.id || busy} onClick={() => {
+                        setDrafts(rows => rows.filter(draft => draft.sale.id !== row.id));
+                        setEntryStatus("Bill " + row.bill + " removed");
+                      }}><Trash2 className="size-3.5" /></Button>
+                  </td>
+                </tr>;
+              })}
             </tbody>
           </table>
         </div>}
-      <div className="sticky bottom-0 z-10 space-y-2 rounded-lg border bg-card p-2.5">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs tabular-nums">
-        <span>{drafts.length} payments</span>
-        <span className="flex items-center gap-1"><Banknote className="size-4" />Cash {totals.CASH.count} · {money(totals.CASH.cents)}</span>
-        <span className="flex items-center gap-1"><Wallet className="size-4" />Bank {totals.BANK_TRANSFER.count} · {money(totals.BANK_TRANSFER.cents)}</span>
-        <strong className="text-base tracking-tight">Total {money(totals.CASH.cents + totals.BANK_TRANSFER.cents)}</strong>
-      </div>
-      {review ? <div className="flex flex-wrap gap-2">
-        <Button type="button" variant="outline" disabled={busy || uncertain} onClick={() => { setReview(null); if (!batch) setDrafts([]); }}>Return to editing</Button>
-        <Button type="button" disabled={busy || Boolean(errorSale) || drafts.some(row => collectionCents(row.entry.amount)! > row.sale.outstanding)} onClick={() => void submit()}>{busy ? "Saving…" : uncertain ? "Retry confirmation" : batch ? "Confirm & Save Batch" : "Confirm & Save Collection"}</Button>
-      </div> : <Button type="button" disabled={!drafts.length || Boolean(sale) || busy || drafts.some(row => collectionCents(row.entry.amount)! > row.sale.outstanding)} onClick={() => startReview(drafts)}>Review Batch</Button>}
-      </div>
-    </div>}
+    </section> : <section className="min-w-0 space-y-3 rounded-xl border border-border/70 bg-card p-3 sm:p-4">
+      <h2 className="border-b pb-2 text-sm font-semibold">Sale and payment summary</h2>
+      {!sale ? <p className="text-sm text-muted-foreground">Choose a bill to see the balance and expected allocation.</p> : <>
+        <div>
+          <h3 className="font-semibold">Bill {sale.bill} · {sale.customer}</h3>
+          <p className="text-xs text-muted-foreground">{sale.products}</p>
+          <UnsavedChangesLink href={"/sales?" + new URLSearchParams({q:sale.bill})}
+            className="text-xs text-primary underline-offset-2 hover:underline">View sale</UnsavedChangesLink>
+        </div>
+        <dl className="grid grid-cols-2 gap-3 rounded-lg bg-muted/50 p-3 text-xs">
+          {[["Sale amount",money(sale.total)],["Collections posted",money(sale.posted)],["Advance",money(sale.advance)],
+            ["Outstanding",money(sale.outstanding)],["Overdue",money(sale.overdue)],["Next unpaid installment",sale.nextDue ?? "Not recorded"],
+            ["Regular installment",sale.regular ? money(collectionCents(sale.regular) ?? 0) : "Not recorded"],
+            ["Sale status",sale.suspended ? "Collections suspended" : sale.status === "WRITTEN_OFF" ? "Written off" : sale.status.toLowerCase()]].map(([label,value]) =>
+            <div key={label}><dt className="text-muted-foreground">{label}</dt><dd className="font-semibold tabular-nums">{value}</dd></div>)}
+        </dl>
+        <SaleCollectionActions key={sale.id} saleId={sale.id} onChanged={() => { void selectBill(sale.id); }} />
+        {sale.eligible && !!typedAmount && typedAmount <= sale.outstanding && <div className="space-y-2 rounded-lg border p-3">
+          <dl className="grid gap-2 border-b pb-2 text-xs tabular-nums sm:grid-cols-3">
+            <div><dt className="text-muted-foreground">Previous outstanding</dt><dd>{money(sale.outstanding)}</dd></div>
+            <div><dt className="text-muted-foreground">Collection amount</dt><dd>{money(typedAmount)}</dd></div>
+            <div><dt className="text-muted-foreground">Resulting outstanding</dt><dd className="font-semibold">{money(sale.outstanding - typedAmount)}</dd></div>
+          </dl>
+          <h3 className="text-xs font-semibold">Expected allocation</h3>
+          <Allocation draft={{sale,entry:{saleId:sale.id,amount,notes,method,revision:sale.revision}}} />
+          {typedAmount === sale.outstanding && <p className="text-xs font-medium text-emerald-700 dark:text-emerald-300">This payment settles the outstanding balance.</p>}
+        </div>}
+      </>}
+    </section>}
     </div>
+    <ConfirmationDialog compact open={Boolean(review)} tone="neutral" title={batch ? "Review batch" : "Review collection"}
+      description={day + " · Collected by " + (collectors.find(collector => collector.id === employee)?.fullName ?? "")}
+      finalFocus={reviewButton}
+      cancelLabel="Return to editing" pending={busy} pendingLabel="Saving…" cancelDisabled={uncertain} confirmDisabled={Boolean(errorSale) || invalidDraft}
+      confirmLabel={uncertain ? "Retry confirmation" : batch ? "Confirm & Save Batch" : "Confirm & Save Collection"}
+      onCancel={() => { setReview(null); if (!batch) setDrafts([]); }} onConfirm={() => void submit()}>
+      <div className="rounded-lg bg-muted/50 p-2.5">{totalSummary}</div>
+      {error && <div role="alert" className="space-y-1 rounded-lg border border-destructive/40 p-2.5 text-xs text-destructive">
+        <p>{affectedBill && `Bill ${affectedBill}: `}{error}</p>
+        {errorSale && !uncertain && <Button size="sm" variant="outline" type="button" disabled={busy}
+          onClick={() => void refreshBill(errorSale)}>Refresh bill balance</Button>}
+      </div>}
+      {drafts.map(draft => <section key={draft.sale.id} className="space-y-1 rounded-lg border p-2.5">
+        <div className="flex flex-wrap items-start justify-between gap-1 text-xs">
+          <strong>Bill {draft.sale.bill} · {draft.sale.customer}</strong>
+          <span className="text-muted-foreground">{draft.entry.method === "CASH" ? "Cash" : "Bank transfer"}</span>
+        </div>
+        <Allocation draft={draft} expanded={!batch || undefined} />
+        {draft.entry.notes && <p className="break-words text-xs text-muted-foreground">{draft.entry.notes}</p>}
+        {errorSale === draft.sale.id && <p className="text-xs text-destructive">Review this bill</p>}
+      </section>)}
+    </ConfirmationDialog>
     <ConfirmationDialog compact open={clearOpen} title="Discard this entry?" description="The current entry fields will be cleared. Other batch payments will stay as entered."
       confirmLabel="Discard entry" onCancel={() => setClearOpen(false)} onConfirm={() => {
         setClearOpen(false); clearEntry(); requestAnimationFrame(() => input.current?.focus());

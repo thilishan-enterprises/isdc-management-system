@@ -380,13 +380,13 @@ export function SalesDirectoryTable({
         </span>
       ),
       nic: (
-        <span className="font-mono text-xs text-muted-foreground">
+        <span className="font-mono text-muted-foreground">
           {sale.nic}
         </span>
       ),
       mobile: <WhatsAppPhone phone={sale.mobile} />,
       date: (
-        <span className="whitespace-nowrap text-xs">
+        <span className="whitespace-nowrap">
           {formatDate(sale.saleDate)}
         </span>
       ),
@@ -522,7 +522,7 @@ export function SalesDirectoryTable({
     <>
       <DataTable
         fillHeight
-        density="compact"
+        nowrap
         selectable
         selectionScope="sales"
         exportSelectedHref="/sales/exports/selected"

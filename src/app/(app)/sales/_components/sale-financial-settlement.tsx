@@ -459,18 +459,18 @@ function OpenAmendment({
       </p>
       {proposal ? (
         <table
-          className="w-full table-fixed border-collapse text-left text-xs sm:text-sm"
+          className="w-full table-fixed border-collapse text-left"
           aria-label="Current and proposed financial terms"
         >
           <thead className="text-muted-foreground">
             <tr>
-              <th scope="col" className="pb-2 font-medium">
+              <th scope="col">
                 Financial terms
               </th>
-              <th scope="col" className="px-1 pb-2 text-right font-medium">
+              <th scope="col" className="text-right">
                 Current approval
               </th>
-              <th scope="col" className="pb-2 text-right font-medium">
+              <th scope="col" className="text-right">
                 Proposed
               </th>
             </tr>
@@ -482,13 +482,13 @@ function OpenAmendment({
               ["Refund obligation", current?.obligation, proposal.obligation],
             ].map(([name, approved, proposed]) => (
               <tr key={name}>
-                <th scope="row" className="py-2 font-medium">
+                <th scope="row" className="font-medium">
                   {name}
                 </th>
-                <td className="px-1 py-2 text-right tabular-nums [overflow-wrap:anywhere]">
+                <td className="text-right tabular-nums [overflow-wrap:anywhere]">
                   {money(approved)}
                 </td>
-                <td className="py-2 text-right font-semibold tabular-nums [overflow-wrap:anywhere]">
+                <td className="text-right font-semibold tabular-nums [overflow-wrap:anywhere]">
                   {money(proposed)}
                 </td>
               </tr>

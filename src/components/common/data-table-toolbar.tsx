@@ -9,8 +9,12 @@ import {
 } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { AppSelect } from "@/components/common/app-select";
+import { AppSearchSelect } from "@/components/common/app-search-select";
 import { DataTableDateRangeFilter } from "@/components/common/data-table-date-range-filter";
+import { ToolbarFilterPopover } from "@/components/common/toolbar-filter-popover";
 import { Search, X } from "lucide-react";
+import { useOptionalRecordSelection } from "./record-selection-provider";
+import { useOptionalSalesSelection } from "@/app/(app)/sales/_components/sales-selection-provider";
 
 export type DataTableFilterOption = {
   label: string;
@@ -24,13 +28,20 @@ export type DataTableFilter = {
   value?: string;
   placeholder?: string;
   className?: string;
+  searchable?: boolean;
+  advanced?: boolean;
 };
 
 type DataTableToolbarProps = {
   searchPlaceholder?: string;
+  fullWidthMobileSearch?: boolean;
   filters?: DataTableFilter[];
   debounceMs?: number;
   actions?: ReactNode;
+  standalone?: boolean;
+  unselectedActions?: ReactNode;
+  actionSelectionScope?: "customers" | "sales";
+  clearFilterKeys?: string[];
   dateRangeFilter?: {
     label: string;
     startName: string;
@@ -40,14 +51,24 @@ type DataTableToolbarProps = {
 
 export function DataTableToolbar({
   searchPlaceholder = "Search records...",
+  fullWidthMobileSearch = false,
   filters = [],
   debounceMs = 300,
   actions,
+  standalone = false,
+  unselectedActions,
+  actionSelectionScope,
+  clearFilterKeys,
   dateRangeFilter,
 }: DataTableToolbarProps) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
+  const records = useOptionalRecordSelection();
+  const sales = useOptionalSalesSelection();
+  const selectedCount = actionSelectionScope === "customers" ? records?.selectedIds.length :
+    actionSelectionScope === "sales" ? sales?.selectedIds.length : undefined;
+  const normalActions = selectedCount ? null : unselectedActions;
 
   const urlQuery = searchParams.get("q") ?? "";
   const currentParams = searchParams.toString();
@@ -148,12 +169,55 @@ export function DataTableToolbar({
       (searchParams.get(dateRangeFilter.startName) ||
         searchParams.get(dateRangeFilter.endName)),
   );
+  const hasExtraFilters = clearFilterKeys?.some(key => searchParams.has(key));
+  function changeFilter(name: string, value: string) {
+    pendingQueryRef.current = queryRef.current;
+    navigate({ q: queryRef.current, [name]: value });
+  }
+
+  const advancedFilters = filters.filter(filter => filter.advanced);
+  const activeAdvanced = advancedFilters.filter(filter => searchParams.get(filter.name)).length;
+
+  function renderFilter(filter: DataTableFilter) {
+    const selectedValue =
+      searchParams.get(filter.name) ?? filter.value ?? "";
+
+    return (
+      <div
+        key={filter.name}
+        className={filter.advanced ? "w-full" : filter.className ?? "w-full sm:w-[180px]"}
+      >
+        {filter.searchable ? <AppSearchSelect
+          id={`toolbar-filter-${filter.name}`}
+          label={filter.label}
+          value={filter.options.find(option => option.value === selectedValue) ?? null}
+          options={filter.options}
+          placeholder={filter.placeholder ?? filter.label}
+          clearable
+          onChange={option => changeFilter(filter.name, option?.value ?? "")}
+        /> : <AppSelect
+          ariaLabel={filter.label}
+          value={selectedValue || "ALL"}
+          placeholder={filter.placeholder ?? filter.label}
+          options={[
+            {
+              value: "ALL",
+              label: filter.placeholder ?? filter.label,
+            },
+            ...filter.options,
+          ]}
+          onValueChange={(value) => changeFilter(filter.name, value === "ALL" ? "" : value)}
+          className="h-9"
+        />}
+      </div>
+    );
+  }
 
   return (
-    <div className="flex flex-col gap-2 border-b border-border/70 px-3 py-3 sm:px-4 lg:flex-row lg:items-center">
+    <div className={`flex flex-col gap-2 border-border/70 px-3 py-3 sm:px-4 lg:flex-row lg:items-center ${standalone ? "overflow-hidden rounded-xl border bg-card" : "border-b"}`}>
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
         {/* Live search input */}
-        <div className="relative w-full min-w-0 flex-1 sm:min-w-[200px]">
+        <div className={`relative w-full min-w-0 flex-1 sm:min-w-[200px] ${fullWidthMobileSearch ? "max-sm:min-w-full" : ""}`}>
           <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
 
           <input
@@ -185,39 +249,7 @@ export function DataTableToolbar({
           )}
         </div>
 
-        {/* Page-specific filters  */}
-        {filters.map((filter) => {
-          const selectedValue =
-            searchParams.get(filter.name) ?? filter.value ?? "";
-
-          return (
-            <div
-              key={filter.name}
-              className={filter.className ?? "w-full sm:w-[180px]"}
-            >
-              <AppSelect
-                value={selectedValue || "ALL"}
-                placeholder={filter.placeholder ?? filter.label}
-                options={[
-                  {
-                    value: "ALL",
-                    label: filter.placeholder ?? filter.label,
-                  },
-                  ...filter.options,
-                ]}
-                onValueChange={(value) => {
-                  pendingQueryRef.current = queryRef.current;
-
-                  navigate({
-                    q: queryRef.current,
-                    [filter.name]: value === "ALL" ? "" : value,
-                  });
-                }}
-                className="h-9"
-              />
-            </div>
-          );
-        })}
+        {filters.filter(filter => !filter.advanced).map(renderFilter)}
 
         {dateRangeFilter && (
           <DataTableDateRangeFilter
@@ -244,17 +276,19 @@ export function DataTableToolbar({
         )}
 
         {/* Reset search and filters */}
-        {(hasSearch || hasFilters || hasDateFilter) && (
+        {(hasFilters || hasDateFilter || hasExtraFilters || (!clearFilterKeys && hasSearch)) && (
           <button
             type="button"
             onClick={() => {
-              setDraftQuery("");
-              queryRef.current = "";
-              pendingQueryRef.current = "";
-
+              if (!clearFilterKeys) {
+                setDraftQuery("");
+                queryRef.current = "";
+              }
+              pendingQueryRef.current = queryRef.current;
               const updates: Record<string, string> = {
-                q: "",
+                q: queryRef.current,
               };
+              for (const key of clearFilterKeys ?? []) updates[key] = "";
 
               for (const filter of filters) {
                 updates[filter.name] = "";
@@ -269,14 +303,18 @@ export function DataTableToolbar({
             }}
             className="inline-flex h-9 cursor-pointer items-center justify-center rounded-lg border border-input bg-background px-3 text-xs font-medium transition-colors hover:bg-muted"
           >
-            Reset
+            {clearFilterKeys ? "Clear All" : "Reset"}
           </button>
         )}
       </div>
 
-      {actions && (
+      {(actions || normalActions || advancedFilters.length > 0) && (
         <div className="flex w-full shrink-0 flex-wrap items-center gap-2 lg:ml-auto lg:w-auto lg:justify-end">
+          {advancedFilters.length > 0 && <ToolbarFilterPopover active={activeAdvanced}>
+            {advancedFilters.map(renderFilter)}
+          </ToolbarFilterPopover>}
           {actions}
+          {normalActions}
         </div>
       )}
     </div>

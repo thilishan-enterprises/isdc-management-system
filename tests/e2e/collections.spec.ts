@@ -1,4 +1,4 @@
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
 
 const fixture = process.env.COLLECTIONS_E2E ? JSON.parse(process.env.COLLECTIONS_E2E) as {
   collector: string; browserBill: string; batchFirst: number; batchLast: number; day: string;
@@ -13,7 +13,24 @@ async function signIn(page: Page, role: "ADMIN" | "STAFF") {
 }
 
 async function shot(page: Page, info: TestInfo, name: string) {
-  await page.screenshot({ path: info.outputPath(`${name}.png`), animations: "disabled" });
+  await expect(page.getByRole("status").filter({ hasText: /^Loading/i })).toHaveCount(0);
+  await page.screenshot({ path: info.outputPath(`${name}.png`), animations: "disabled", caret: "initial" });
+}
+
+async function expectTableTypography(table: Locator) {
+  await expect(table).toBeVisible();
+  const head = table.locator("thead th").first();
+  const cell = table.locator("tbody td:not([colspan])").first();
+  await expect(head).toHaveCSS("font-size", "11px");
+  await expect(head).toHaveCSS("font-weight", "600");
+  await expect(head).toHaveCSS("padding-top", "8px");
+  await expect(cell).toHaveCSS("font-size", "12px");
+  await expect(cell).toHaveCSS("line-height", "16px");
+  await expect(cell).toHaveCSS("padding-left", "12px");
+  await expect(cell).toHaveCSS("padding-top", "6px");
+  await expect(cell).toHaveCSS("vertical-align", "middle");
+  // A dialog's opening scale can temporarily reduce the rendered row height.
+  await expect.poll(async () => (await cell.locator("..").boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(48);
 }
 
 async function chooseOption(page: Page, label: string, option: string) {
@@ -24,7 +41,7 @@ async function chooseOption(page: Page, label: string, option: string) {
 async function chooseDate(page: Page, date: string) {
   await page.getByLabel("Collection date").filter({ visible: true }).click();
   await page.getByRole("textbox", { name: "Date (YYYY-MM-DD)" }).fill(date);
-  await page.getByRole("button", { name: "Set date", exact: true }).click();
+  await page.getByRole("button", { name: "Set date", exact: true }).click({ timeout: 10_000 });
 }
 
 async function chooseBill(page: Page, bill: string) {
@@ -46,6 +63,7 @@ test("records a backdated collection and a twenty-bill batch", async ({ page }, 
   await signIn(page, "ADMIN");
   await page.goto("/collections");
   await expect(page.getByText("Collectible outstanding")).toBeVisible();
+  await expectTableTypography(page.getByRole("table"));
   await expect(page.getByText("Today’s collections", { exact: true }).locator("..")).toContainText("LKR 3.00");
   await expect(page.getByText("This month", { exact: true }).locator("..")).toContainText("LKR 3.00");
   await shot(page, info, "01-overview");
@@ -55,11 +73,36 @@ test("records a backdated collection and a twenty-bill batch", async ({ page }, 
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await shot(page, info, "01b-overview-collapsed-sidebar");
   await sidebar.click();
-  await page.getByRole("button", { name: "Hide statistics" }).click();
+  const toolbar = page.getByRole("group", { name: "Collections toolbar" });
+  const toggle = toolbar.getByRole("button", { name: /(?:Hide|Show) statistics/ });
+  const tooltip = page.locator('[data-slot="tooltip-content"]');
+  await toggle.hover();
+  await expect(tooltip.filter({ hasText: "Hide statistics" })).toBeVisible();
+  const toggleOffset = () => toggle.evaluate(button => {
+    const buttonBounds = button.getBoundingClientRect();
+    const toolbarBounds = button.closest('[role="group"]')!.getBoundingClientRect();
+    return { right: toolbarBounds.right - buttonBounds.right, top: buttonBounds.top - toolbarBounds.top };
+  });
+  const togglePosition = await toggleOffset();
+  const table = page.getByRole("table");
+  const tableWithStats = await table.boundingBox();
+  await toggle.focus();
+  await toggle.press("Enter");
   await expect(page.getByText("Collectible outstanding")).toBeHidden();
-  await page.getByRole("button", { name: "Show statistics" }).click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(toggle).toBeFocused();
+  await expect.poll(toggleOffset).toEqual(togglePosition);
+  expect((await table.boundingBox())!.y).toBeLessThan(tableWithStats!.y);
+  await shot(page, info, "01c-statistics-hidden");
+  await toggle.blur();
+  await page.mouse.move(0, 0);
+  await toggle.hover();
+  await expect(tooltip.filter({ hasText: "Show statistics" })).toBeVisible();
+  await toggle.click();
   await expect(page.getByText("Collectible outstanding")).toBeVisible();
   await page.getByRole("link", { name: "Record Collection", exact: true }).click();
+  await expect(page.getByRole("heading", {name:"Payment entry"})).toBeVisible();
+  await shot(page, info, "02a-individual-initial");
   await chooseOption(page, "Collected by", "Test Collector");
   await page.getByLabel("Collection date").click();
   await page.getByRole("textbox", { name: "Date (YYYY-MM-DD)" }).fill("2099-01-01");
@@ -74,18 +117,25 @@ test("records a backdated collection and a twenty-bill batch", async ({ page }, 
   await search.press("Enter");
   await expect(page.getByLabel("Actual amount (LKR)")).toBeFocused();
   await shot(page, info, "03-individual-form");
+  await page.getByLabel("Actual amount (LKR)").fill("500");
+  await expect(page.getByText(/Outstanding after payment/)).toContainText("69,500.00");
+  await shot(page, info, "03b-partial-payment");
   await page.getByLabel("Actual amount (LKR)").fill("21000");
   await expect(page.getByText("Expected allocation")).toBeVisible();
   await page.getByText("Installments affected", { exact: true }).click();
   await shot(page, info, "04-individual-allocation");
   await page.getByRole("button", { name: "Review Collection" }).click();
   await shot(page, info, "04b-individual-review");
+  await page.getByRole("button", { name: "Return to editing" }).click();
+  await expect(page.getByLabel("Actual amount (LKR)")).toHaveValue("21000");
+  await expect(page.getByRole("button", { name: "Review Collection" })).toBeFocused();
+  await page.getByRole("button", { name: "Review Collection" }).click();
   await page.getByRole("button", { name: "Confirm & Save Collection" }).click();
   await expect(page.locator("[data-sonner-toast]").filter({ hasText: "Collection recorded" })).toBeVisible();
   await expect(page.getByRole("status").filter({ hasText: "Collection recorded" })).toBeVisible();
   await shot(page, info, "05-individual-saved");
   await page.getByRole("link", { name: "Batch Collection", exact: true }).click();
-  await expect(page).toHaveURL(/\/collections\/batch$/);
+  await expect(page).toHaveURL(/\/collections\/batch(?:\?|$)/);
   await expect(page.getByText("Unsaved batch entries")).toBeVisible();
   const entryPosition = await page.getByLabel("Find a bill").boundingBox();
   const batchPosition = await page.getByText("Unsaved batch entries", { exact: true }).boundingBox();
@@ -116,6 +166,9 @@ test("records a backdated collection and a twenty-bill batch", async ({ page }, 
   await expect(page.getByLabel("Collection date").filter({ visible: true })).toBeDisabled();
   await expect(page.getByLabel("Collected by").filter({ visible: true })).toBeDisabled();
   await shot(page, info, "10-batch-twenty");
+  await page.locator('[data-slot="sidebar-inset"]').evaluate(element => { element.scrollTop = 550; });
+  await expect(page.getByRole("region", {name:"Batch summary"}).getByRole("button",{name:"Review Batch"})).toBeInViewport();
+  await shot(page, info, "10b-sticky-summary");
   await page.getByRole("button", { name: "Edit", exact: true }).first().click();
   await expect(page.getByRole("button", { name: "Update entry" })).toBeVisible();
   await shot(page, info, "11-edit-entry");
@@ -131,7 +184,7 @@ test("records a backdated collection and a twenty-bill batch", async ({ page }, 
   await unsaved.getByRole("button", { name: "Stay on Page" }).click();
   await expect(page.getByText("20 payments", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Review Batch" }).click();
-  await expect(page.getByText("Total LKR 200.00")).toBeVisible();
+  await expect(page.getByRole("alertdialog").getByText("Total LKR 200.00")).toBeVisible();
   await shot(page, info, "12-review-batch");
   const competing = await page.context().newPage();
   await competing.goto("/collections?mode=record&record=collection-sale-2");
@@ -145,7 +198,7 @@ test("records a backdated collection and a twenty-bill batch", async ({ page }, 
   await competing.close();
   await page.getByRole("button", { name: "Confirm & Save Batch" }).click();
   await expect(page.getByRole("alert").filter({ hasText: "Bill 8802: This bill changed" })).toBeVisible();
-  await expect(page.getByText("20 payments", { exact: true })).toBeVisible();
+  await expect(page.getByRole("alertdialog").getByText("20 payments", { exact: true })).toBeVisible();
   await shot(page, info, "13b-stale-balance");
   await page.getByRole("button", { name: "Refresh bill balance" }).click();
   await page.getByRole("button", { name: "Review Batch" }).click();
@@ -156,19 +209,49 @@ test("records a backdated collection and a twenty-bill batch", async ({ page }, 
   await page.getByRole("link", { name: /Reference/ }).click();
   await expect(page.getByRole("heading", { name: "Batch details" })).toBeVisible();
   await expect(page.getByRole("table").filter({ visible: true })).toContainText("Bank transfer");
-  await shot(page, info, "15-payment-history");
-  await page.getByRole("table").getByText("Details", { exact: true }).first().click();
-  await expect(page.getByRole("table").getByText(/Installment 1/).filter({ visible: true }).first()).toBeVisible();
+  await shot(page, info, "15-batch-details");
+  await page.getByRole("table").getByRole("link",{name:/^88\d\d$/}).first().click();
+  await expect(page.getByRole("heading",{name:"Collection details"})).toBeVisible();
+  await expect(page.getByRole("table").getByText(/Installment 1/).first()).toBeVisible();
   await shot(page, info, "15b-batch-payment-allocation");
+  await page.getByRole("link",{name:"Back to Payment History"}).click();
   await page.getByRole("button", { name: /Collection date range/ }).click();
   await expect(page.getByRole("button", { name: "Apply", exact: true })).toBeVisible();
   await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Filters", exact: true }).click();
+  await shot(page, info, "15f-history-filters");
   await page.getByRole("combobox").filter({ hasText: "All methods" }).click();
   await page.getByRole("option", { name: "Bank transfer", exact: true }).click();
   await expect(page).toHaveURL(/method=BANK_TRANSFER/);
+  await expect(page.getByRole("button", { name: "Filters (1)", exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.locator("#toolbar-filter-employee").click();
+  await expect(page.getByRole("option",{name:"Test Collector"})).toBeVisible();
+  await shot(page, info, "15c-searchable-collector");
+  await page.getByRole("option",{name:"Test Collector"}).click();
+  await expect(page).toHaveURL(/employee=collection-collector/);
+  await page.getByRole("textbox",{name:"Search records"}).fill("8802");
+  await expect(page).toHaveURL(/q=8802/);
+  await page.getByRole("button",{name:"Clear All"}).click();
+  await expect(page).not.toHaveURL(/method=|employee=/);
+  await expect(page.getByRole("textbox",{name:"Search records"})).toHaveValue("8802");
+  await shot(page, info, "15d-clear-all");
+  await page.goto("/collections?view=payments&q=8801");
+  await expect(page.getByRole("table")).toContainText("8801");
+  await shot(page, info, "15e-payment-history");
   await page.getByRole("link", { name: "Batch History", exact: true }).click();
   await expect(page.getByRole("table").filter({ visible: true })).toContainText("LKR 200.00");
   await shot(page, info, "16-batch-history");
+  await page.getByRole("textbox", { name: "Search records" }).fill("8802");
+  await expect(page).toHaveURL(/q=8802/);
+  const batchRow = page.getByRole("row").filter({hasText:"LKR 200.00"});
+  await batchRow.focus();
+  await batchRow.press("Enter");
+  await expect(page.getByRole("heading",{name:"Batch details"})).toBeVisible();
+  await expect(page.getByText("LKR 100.00",{exact:true}).first()).toBeVisible();
+  await page.getByRole("link",{name:"Back to Collections"}).click();
+  await expect(page).toHaveURL(/view=batches/);
+  await expect(page).toHaveURL(/q=8802/);
   await page.getByRole("link", { name: "Due & overdue", exact: true }).click();
   await expect(page.getByRole("columnheader", { name: "Next unpaid due" })).toBeVisible();
   await page.getByRole("textbox", { name: "Search records" }).fill("8801");
@@ -200,13 +283,27 @@ async function chooseDuplicate(page: Page, bill: number) {
 
 test("STAFF can choose collectors and use responsive Collections", async ({ page }, info) => {
   test.skip(!fixture || info.project.name !== "mobile", "Covers STAFF and responsive views.");
+  test.setTimeout(100_000);
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.name));
   await signIn(page, "STAFF");
+  const markup = await page.request.get("/collections?mode=record&record=collection-sale-32");
+  expect(markup.ok()).toBe(true);
+  expect(/\b(?:knownInventoryCost|buyingPrice|recordedCost|originalGrossProfit)\b/.test(await markup.text())).toBe(false);
   await page.goto("/collections?mode=record");
   await chooseOption(page, "Collected by", "Test Collector");
   await chooseBill(page, "8832");
   await shot(page, info, "19-staff");
+  await page.goto("/collections?mode=record");
+  await chooseOption(page, "Collected by", "Test Collector");
+  await chooseDate(page, fixture!.day);
+  await chooseBill(page, "8833");
+  await page.getByRole("button",{name:"Full outstanding"}).click();
+  await expect(page.getByText("This payment settles the outstanding balance.")).toBeVisible();
+  await shot(page, info, "19b-final-balance");
+  await page.getByRole("button",{name:"Review Collection"}).click();
+  await page.getByRole("button",{name:"Confirm & Save Collection"}).click();
+  await expect(page.getByRole("status").filter({hasText:"Collection recorded"})).toBeVisible();
   await page.goto("/collections");
   for (const theme of ["light", "dark"]) {
     await page.evaluate(value => localStorage.setItem("theme", value), theme);
@@ -215,6 +312,17 @@ test("STAFF can choose collectors and use responsive Collections", async ({ page
     for (const width of [320, 390, 768, 1024, 1440, 1680]) {
       await page.setViewportSize({ width, height: 880 });
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      if (width < 640) {
+        await expect.poll(async () => (await page.getByRole("textbox", { name: "Search records" }).boundingBox())?.width ?? 0)
+          .toBeGreaterThan(width - 75);
+      }
+      const toggle = page.getByRole("group", { name: "Collections toolbar" }).getByRole("button", { name: "Hide statistics" });
+      const position = await toggle.boundingBox();
+      await toggle.click();
+      await expect(page.getByText("Collectible outstanding")).toHaveCount(0);
+      const show = page.getByRole("button", { name: "Show statistics" });
+      expect(await show.boundingBox()).toEqual(position);
+      await show.click();
       await shot(page, info, `20-overview-${theme}-${width}`);
     }
   }
@@ -266,15 +374,93 @@ test("filters eligible batch bills only when requested and posts across salesmen
   await expect(search).toHaveValue("8801");
   await expect(other).toBeVisible();
   await expect(page.getByRole("row").filter({ hasText: "8801" })).toBeVisible();
+  await expectTableTypography(page.getByRole("table"));
   await expect(page.getByText("Total LKR 10.00", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Review Batch", exact: true }).click();
   await page.getByRole("button", { name: "Confirm & Save Batch", exact: true }).click();
   await expect(page.locator("[data-sonner-toast]").filter({ hasText: "Batch recorded" })).toBeVisible();
 });
 
+test("uses Products navigation and table styling for Collections", async ({ page }, info) => {
+  test.skip(!fixture || info.project.name !== "desktop", "Compares authenticated product and collection directories.");
+  test.setTimeout(70_000);
+  await signIn(page, "ADMIN");
+  await page.goto("/products", { waitUntil: "domcontentloaded" });
+  const productNav = page.getByRole("navigation", { name: "Inventory views" });
+  const activeProduct = productNav.getByRole("link", { name: "Products", exact: true });
+  await expect(activeProduct).toHaveAttribute("aria-current", "page");
+  const tabStyle = (link: Locator) => link.evaluate(element => {
+    const { minHeight, paddingInlineStart, borderBottomWidth, borderBottomColor, fontSize, color, gap } = getComputedStyle(element);
+    return { minHeight, paddingInlineStart, borderBottomWidth, borderBottomColor, fontSize, color, gap };
+  });
+  const productTab = await tabStyle(activeProduct);
+  await expectTableTypography(page.getByRole("table").first());
+  await shot(page, info, "30-products-directory-reference");
+  await page.goto("/products/stock?mode=batch", { waitUntil: "domcontentloaded" });
+  await expect(page.getByRole("heading", { name: "Batch Stock In", exact: true })).toBeVisible();
+  await shot(page, info, "31-batch-stock-in-reference");
+
+  await page.goto("/collections", { waitUntil: "domcontentloaded" });
+  const collectionNav = page.getByRole("navigation", { name: "Collections views" });
+  const overview = collectionNav.getByRole("link", { name: "Overview" });
+  await expect(overview).toHaveAttribute("aria-current", "page");
+  expect(await tabStyle(overview)).toEqual(productTab);
+  await expectTableTypography(page.getByRole("table"));
+  await expect(page.getByRole("checkbox")).toHaveCount(0);
+  await shot(page, info, "32-collections-directory");
+  const search = page.getByRole("textbox", { name: "Search records" });
+  await search.fill("no-matching-bill-for-parity");
+  await expect(page.getByText("No matching payments", { exact: true })).toBeVisible();
+  await shot(page, info, "33-collections-empty");
+  for (const label of ["Due & overdue", "Payment History", "Batch History"]) {
+    const tab = collectionNav.getByRole("link", { name: label, exact: true });
+    await tab.click();
+    await expect(tab).toHaveAttribute("aria-current", "page");
+    await expect(collectionNav.locator('[aria-current="page"]')).toHaveCount(1);
+  }
+  await page.getByRole("link", { name: "Batch Collection", exact: true }).click();
+  await expect(collectionNav.getByRole("link", { name: "Batch History", exact: true })).toHaveAttribute("aria-current", "page");
+  await page.getByRole("link", { name: "Back to Collections", exact: true }).click();
+  await expect(page).toHaveURL(/view=batches/);
+});
+
+test("shares the Sales typography across standard tables", async ({ page }, info) => {
+  test.skip(!fixture || info.project.name !== "desktop", "Compares the authenticated directories using synthetic records.");
+  await signIn(page, "ADMIN");
+  for (const path of ["/sales?q=8801", "/customers", "/sales/new", "/employees", "/collections?view=due",
+    "/collections?view=payments", "/collections?view=batches", "/dashboard", "/sales/collection-sale-1/edit"]) {
+    await page.goto(path);
+    const table = page.getByRole("table").filter({ has: page.locator("tbody td:not([colspan])") }).first();
+    await expectTableTypography(table);
+    if (path.startsWith("/sales?")) {
+      const rowHeight = (await table.locator("tbody tr").first().boundingBox())!.height;
+      expect(rowHeight).toBeLessThanOrEqual(49);
+      await table.getByRole("row").filter({ has: page.getByText("8801", { exact: true }) }).click();
+      const dialog = page.getByRole("dialog");
+      await expectTableTypography(dialog.getByRole("table").filter({ has: page.locator("tbody td") }).first());
+    }
+  }
+  await page.goto("/customers/import");
+  const [chooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    page.getByRole("button", { name: "Choose File", exact: true }).first().click(),
+  ]);
+  await chooser.setFiles({
+    name: "table-typography.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from("Full Name,NIC,Phone,Address\r\nSynthetic Import,200019876543,0777654381,Synthetic address"),
+  });
+  await page.getByRole("button", { name: "Validate & Preview" }).click();
+  await expectTableTypography(page.getByRole("table"));
+  const history = await page.context().newPage();
+  await history.goto("/customers/import/history");
+  await expectTableTypography(history.getByRole("table"));
+});
+
 test("scrolls from the Collections page body with twenty batch entries", async ({ page }, info) => {
   test.skip(!fixture, "Uses synthetic collection fixtures.");
   test.setTimeout(100_000);
+  page.setDefaultTimeout(12_000);
   const mobile = info.project.name === "mobile";
   const viewport = page.viewportSize()!;
   await signIn(page, mobile ? "STAFF" : "ADMIN");
@@ -304,12 +490,12 @@ test("scrolls from the Collections page body with twenty batch entries", async (
 
   await page.setViewportSize({ width: viewport.width, height: 390 });
   for (const query of ["", "?view=due", "?view=payments", "?view=batches", "?mode=record&record=collection-sale-1"]) {
-    await page.goto("/collections" + query);
+    await page.goto("/collections" + query, { waitUntil:"domcontentloaded", timeout:25_000 });
     await expect(shell.getByRole("heading", { name: "Collections", exact: true })).toBeVisible();
     await scrollBody();
   }
 
-  await page.goto("/collections/batch");
+  await page.goto("/collections/batch", { waitUntil:"domcontentloaded", timeout:25_000 });
   await chooseOption(page, "Collected by", "Test Collector");
   await chooseDate(page, fixture!.day);
   for (let bill = fixture!.batchFirst; bill <= fixture!.batchLast; bill++) {

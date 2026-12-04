@@ -69,7 +69,7 @@ export const navigationGroups: readonly NavigationGroup[] = [
         title: "Products",
         href: "/products",
         icon: Package,
-        allowedRoles: ALL_ROLES,
+        allowedRoles: ADMIN_ONLY,
       },
       {
         title: "Employees",

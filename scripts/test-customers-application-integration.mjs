@@ -15,6 +15,7 @@ import { migrateWithHistoricalSettlementFixture } from "./settlement-read-histor
 import { prepareFinancialBrowserFixtures, snapshotFinancialBrowserFixtures, verifyFinancialMutationBrowserRows, verifyRefundBrowserRows } from "./financial-settlement-browser-fixture.mjs";
 import { prepareCollections, verifyCollections } from "./verify-collections.mjs";
 import { verifySaleRestrictions } from "./verify-sale-restrictions.mjs";
+import { verifyProductInventory } from "./verify-product-inventory.mjs";
 
 // PostgreSQL timestamp columns are timezone-less. Keep pg and Prisma version
 // comparisons deterministic on Windows as well as Ubuntu CI.
@@ -389,7 +390,7 @@ async function main() {
   } else {
     await migrateWithHistoricalSettlementFixture(db, testUrl.toString());
   }
-  assert.equal((await db.query(`SELECT count(*)::int AS count FROM "_prisma_migrations" WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL`)).rows[0].count, 29);
+  assert.equal((await db.query(`SELECT count(*)::int AS count FROM "_prisma_migrations" WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL`)).rows[0].count, 32);
   if (freshMigrationCheck) {
     const { rows: [identity] } = await db.query(`
       SELECT to_regclass('public."RefundMovementAttempt"') IS NOT NULL AS attempts,
@@ -397,7 +398,7 @@ async function main() {
         to_regclass('public."RefundMovementIncident"') IS NOT NULL AS incidents
     `);
     assert.deepEqual(identity, { attempts: true, clearance: true, incidents: true });
-    console.log("PASS fresh PostgreSQL installation of all 29 migrations");
+    console.log("PASS fresh PostgreSQL installation of all 32 migrations");
     return;
   }
 
@@ -424,7 +425,11 @@ async function main() {
   const registrationDev = registrationReview && process.argv.includes("--sale-registration-dev");
   const collectionsReview = process.argv.includes("--collections-review");
   const collectionsDev = collectionsReview && process.argv.includes("--collections-dev");
-  const devReview = registrationDev || collectionsDev;
+  const inventoryReview = process.argv.includes("--inventory-review");
+  const inventorySafety = process.argv.includes("--inventory-safety");
+  const returnInventorySafety = process.argv.includes("--return-inventory-safety");
+  const inventoryDev = inventoryReview && process.argv.includes("--inventory-dev");
+  const devReview = registrationDev || collectionsDev || inventoryDev;
   const startProgram = process.execPath;
   function startNext(mode) {
     const args = ["node_modules/next/dist/bin/next", mode, "-H", "127.0.0.1", "-p", String(port)];
@@ -437,7 +442,7 @@ async function main() {
         IMPORT_SIGNING_SECRET: importSecret,
         AUTH_TRUST_HOST: "true",
         NODE_ENV: mode === "dev" ? "development" : "production",
-        REFUND_CASH_COMMANDS_ENABLED: registrationReview || collectionsReview ? "false" : "true",
+        REFUND_CASH_COMMANDS_ENABLED: registrationReview || collectionsReview || inventoryReview || returnInventorySafety ? "false" : "true",
         ...(mode === "dev" ? { ISDC_ISOLATED_RETURNS_REVIEW: "1" } : {}),
       },
       stdio: ["ignore", "pipe", "pipe"],
@@ -503,8 +508,192 @@ async function main() {
   assert.equal((await signIn(disabledEmployeeName, password)).jar.values.has("authjs.session-token"), false);
 
   const manifest = devReview ? null : await actionManifest();
+  async function overlapInventoryWrites({ triggerTable, field, target, first, second }) {
+    const blocker = new Client({ connectionString: testUrl.toString() });
+    await blocker.connect();
+    const pending = [];
+    const waitFor = async (sql) => {
+      const deadline = Date.now() + 4_000;
+      do {
+        if ((await db.query(sql)).rows[0].ready) return;
+        await new Promise(resolve => setTimeout(resolve, 25));
+      } while (Date.now() < deadline);
+      throw new Error("The expected PostgreSQL transaction did not reach its lock.");
+    };
+    try {
+      await db.query(`CREATE FUNCTION inventory_test_gate() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          IF NEW.id=TG_ARGV[0] THEN PERFORM pg_advisory_xact_lock(7112,333); END IF;
+          RETURN NEW;
+        END $$;
+        CREATE TRIGGER inventory_test_gate AFTER UPDATE OF "${field}" ON "${triggerTable}"
+          FOR EACH ROW EXECUTE FUNCTION inventory_test_gate('${target.replaceAll("'", "''")}')`);
+      await blocker.query("BEGIN; SELECT pg_advisory_xact_lock(7112,333)");
+      pending.push(first());
+      await waitFor(`SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory'
+        AND classid=7112 AND objid=333 AND NOT granted) ready`);
+      pending.push(second());
+      await waitFor(`SELECT EXISTS(SELECT 1 FROM pg_locks waiting
+        JOIN pg_stat_activity activity ON waiting.pid=ANY(pg_blocking_pids(activity.pid))
+        WHERE waiting.locktype='advisory' AND waiting.classid=7112 AND waiting.objid=333
+        AND NOT waiting.granted) ready`);
+      await blocker.query("COMMIT");
+      return await Promise.all(pending);
+    } finally {
+      await blocker.end();
+      await Promise.allSettled(pending);
+      await db.query(`DROP TRIGGER IF EXISTS inventory_test_gate ON "${triggerTable}"; DROP FUNCTION IF EXISTS inventory_test_gate();`);
+    }
+  }
+  if (inventoryReview) {
+    async function lifecycleSafety({ table, target, stockTable, stockId, firstSale, sale, deactivate }) {
+      const results = await overlapInventoryWrites({
+        triggerTable: firstSale ? stockTable : table, field: firstSale ? "stockQuantity" : "isActive",
+        target: firstSale ? stockId : target, first: firstSale ? sale : deactivate, second: firstSale ? deactivate : sale,
+      });
+      if (!firstSale) return results.reverse();
+      if (results[1].value.success) return results;
+      // The sale may change the stock row version while deactivation is waiting.
+      assert.match(results[1].value.error, /changed|refresh/i);
+      return [results[0], await deactivate()];
+    }
+    startStage("Authenticated Products and Inventory workflows", 235_000);
+    async function restoreCostExample(bill) {
+      const action = async (name, input, jar = adminLogin.jar) => {
+        const { response, value } = await callAction(manifest, "src/app/(app)/sales/management-actions.ts", name, [input], jar);
+        assert.equal(response.status, 200, name);
+        assert.equal(value.success, true, `${name}: ${JSON.stringify(value)}`);
+        return value;
+      };
+      const { rows: [sale] } = await db.query(`SELECT s.id,s."updatedAt",i.id AS "saleItemId"
+        FROM "Sale" s JOIN "SaleItem" i ON i."saleId"=s.id WHERE s."billNumber"=$1`, [bill]);
+      const cancellation = await action("requestSaleCancellation", {saleId:sale.id, reason:"Synthetic valuation verification",
+        originalUpdatedAt:sale.updatedAt.toISOString()});
+      const scope = {saleId:sale.id,cancellationId:cancellation.cancellationId};
+      const version = async () => (await db.query(`SELECT "updatedAt" FROM "SaleCancellation" WHERE id=$1`,
+        [scope.cancellationId])).rows[0].updatedAt.toISOString();
+      for (const name of ["approveSaleCancellation","beginSaleCancellationSettlement"]) {
+        await action(name, {...scope, originalUpdatedAt: await version()});
+      }
+      const state = {...scope,expectedCancellationUpdatedAt:await version()};
+      const draft = await action("createDraftSaleReturnPlan",{...state,saleItemId:sale.saleItemId,type:"RETURN_EXPECTED",quantity:3,idempotencyKey:randomUUID()});
+      const { rows: [review] } = await db.query(`SELECT "updatedAt" FROM "SaleReturnPlanItem" WHERE id=$1`,[draft.planId]);
+      await action("confirmSaleReturnPlan",{...state,planId:draft.planId,expectedPlanUpdatedAt:review.updatedAt.toISOString()});
+      const receipt = await action("recordSaleReturnReceipt",{...state,items:[{saleItemId:sale.saleItemId,quantity:3}],idempotencyKey:randomUUID()});
+      const { rows: [received] } = await db.query(`SELECT id FROM "SaleReturnReceiptItem" WHERE "receiptId"=$1`,[receipt.receiptId]);
+      const inspection = await action("recordSaleReturnInspection",{...state,idempotencyKey:randomUUID(),
+        items:[1,2].map(quantity => ({receiptItemId:received.id,quantity,outcome:"RESTOCKABLE",conditionFinding:"Synthetic undamaged goods"}))});
+      const { rows: inspected } = await db.query(`SELECT id,quantity FROM "SaleReturnInspectionItem" WHERE "inspectionId"=$1 ORDER BY quantity`,[inspection.inspectionId]);
+      for (const item of inspected) {
+        const disposition = await action("confirmInspectedSaleReturnDisposition",{...state,inspectionItemId:item.id,idempotencyKey:randomUUID()});
+        const staffApproval = item.quantity === 1;
+        const restored = await action("restoreSaleReturnStock",{...state,dispositionIds:[disposition.dispositionId],idempotencyKey:randomUUID(),
+          reason:"Synthetic original-cost restoration", ...(staffApproval ? {adminPassword:password} : {})},
+        staffApproval ? staffLogin.jar : adminLogin.jar);
+        assert.equal(Object.hasOwn(restored, "movementCost"), false);
+        const { rows: [movement] } = await db.query(`SELECT "movementCost"::text AS cost FROM "InventoryMovement" WHERE id=$1`,[restored.movementIds[0]]);
+        assert.equal(movement.cost, item.quantity === 1 ? "88333.33" : "176666.67");
+      }
+      const staffReturns = await request(`/sales/${sale.id}/cancel`, {}, staffLogin.jar);
+      assert.equal(staffReturns.status, 200);
+      assert.equal(/\b(?:movementCost|purchaseUnitCost|knownInventoryCost|originalGrossProfit)\b/.test(await staffReturns.text()), false);
+      console.log("PASS authenticated original-cost restoration in two commits (88333.33 and 176666.67)");
+    }
+    if (!inventoryDev) await verifyProductInventory({ db, admin: adminLogin.jar, staff: staffLogin.jar,
+      actions: (name, args, jar) => callAction(manifest, "src/app/(app)/products/actions.ts", name, args, jar),
+      prepareSale: async (productId, productBrandId, quantity, unitPrice = "800") => {
+        const fixture = await verifiedSaleForm(manifest, staffLogin.jar, { items: [{ productId, productBrandId, quantity, unitPrice }],
+          advancePayment: String(Number(unitPrice) * quantity), monthlyInstallmentAmount: "0" });
+        return { bill: fixture.billNumber, post: () => callAction(manifest, "src/app/(app)/sales/actions.ts",
+          "createSaleRegistration", [{}, fixture.form], staffLogin.jar) };
+      },
+      fetchExport: (path, jar) => request(path, {}, jar), day: "2024-02-01",
+      restoreCostExample,
+      readSale: id => callAction(manifest, "src/app/(app)/sales/actions.ts", "getRecentSaleDetails", [id], staffLogin.jar),
+      lifecycleSafety: inventorySafety ? lifecycleSafety : undefined });
+    if (!inventoryDev && process.argv.includes("--inventory-backend-only")) {
+      assert.equal(pgOverlapWarnings, 0);
+      finishStages();
+      return;
+    }
+    await db.query(`INSERT INTO "Brand"(id,name,"updatedAt") VALUES
+      ('visual-inventory-brand-a','Visual Brand A',NOW()),('visual-inventory-brand-b','Visual Brand B',NOW());
+      INSERT INTO "ProductCategory"(id,name,"updatedAt") VALUES ('visual-inventory-category','Visual Category',NOW());
+      INSERT INTO "Product"(id,name,"categoryId",price,"stockQuantity","lowStockThreshold","updatedAt")
+      SELECT 'visual-inventory-'||n,'Visual Item '||lpad(n::text,2,'0'),'visual-inventory-category',1000,
+        CASE WHEN n=22 THEN 0 ELSE 4 END, CASE WHEN n=21 THEN 4 ELSE 0 END,NOW() FROM generate_series(1,22) n;`);
+    if (inventoryDev) {
+      await db.query(`
+        WITH reviewed AS (
+          INSERT INTO "InventoryCommand"(id,"actorId",key,digest,kind,result)
+          SELECT 'dev-cost-'||p.id,$1,gen_random_uuid(),'synthetic','COST_INITIALIZATION',
+            jsonb_build_object('productId',p.id,'initialization',
+              jsonb_build_object('stock',p."stockQuantity",'previousKnownCost',0,'resultingKnownCost',p."stockQuantity"*650))
+          FROM "Product" p WHERE p.id LIKE 'visual-inventory-%' AND p."stockQuantity">0
+          RETURNING result
+        )
+        UPDATE "Product" p SET "knownInventoryCost"=p."stockQuantity"*650, "inventoryCostKnown"=true
+        FROM reviewed WHERE p.id=reviewed.result->>'productId'
+      `, [adminId]);
+    } else if (!inventorySafety) {
+      const fixtures = await db.query(`SELECT id,"updatedAt" FROM "Product" WHERE id LIKE 'visual-inventory-%' AND "stockQuantity" > 0 ORDER BY id`);
+      for (const { id, updatedAt } of fixtures.rows) {
+        const initialized = await callAction(manifest, "src/app/(app)/products/actions.ts", "saveInventory", [{
+          kind: "COST_INITIALIZATION", key: randomUUID(), productId: id, variantId: null, stock: 4,
+          version: updatedAt.toISOString(), declaredCost: "650", reason: "Synthetic opening cost evidence", attested: true,
+        }], adminLogin.jar);
+        assert.equal(initialized.value.success, true, JSON.stringify(initialized.value));
+      }
+    }
+    if (inventorySafety) await db.query(`UPDATE "Product" SET "isActive"=false WHERE id='visual-inventory-22'`);
+    const inventorySnapshot = async () => (await db.query(`SELECT
+      (SELECT jsonb_agg(to_jsonb(p) ORDER BY id) FROM "Product" p) products,
+      (SELECT jsonb_agg(to_jsonb(v) ORDER BY id) FROM "ProductBrand" v) variants,
+      (SELECT jsonb_agg(to_jsonb(m) ORDER BY id) FROM "InventoryMovement" m) movements,
+      (SELECT jsonb_agg(to_jsonb(c) ORDER BY id) FROM "InventoryCommand" c) commands,
+      (SELECT jsonb_agg(to_jsonb(b) ORDER BY id) FROM "Brand" b) brands,
+      (SELECT jsonb_agg(to_jsonb(c) ORDER BY id) FROM "ProductCategory" c) categories`)).rows[0];
+    const beforeUploads = inventorySafety ? await inventorySnapshot() : null;
+    const inventoryConsistency = process.argv.includes("--inventory-consistency");
+    const inventoryPolish = process.argv.includes("--inventory-final-polish");
+    if (inventoryPolish) await db.query(`
+      INSERT INTO "Product"(id,name,price,"stockQuantity","categoryId","updatedAt")
+      VALUES ('polish-washer','Visual Washer',700,99,'visual-inventory-category',NOW());
+      INSERT INTO "ProductBrand"(id,"productId","brandId",price,"stockQuantity","lowStockThreshold","isActive","updatedAt")
+      VALUES ('polish-variant-a','polish-washer','visual-inventory-brand-a',750,3,3,true,NOW()),
+        ('polish-variant-b','polish-washer','visual-inventory-brand-b',950,7,0,false,NOW());
+    `);
+    const costReview = process.argv.includes("--inventory-cost-review");
+    const contextualReview = process.argv.includes("--inventory-contextual-review");
+    if (costReview) await db.query(`INSERT INTO "Product"(id,name,price,"stockQuantity","updatedAt")
+      VALUES ('visual-inventory-legacy','Visual Unknown Cost',75000,12,now())`);
+    const costReviewBill = costReview && !inventoryDev ? (await db.query(`
+      SELECT s."billNumber" FROM "Sale" s JOIN "SaleItem" i ON i."saleId"=s.id
+      WHERE i."productName"='Competing Sales Item' ORDER BY s.id LIMIT 1
+    `)).rows[0]?.billNumber : undefined;
+    const inventoryRegression = process.argv.includes("--inventory-core-regression");
+    const inventoryArtifacts = contextualReview ? "products-cost-ui-consistency" : costReview ? "products-cost-pricing" : inventoryPolish ? "products-final-polish" : inventoryConsistency ? "products-ui-consistency" : inventoryRegression ? "products-core-regression" :
+      process.argv.includes("--inventory-visual") ? "products-visual-refinement" : "products-inventory-management";
+    const artifacts = inventorySafety ? "inventory-targeted-safety" : inventoryArtifacts + "/" + (inventoryDev ? "development" : "production");
+    const inventorySpec = contextualReview ? "products-contextual-actions.spec.ts" : inventoryPolish ? "products-final-polish.spec.ts" : inventoryConsistency ? "products-ui-consistency.spec.ts" : inventorySafety ? "inventory-malformed.spec.ts" : "product-inventory.spec.ts";
+    execFileSync(process.execPath, ["node_modules/@playwright/test/cli.js", "test", inventorySpec, "--output", `test-results/${artifacts}`], {
+      env: { ...process.env, RETURNS_E2E_ORIGIN: origin, RETURNS_E2E_ADMIN: adminName, RETURNS_E2E_STAFF: staffName,
+        RETURNS_E2E_PASSWORD: password, INVENTORY_E2E: "1", INVENTORY_DEV_MODE: String(inventoryDev),
+        INVENTORY_REGRESSION: inventoryRegression ? "1" : "", INVENTORY_COST_REVIEW: costReview ? "1" : "",
+        INVENTORY_COST_REVIEW_BILL: costReviewBill ?? "", PLAYWRIGHT_HTML_OUTPUT_DIR: `playwright-report/${artifacts}` },
+      stdio: "inherit", timeout: 195_000,
+    });
+    if (beforeUploads) assert.deepEqual(await inventorySnapshot(), beforeUploads);
+    assert.equal(pgOverlapWarnings, 0);
+    assert.equal(reactKeyWarnings, 0);
+    finishStages();
+    return;
+  }
   if (registrationReview) {
-    startStage("Authenticated sale registration browser and validation", 170_000);
+    const visibilityReview = process.argv.includes("--sale-visibility-review");
+    const selectionReview = visibilityReview || process.argv.includes("--sale-selection-review");
+    const selectionBefore = process.argv.includes("--sale-selection-before");
+    startStage("Authenticated sale registration browser and validation", 310_000);
     await db.query(`INSERT INTO "ProductCategory" (id,name,"updatedAt") VALUES ('registration-category','Registration category',NOW());
       INSERT INTO "Product" (id,name,price,"stockQuantity","isActive","categoryId","updatedAt") VALUES
         ('registration-product','Registration Product',1000,10,true,'registration-category',NOW());
@@ -513,6 +702,33 @@ async function main() {
       INSERT INTO "ProductBrand" (id,"productId","brandId",price,"stockQuantity","isActive","updatedAt") VALUES
         ('registration-product-brand','registration-product','registration-brand',1000,10,true,NOW()),
         ('registration-product-brand-alt','registration-product','registration-brand-alt',1100,10,true,NOW());`);
+    if (selectionReview) {
+      await db.query(`WITH initialization AS (
+        INSERT INTO "InventoryCommand" (id,"actorId",key,digest,kind,result)
+        VALUES ('selection-cost-fixture',$1,gen_random_uuid(),repeat('0',64),'COST_INITIALIZATION',
+          '{"productId":"registration-product","initialization":{"variantId":"registration-product-brand","stock":10,"previousKnownCost":"0.00","resultingKnownCost":"13000.00","basis":"UNIT_COST","declaredCost":"1300.00","reason":"Synthetic selector test cost"}}'::jsonb)
+        RETURNING id
+      )
+      UPDATE "ProductBrand" SET "knownInventoryCost"=13000,"inventoryCostKnown"=true
+      FROM initialization WHERE "ProductBrand".id='registration-product-brand'`, [adminId]);
+      await db.query(`
+      INSERT INTO "ProductCategory" (id,name,"isActive","updatedAt") VALUES
+        ('selection-category-old','Selection archived category',false,NOW()), ('selection-category-other','Selection other category',true,NOW());
+      INSERT INTO "Brand" (id,name,"isActive","updatedAt") VALUES
+        ('selection-brand-inactive','Selection inactive brand',false,NOW()), ('selection-brand-disabled-variant','Selection disabled variant brand',true,NOW());
+      INSERT INTO "Product" (id,name,price,"stockQuantity","isActive","categoryId","updatedAt") VALUES
+        ('selection-single','Selection Single',7500,99,true,'selection-category-old',NOW()),
+        ('selection-uncategorized','Selection Uncategorized',500,4,true,NULL,NOW()),
+        ('selection-unbranded','Selection Unbranded',600,3,true,'registration-category',NOW()),
+        ('selection-inactive','Selection Inactive Product',500,10,false,'selection-category-other',NOW()),
+        ('selection-out','Selection Out of Stock',500,0,true,'selection-category-other',NOW()),
+        ('selection-legacy','Selection Ineligible Parent',500,15,true,'selection-category-other',NOW());
+      INSERT INTO "ProductBrand" (id,"productId","brandId",price,"stockQuantity","isActive","updatedAt") VALUES
+        ('selection-single-variant','selection-single','registration-brand',1500,5,true,NOW()),
+        ('selection-single-no-stock','selection-single','registration-brand-alt',1900,0,true,NOW()),
+        ('selection-legacy-inactive-brand','selection-legacy','selection-brand-inactive',600,5,true,NOW()),
+        ('selection-legacy-inactive-variant','selection-legacy','selection-brand-disabled-variant',700,5,false,NOW());`);
+    }
     if (!registrationDev) {
       const items = [{ productId: "registration-product", productBrandId: "registration-product-brand", quantity: 1, unitPrice: "1000" }];
       const fixture = await verifiedSaleForm(manifest, staffLogin.jar, { items });
@@ -530,13 +746,41 @@ async function main() {
       fixture.form.set("verificationToken", adminFixture.form.get("verificationToken"));
       assert.equal((await register(fixture.form)).value.error, "verification");
       assert.equal((await db.query('SELECT id FROM "Sale" WHERE "billNumber"=$1', [fixture.billNumber])).rowCount, 0);
+      if (selectionReview) {
+        const catalogue = (name, args, jar) => callAction(manifest, "src/app/(app)/sales/catalogue-actions.ts", name, args, jar);
+        const item = ["registration-product", "registration-brand"];
+        const staffStock = await catalogue("resolveSaleProduct", item, staffLogin.jar);
+        assert.equal(staffStock.value.stock.price, "1000.00");
+        assert.equal(staffStock.value.stock.variantId, "registration-product-brand");
+        assert.doesNotMatch(JSON.stringify(staffStock.value), /averageCost|knownInventoryCost|buyingPrice|buyingReference|grossProfit/);
+        const adminStock = await catalogue("resolveSaleProduct", item, adminLogin.jar);
+        assert.equal(adminStock.value.stock.averageCost, "1300.000000");
+        assert.equal((await catalogue("resolveSaleProduct", item)).value, null);
+        const brands = await catalogue("searchSaleCatalogue", ["brand", "Selection"], staffLogin.jar);
+        assert.deepEqual(brands.value, []);
+        const stale = await verifiedSaleForm(manifest, staffLogin.jar, {
+          items: [{ productId: "registration-product", productBrandId: "registration-product-brand", quantity: 11, unitPrice: "1000" }],
+        });
+        stale.form.set("salesEmployeeId", registrationEmployees[0]);
+        assert.equal((await register(stale.form)).value.error, "stock");
+        assert.equal((await db.query('SELECT id FROM "Sale" WHERE "billNumber"=$1', [stale.billNumber])).rowCount, 0);
+      }
     }
-    const artifacts = registrationDev ? "new-sale-registration-dev" : "new-sale-registration-fixes";
+    const artifacts = visibilityReview ? "sale-product-visibility/" + (registrationDev ? "development" : "production")
+      : selectionBefore ? "sales-product-selection/before"
+      : selectionReview ? "sales-product-selection/" + (registrationDev ? "development" : "production")
+      : registrationDev ? "new-sale-registration-dev" : "new-sale-registration-fixes";
     execFileSync(process.execPath, ["node_modules/@playwright/test/cli.js", "test", "new-sale-registration.spec.ts", "--output", `test-results/${artifacts}`], {
       env: { ...process.env, RETURNS_E2E_ORIGIN: origin, RETURNS_E2E_ADMIN: adminName, RETURNS_E2E_STAFF: staffName,
-        RETURNS_E2E_PASSWORD: password, SALE_REGISTRATION_E2E: "1", PLAYWRIGHT_HTML_OUTPUT_DIR: `playwright-report/${artifacts}` },
-      stdio: "inherit", timeout: 145_000,
+        RETURNS_E2E_PASSWORD: password, SALE_REGISTRATION_E2E: "1", SALE_SELECTION_BEFORE: selectionBefore ? "1" : "",
+        SALE_SELECTION_E2E: selectionReview ? "1" : "", SALE_VISIBILITY_E2E: visibilityReview ? "1" : "",
+        PLAYWRIGHT_HTML_OUTPUT_DIR: `playwright-report/${artifacts}` },
+      stdio: "inherit", timeout: 270_000,
     });
+    if (selectionBefore) {
+      finishStages();
+      return;
+    }
     const { rows } = await db.query(`SELECT s."billNumber",s."salesEmployeeId",s.status,count(i.id)::int AS installments
       FROM "Sale" s LEFT JOIN "Installment" i ON i."saleId"=s.id WHERE s."billNumber" IN ('9191','9192') GROUP BY s.id ORDER BY s."billNumber"`);
     assert.deepEqual(rows, [
@@ -550,6 +794,20 @@ async function main() {
     assert.deepEqual(recorded.rows, [adminId, staffId].map(actorUserId => ({
       actorUserId, area: "South route", guarantorDetails: "Synthetic guarantor",
     })));
+    if (selectionReview) {
+      const items = await db.query(`SELECT i."productId", i."productBrandId", i."unitPrice"::text, i.quantity
+        FROM "SaleItem" i JOIN "Sale" s ON s.id=i."saleId" WHERE s."billNumber" IN ('9191','9192') ORDER BY s."billNumber"`);
+      assert.deepEqual(items.rows, [0, 1].map(() => ({
+        productId: "registration-product", productBrandId: "registration-product-brand", unitPrice: "1200.00", quantity: 1,
+      })));
+      const pools = await db.query(`SELECT id,"stockQuantity","knownInventoryCost"::text
+        FROM "ProductBrand" WHERE id IN ('registration-product-brand','registration-product-brand-alt') ORDER BY id`);
+      assert.deepEqual(pools.rows, [
+        { id: "registration-product-brand", stockQuantity: 8, knownInventoryCost: "10400.00" },
+        { id: "registration-product-brand-alt", stockQuantity: 10, knownInventoryCost: "0.00" },
+      ]);
+      console.log("PASS pooled cost, negotiated selling price, exact variant identity and untouched alternate variant");
+    }
     assert.equal(pgOverlapWarnings, 0);
     assert.equal(reactKeyWarnings, 0);
     assert.equal(cryptoPrerenderWarnings, 0);
@@ -595,10 +853,14 @@ async function main() {
     await db.query(`UPDATE "Sale" SET "salesEmployeeId"=NULL WHERE id='collection-sale-37';
       UPDATE "Sale" SET status='PAID' WHERE id='collection-sale-36';
       UPDATE "Sale" SET "collectionSuspendedAt"=NOW() WHERE id='collection-sale-34';`);
-    const collectionArtifacts = collectionsDev ? "batch-sales-filter-dev" : process.argv.includes("--batch-sales-filter") ? "batch-sales-filter-production" : process.argv.includes("--restrictions-collections-regression") ? "restrictions-collections-regression" : process.argv.includes("--collections-visual-refinement")
+    const finalCollectionsPolish = process.argv.includes("--collections-final-polish");
+    const premiumCollections = finalCollectionsPolish || process.argv.includes("--collections-premium-review");
+    const collectionArtifacts = finalCollectionsPolish ? "collections-final-ui-polish/" + (collectionsDev ? "development" : "production")
+      : premiumCollections ? "collections-visual-refinement/current/" + (collectionsDev ? "development" : "production")
+      : collectionsDev ? "batch-sales-filter-dev" : process.argv.includes("--batch-sales-filter") ? "batch-sales-filter-production" : process.argv.includes("--restrictions-collections-regression") ? "restrictions-collections-regression" : process.argv.includes("--collections-visual-refinement")
       ? "collections-visual-refinement/after" : "collections-management";
     execFileSync(process.execPath, ["node_modules/@playwright/test/cli.js", "test", "collections.spec.ts", "--output", `test-results/${collectionArtifacts}`,
-      ...(collectionsDev ? ["--grep", "filters eligible batch bills|scrolls from the Collections page body"] : [])], {
+      ...(collectionsDev ? ["--grep", "filters eligible batch bills|scrolls from the Collections page body" + (premiumCollections ? "|STAFF can choose collectors|uses Products navigation" : "")] : [])], {
       env: { ...process.env, RETURNS_E2E_ORIGIN: origin, RETURNS_E2E_ADMIN: adminName, RETURNS_E2E_STAFF: staffName,
         RETURNS_E2E_PASSWORD: password, COLLECTIONS_E2E: JSON.stringify(fixture), PLAYWRIGHT_HTML_OUTPUT_DIR: `playwright-report/${collectionArtifacts}` },
       stdio: "inherit", timeout: 180_000,
@@ -609,6 +871,15 @@ async function main() {
     assert.deepEqual(attribution.rows, [adminId, staffId].sort().map(user => ({
       salesEmployeeId: "collection-salesperson", collectedById: fixture.collector, enteredByUserId: user,
     })));
+    if (premiumCollections) {
+      const settlement = await db.query(`SELECT s.status, p.amount::text, p."collectedById", b."enteredByUserId",
+        (SELECT array_agg(a.amount::text ORDER BY i."installmentNumber")
+          FROM "PaymentAllocation" a JOIN "Installment" i ON i.id=a."installmentId" WHERE a."paymentId"=p.id) AS allocations
+        FROM "Sale" s JOIN "Payment" p ON p."saleId"=s.id JOIN "CollectionBatch" b ON b.id=p."collectionBatchId"
+        WHERE s.id='collection-sale-33' AND p.status='POSTED'`);
+      assert.deepEqual(settlement.rows,[{status:"PAID",amount:"70000.00",collectedById:fixture.collector,enteredByUserId:staffId,
+        allocations:["20000.00","20000.00","20000.00","10000.00"]}]);
+    }
     if (!collectionsDev) {
       const grouped = await db.query(`
         SELECT b.kind, count(*)::int AS count, sum(p.amount)::text AS amount,
@@ -802,6 +1073,13 @@ async function main() {
     [productBrandId, brandedProductId, brandId],
   );
 
+  const [costFixture] = (await db.query(`SELECT "updatedAt" FROM "Product" WHERE id=$1`, [standardProductId])).rows;
+  const costInitialization = await callAction(manifest, "src/app/(app)/products/actions.ts", "saveInventory", [{
+    kind: "COST_INITIALIZATION", key: randomUUID(), productId: standardProductId, variantId: null,
+    stock: 5, version: costFixture.updatedAt.toISOString(), declaredCost: "700.01",
+    reason: "Reviewed synthetic return cost fixture", attested: true,
+  }], adminLogin.jar);
+  assert.equal(costInitialization.value.success, true);
   const staffSale = await verifiedSaleForm(manifest, staffLogin.jar, {
     items: [
       { productId: standardProductId, productBrandId: null, quantity: 2, unitPrice: "1250.25" },
@@ -827,6 +1105,19 @@ async function main() {
     )
   ).rows[0];
   assert.ok(persistedSale);
+  for (const [role, jar] of [["ADMIN", adminLogin.jar], ["STAFF", staffLogin.jar]]) {
+    const details = await callAction(manifest, "src/app/(app)/sales/actions.ts", "getRecentSaleDetails", [persistedSale.id], jar);
+    assert.equal(details.value.success, true);
+    const line = details.value.sale.items.find(item => item.productName === "Standard Product");
+    assert.ok(line);
+    if (role === "ADMIN") {
+      assert.equal(line.recordedCost, "1400.02");
+      assert.equal(line.originalGrossProfit, "1100.48");
+    } else {
+      assert.equal(Object.hasOwn(line, "recordedCost"), false);
+      assert.equal(Object.hasOwn(line, "originalGrossProfit"), false);
+    }
+  }
   assert.equal(String(persistedSale.totalAmount), "3001.00");
   assert.equal(String(persistedSale.advancePayment), "500.50");
   assert.equal(persistedSale.snapshot_name, staffSale.entered.fullName);
@@ -1392,6 +1683,13 @@ async function main() {
     await db.query(`INSERT INTO "Sale" (id,"billNumber","customerId","totalAmount","advancePayment",status,"updatedAt") VALUES ($1,$2,$3,1000,100,'ACTIVE',NOW())`, [id, billNumber, persistedSale.customerId]);
     return (await db.query(`SELECT id,"updatedAt" FROM "Sale" WHERE id=$1`, [id])).rows[0];
   }
+  const restoredCostEvidence = (await db.query(`SELECT "costBasis","movementCost"::text,quantity FROM "InventoryMovement"
+    WHERE "returnDispositionId"=ANY($1::text[]) AND "productId"=$2`, [dispositions,standardProductId])).rows;
+  assert.ok(restoredCostEvidence.length > 0);
+  for (const row of restoredCostEvidence) {
+    assert.equal(row.costBasis, "ORIGINAL_SALE");
+    assert.equal(row.movementCost, row.quantity === 1 ? "700.01" : "1400.02");
+  }
   const historical = await insertCancellationTestSale("historical-no-issue");
   const historicalItem = unique("historical-item");
   await db.query(`INSERT INTO "SaleItem" (id,"saleId","productId","productBrandId","productName",quantity,"unitPrice","lineTotal") VALUES ($1,$2,$3,$4,'Historical branded item',1,1000,1000)`, [historicalItem, historical.id, brandedProductId, productBrandId]);
@@ -1780,13 +2078,6 @@ async function main() {
     assert.equal((await db.query(`SELECT count(*)::int AS n FROM "InventoryMovement" WHERE "saleId"=$1 AND type='RETURN_RESTOCK'`, [mixedSale.id])).rows[0].n, 0);
     assert.equal((await db.query(`SELECT count(*)::int AS n FROM "AuditLog" WHERE action='SALE_RETURN_STOCK_RESTORED' AND "afterData"->>'saleId'=$1`, [mixedSale.id])).rows[0].n, 0);
   }
-  await db.query(`UPDATE "ProductBrand" SET "isActive"=false WHERE id=$1`, [returnProductBrandBId]);
-  try {
-    assert.equal((await restore(mixedRestoreInput)).value.code, "INACTIVE_DESTINATION");
-    await assertNoRestoration();
-  } finally {
-    await db.query(`UPDATE "ProductBrand" SET "isActive"=true WHERE id=$1`, [returnProductBrandBId]);
-  }
   await assert.rejects(
     db.query(`DELETE FROM "ProductBrand" WHERE id=$1`, [returnProductBrandAId]),
     { code: "23503" },
@@ -1814,9 +2105,90 @@ async function main() {
   } finally {
     await db.query(`DROP TRIGGER reject_branded_return_movement ON "InventoryMovement"; DROP FUNCTION reject_branded_return_movement();`);
   }
+  await db.query(`UPDATE "ProductBrand" SET "isActive"=false WHERE id=$1`, [returnProductBrandBId]);
+  await db.query(`UPDATE "Product" SET "isActive"=false WHERE id=$1`, [returnBaseProductId]);
   assert.equal(mixedDispositionIds.length, 4);
   const batchA = { ...mixedRestoreInput, dispositionIds: mixedDispositionIds.slice(0, 3) };
   const batchB = { ...mixedRestoreInput, dispositionIds: mixedDispositionIds.slice(1), idempotencyKey: unique("overlapping-restoration") };
+  if (returnInventorySafety) {
+    const dispositions = (await db.query(`SELECT id,quantity,"originalProductId" AS "productId","originalProductBrandId" AS "variantId"
+      FROM "SaleReturnDisposition" WHERE id=ANY($1::text[]) ORDER BY id`, [mixedDispositionIds])).rows;
+    const targets = [
+      [dispositions.find(row => row.variantId === returnProductBrandAId), "IN", false],
+      [dispositions.filter(row => row.variantId === returnProductBrandAId)[1], "OUT", false],
+      [dispositions.find(row => row.variantId === returnProductBrandBId), "OUT", false],
+      [dispositions.find(row => !row.variantId), "IN", true],
+    ];
+    const stock = async (table, id) => (await db.query(`SELECT "stockQuantity","isActive" FROM "${table}" WHERE id=$1`, [id])).rows[0];
+    const adjust = async (row, direction, reviewed) => {
+      const table = row.variantId ? "ProductBrand" : "Product";
+      const [current] = (await db.query(`SELECT "updatedAt" FROM "${table}" WHERE id=$1`, [row.variantId ?? row.productId])).rows;
+      return callAction(manifest, "src/app/(app)/products/actions.ts", "saveInventory", [{
+      kind: "ADJUSTMENT", key: randomUUID(), direction, reason: "Physical count correction", notes: "Synthetic concurrent adjustment",
+      day: "2024-02-01", entries: [{ productId: row.productId, variantId: row.variantId, stock: reviewed, version:current.updatedAt.toISOString(), correctionBasis:"UNKNOWN", quantity: "1" }],
+    }], adminLogin.jar);
+    };
+    for (const [row, direction, restoreFirst] of targets) {
+      assert.ok(row);
+      const table = row.variantId ? "ProductBrand" : "Product";
+      const id = row.variantId ?? row.productId;
+      const before = await stock(table, id);
+      const input = { ...mixedRestoreInput, dispositionIds: [row.id], idempotencyKey: randomUUID() };
+      const arrangement = () => restore(input);
+      const correction = () => adjust(row, direction, before.stockQuantity);
+      const results = await overlapInventoryWrites({ triggerTable: table, field: "stockQuantity", target: id,
+        first: restoreFirst ? arrangement : correction, second: restoreFirst ? correction : arrangement });
+      const [restored, adjusted] = restoreFirst ? results : results.reverse();
+      assert.equal(restored.response.status, 200);
+      assert.equal(adjusted.response.status, 200);
+      assert.equal(restored.value.success, true, JSON.stringify(restored.value));
+      assert.equal(restored.value.restoredQuantity, row.quantity);
+      const offset = restoreFirst ? 0 : direction === "IN" ? 1 : -1;
+      if (restoreFirst) {
+        assert.equal(adjusted.value.success, false);
+        assert.match(adjusted.value.error, /Stock changed since review/);
+      } else assert.equal(adjusted.value.success, true, JSON.stringify(adjusted.value));
+      const after = await stock(table, id);
+      assert.deepEqual(after, { stockQuantity: before.stockQuantity + offset + row.quantity, isActive:before.isActive });
+      assert.ok(after.stockQuantity >= 0);
+      const [movement] = (await db.query(`SELECT "productId","productBrandId","previousStock","resultingStock",quantity
+        FROM "InventoryMovement" WHERE "returnDispositionId"=$1`, [row.id])).rows;
+      assert.deepEqual(movement, { productId:row.productId, productBrandId:row.variantId,
+        previousStock:before.stockQuantity + offset, resultingStock:after.stockQuantity, quantity:row.quantity });
+      const [fresh, duplicate] = await Promise.all([adjust(row, "IN", after.stockQuantity),
+        restore({ ...input, idempotencyKey: randomUUID() })]);
+      assert.ok([fresh, duplicate].every(result => result.response.status === 200));
+      assert.equal(fresh.value.success, true, JSON.stringify(fresh.value));
+      assert.equal(duplicate.value.code, "RESTORATION_CONFLICT");
+      assert.equal((await restore(input)).value.replayed, true);
+      assert.deepEqual(await stock(table, id), { ...after, stockQuantity:after.stockQuantity + 1 });
+      const ledger = (await db.query(`SELECT id, "previousStock","resultingStock",direction,quantity FROM "InventoryMovement"
+        WHERE "productId"=$1 AND "productBrandId" IS NOT DISTINCT FROM $2 AND "postingOrder" IS NOT NULL
+        ORDER BY "postingOrder"`, [row.productId, row.variantId])).rows;
+      for (const [index, entry] of ledger.entries()) {
+        assert.equal(entry.resultingStock, entry.previousStock + (entry.direction === "IN" ? 1 : -1) * entry.quantity);
+        assert.ok(entry.resultingStock >= 0);
+        if (index) assert.equal(entry.previousStock, ledger[index - 1].resultingStock);
+      }
+      assert.equal(ledger.at(-1).resultingStock, after.stockQuantity + 1);
+      await assert.rejects(db.query(`UPDATE "InventoryMovement" SET quantity=quantity+1 WHERE id=$1`, [ledger.at(-1).id]), { code:"55000" });
+      console.log("PASS return restoration versus inventory adjustment", { direction, active:before.isActive, restoreFirst });
+    }
+    assert.deepEqual(await snapshotReturnFinances(), financesBefore);
+    assert.deepEqual((await db.query(`SELECT * FROM "ProductBrand" WHERE id=$1`, [untouchedOption])).rows, untouchedBefore);
+    assert.equal(pgOverlapWarnings, 0);
+    if (process.argv.includes("--capture-inventory-return-cost")) {
+      execFileSync(process.execPath, ["node_modules/@playwright/test/cli.js", "test", "product-inventory.spec.ts",
+        "--project", "desktop", "--grep", "restored original cost", "--output", "test-results/products-cost-pricing/returns"], {
+        stdio: "inherit", timeout: 60_000,
+        env: { ...process.env, RETURNS_E2E_ORIGIN: origin, RETURNS_E2E_ADMIN: adminName,
+          RETURNS_E2E_PASSWORD: password, INVENTORY_RETURN_COST_PRODUCT: standardProductId,
+          PLAYWRIGHT_HTML_OUTPUT_DIR: "playwright-report/products-cost-pricing/returns" },
+      });
+    }
+    finishStages();
+    return;
+  }
   const [mixedRestoration, concurrentBrandRegistration, identical, conflicting, overlap] = await Promise.all([
     restore(batchA),
     callAction(manifest, "src/app/(app)/sales/actions.ts", "createSaleRegistration", [{}, concurrentBrandSale.form], adminLogin.jar),
@@ -1847,6 +2219,8 @@ async function main() {
   assert.equal(mixedMovements.length, mixedDispositionIds.length);
   assert.deepEqual(new Set(mixedMovements.map((entry) => entry.returnDispositionId)), new Set(mixedDispositionIds));
   assert.equal((await db.query(`SELECT "stockQuantity" FROM "Product" WHERE id=$1`, [returnBaseProductId])).rows[0].stockQuantity, 4);
+  assert.equal((await db.query(`SELECT "isActive" FROM "Product" WHERE id=$1`, [returnBaseProductId])).rows[0].isActive, false);
+  assert.equal((await db.query(`SELECT "isActive" FROM "ProductBrand" WHERE id=$1`, [returnProductBrandBId])).rows[0].isActive, false);
   assert.equal(mixedMovements.filter((entry) => entry.productId === returnBaseProductId && entry.productBrandId === null).length, 1);
   assert.equal(mixedMovements.filter((entry) => entry.productId === returnParentProductId && entry.productBrandId === returnProductBrandAId).length, 2);
   assert.equal(mixedMovements.filter((entry) => entry.productId === returnParentProductId && entry.productBrandId === returnProductBrandBId).length, 1);
