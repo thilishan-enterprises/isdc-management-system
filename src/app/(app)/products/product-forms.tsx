@@ -268,7 +268,7 @@ function VariantFields({
   unavailable?: string[];
 }) {
   return (
-    <div className="grid items-end gap-3 sm:grid-cols-2 lg:grid-cols-4">
+    <div className="grid items-end gap-3 sm:grid-cols-2 xl:grid-cols-3">
       {branded && (
         <FormField label="Brand" htmlFor={`inventory-brand-${index}`} required>
           <OptionSearch
@@ -356,11 +356,15 @@ function SectionBack({
 export function ProductEditor({
   initial,
   initialBrand,
+  initialVariants = [],
   backHref,
+  backLabel,
 }: {
   initial?: { id: string; name: string; version: string; category?: Choice };
   initialBrand?: Choice;
+  initialVariants?: { id: string; version: string; brandId: string; brand: Choice; canReassign: boolean }[];
   backHref?: string;
+  backLabel?: string;
 }) {
   const formId = useId();
   const [name, setName] = useState(initial?.name ?? "");
@@ -368,6 +372,9 @@ export function ProductEditor({
   const [categoryName, setCategoryName] = useState(
     initial?.category?.name ?? "",
   );
+  const [brandAssignments, setBrandAssignments] = useState(initialVariants);
+  const [brandReason, setBrandReason] = useState("");
+  const hasBrandChanges = brandAssignments.some(row => row.brandId !== initialVariants.find(original => original.id === row.id)?.brandId);
   const [branded, setBranded] = useState(Boolean(initialBrand));
   const [unbranded, setUnbranded] = useState(blankVariant);
   const [variants, setVariants] = useState<
@@ -384,6 +391,8 @@ export function ProductEditor({
     setName(initial?.name ?? "");
     setCategory(initial?.category?.id ?? "");
     setCategoryName(initial?.category?.name ?? "");
+    setBrandAssignments(initialVariants);
+    setBrandReason("");
     setBranded(Boolean(initialBrand));
     setUnbranded(blankVariant());
     setVariants([{ key: 0, value: initialBrand ? { ...blankVariant(), brandId: initialBrand.id } : blankVariant(), brand: initialBrand }]);
@@ -393,6 +402,7 @@ export function ProductEditor({
     (!initial || !saved) &&
       (name !== (initial?.name ?? "") ||
         categoryId !== (initial?.category?.id ?? "") ||
+        hasBrandChanges ||
         branded ||
         hasVariantDraft(unbranded) ||
         variants.some((row) => hasVariantDraft(row.value))),
@@ -406,11 +416,14 @@ export function ProductEditor({
         const result = await save(
           initial
             ? {
-                kind: "METADATA",
+                kind: "PRODUCT_EDIT",
                 productId: initial.id,
                 version: initial.version,
                 name,
                 categoryId,
+                variantChanges: brandAssignments.flatMap(row => row.brandId !== initialVariants.find(original => original.id === row.id)?.brandId
+                  ? [{ variantId: row.id, version: row.version, brandId: row.brandId }] : []),
+                reason: brandReason,
               }
             : {
                 kind: "REGISTER",
@@ -441,7 +454,7 @@ export function ProductEditor({
               backHref={
                 backHref ?? (initial ? "/products/" + initial.id : "/products")
               }
-              backLabel={initial ? "Product details" : "Products directory"}
+              backLabel={backLabel ?? (initial ? "Product details" : "Products directory")}
             />
             <div className="grid items-start gap-3 sm:grid-cols-2">
               <FormField
@@ -471,6 +484,26 @@ export function ProductEditor({
                 />
               </FormField>
             </div>
+            {initial && <section className="space-y-3 rounded-lg border bg-muted/15 p-3">
+              <div><h3 className="text-sm font-semibold">{initialVariants.length > 1 ? "Associated Brands" : initialVariants.length === 1 ? "Brand" : "Product structure"}</h3>
+                <p className="mt-0.5 text-xs text-muted-foreground">{initialVariants.length ? "Each brand identifies a separate inventory variant." : "This product currently has one unbranded inventory item."}</p></div>
+              {!initialVariants.length ? <div className="rounded-md bg-background px-3 py-2 text-sm font-medium">Unbranded
+                <p className="mt-1 text-xs font-normal text-muted-foreground">This product remains unbranded. Products with existing stock or history are not converted into variants.</p>
+              </div> : <div className="max-h-72 space-y-3 overflow-y-auto pr-1">{brandAssignments.map((row, index) => <div key={row.id} className="grid gap-2 rounded-md border bg-background p-3 sm:grid-cols-[minmax(0,1fr)_minmax(13rem,1fr)] sm:items-end">
+                <div className="min-w-0"><p className="text-xs font-medium text-muted-foreground">{initialVariants.length > 1 ? `Variant ${index + 1}` : "Assigned brand"}</p><p className="truncate text-sm font-semibold">{row.brand.name}</p></div>
+                <FormField label={initialVariants.length > 1 ? `Brand for ${row.brand.name}` : "Brand"} htmlFor={`${formId}-brand-${row.id}`}>
+                  <OptionSearch kind="brand" id={`${formId}-brand-${row.id}`} value={row.brandId} initial={row.brand}
+                    disabled={!row.canReassign} unavailable={brandAssignments.filter(other => other.id !== row.id).map(other => other.brandId)}
+                    onSelection={choice => { if (choice) setBrandAssignments(current => current.map(other => other.id === row.id ? { ...other, brand: choice } : other)); }}
+                    onChange={brandId => setBrandAssignments(current => current.map(other => other.id === row.id ? { ...other, brandId } : other))} />
+                </FormField>
+                {!row.canReassign && <p className="text-xs text-muted-foreground sm:col-span-2">This variant has stock or operational history, so its brand identity is locked. Add another brand variant separately.</p>}
+              </div>)}</div>}
+              {initialVariants.length > 0 && <AddInventoryBrand productId={initial.id} productName={initial.name} />}
+              {hasBrandChanges && <FormField label="Reason for brand reassignment" htmlFor={formId + "-brand-reason"} required>
+                <AppInput id={formId + "-brand-reason"} value={brandReason} minLength={5} maxLength={1000} placeholder="Explain the brand correction" onChange={event => setBrandReason(event.target.value)} required />
+              </FormField>}
+            </section>}
             <Link
               href="/products/categories"
               target="_blank"
@@ -631,7 +664,7 @@ export function ProductEditor({
             <div>
               <dt className="text-muted-foreground">Product</dt>
               <dd className="wrap-anywhere font-medium">
-                {name.trim() || "—"}
+                {name.trim() || "â€”"}
               </dd>
             </div>
             <div>
@@ -686,12 +719,10 @@ export function ProductEditor({
           <Button
             className="w-full"
             type="submit"
-            disabled={
-              pending || (branded && variants.some((row) => !row.value.brandId))
-            }
+            disabled={pending || (branded && variants.some((row) => !row.value.brandId)) || (hasBrandChanges && brandReason.trim().length < 5)}
           >
             {pending
-              ? "Saving…"
+              ? "Savingâ€¦"
               : initial
                 ? "Save product details"
                 : "Register product"}
@@ -1238,7 +1269,7 @@ function InventoryItemDialog({
                 </Dialog.Title>
                 <Dialog.Description className="break-words text-xs text-muted-foreground">
                   {current.productName}
-                  {current.brandName && " · " + current.brandName} ·{" "}
+                  {current.brandName && " Â· " + current.brandName} Â·{" "}
                   {current.stock} units on hand
                 </Dialog.Description>
               </div>
@@ -1391,13 +1422,13 @@ function InventoryItemDialog({
                 )}
               {review && !cost && (
                 <>
-                  {changedBrand && <p className="text-xs">Assigned brand {current.brandName} → {chosenBrand?.name}</p>}
+                  {changedBrand && <p className="text-xs">Assigned brand {current.brandName} â†’ {chosenBrand?.name}</p>}
                   <p className="text-xs text-muted-foreground">
                     {status
                       ? "Stock and historical records are preserved. Status affects availability for new sales."
                       : "Selling price LKR " +
                         current.price +
-                        " → LKR " +
+                        " â†’ LKR " +
                         price +
                         ". Existing inventory valuation is unchanged."}
                   </p>
@@ -1455,7 +1486,7 @@ function InventoryItemDialog({
                   onClick={() => void submit()}
                 >
                   {pending
-                    ? "Saving…"
+                    ? "Savingâ€¦"
                     : cost
                       ? "Record reviewed cost"
                       : status
@@ -1490,95 +1521,79 @@ function InventoryItemDialog({
   );
 }
 
-export function AddInventoryBrand({ productId, initialBrand, onSaved }: { productId: string; initialBrand?: Choice; onSaved?: () => void }) {
-  const [row, setRow] = useState(() => initialBrand ? { ...blankVariant(), brandId: initialBrand.id } : blankVariant());
-  const [open, setOpen] = useState(false);
+function InventoryVariantRegistrationForm({ productId, productName, initialBrand, onCancel, onSaved }: {
+  productId: string; productName: string; initialBrand?: Choice; onCancel: () => void; onSaved: () => void;
+}) {
+  const [row, setRow] = useState<VariantInput>(() => initialBrand ? { ...blankVariant(), brandId: initialBrand.id } : blankVariant());
   const { save, pending, error } = useInventorySave();
-  useUnsavedChanges(
-    hasVariantDraft(row),
-    {
-      onDiscard: () => {
-        setRow(initialBrand ? { ...blankVariant(), brandId: initialBrand.id } : blankVariant());
-        setOpen(false);
-      },
-    },
-  );
-  return (
-    <details
-      open={open}
-      onToggle={(event) => setOpen(event.currentTarget.open)}
-      className="rounded-xl border bg-card p-3"
-    >
-      <summary className="cursor-pointer text-sm font-semibold text-primary">
-        Add brand to product
-      </summary>
-      <form
-        className="mt-3 space-y-3"
-        onSubmit={async (event) => {
-          event.preventDefault();
-          if (await save({ kind: "VARIANT", productId, value: row })) {
-            setRow(initialBrand ? { ...blankVariant(), brandId: initialBrand.id } : blankVariant());
-            setOpen(false);
-            onSaved?.();
-          }
-        }}
-      >
-        <SectionHeading
-          title="Brand variant"
-          backHref={"/products/"}
-          backLabel="Back to Products"
-        />
-        <VariantFields row={row} index={-1} branded brand={initialBrand} brandDisabled={Boolean(initialBrand)} onChange={setRow} />
-        {error && (
-          <p role="alert" className="text-sm text-destructive">
-            {error}
-          </p>
-        )}
-        <Button type="submit" disabled={pending || !row.brandId} size="sm">
-          Add brand
-        </Button>
-      </form>
-    </details>
-  );
+  const { requestNavigation } = useUnsavedChangesGuard();
+  const dirty = Boolean(row.price || row.buyingPrice || row.quantity || row.salesCommission);
+  useUnsavedChanges(dirty, { onDiscard: onCancel });
+  return <form className="space-y-4" onSubmit={async event => {
+    event.preventDefault();
+    if (await save({ kind: "VARIANT", productId, value: row })) onSaved();
+  }}>
+    <div className="rounded-md bg-muted/50 px-3 py-2 text-sm"><span className="text-muted-foreground">Product · </span><strong>{productName}</strong><span className="mx-2 text-muted-foreground">|</span><span className="text-muted-foreground">Brand · </span><strong>{initialBrand?.name}</strong></div>
+    <VariantFields row={row} index={-1} branded brand={initialBrand} brandDisabled={Boolean(initialBrand)} onChange={setRow} />
+    <p className="text-xs text-muted-foreground">Leave opening stock or buying price blank when it is not known. A blank commission remains unknown.</p>
+    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    <footer className="flex justify-end gap-2 border-t pt-3">
+      <Button type="button" variant="outline" disabled={pending} onClick={() => requestNavigation(onCancel)}>Cancel</Button>
+      <Button type="submit" disabled={pending || !row.brandId || !row.price}>{pending ? "Adding…" : "Add brand variant"}</Button>
+    </footer>
+  </form>;
+}
+
+export function AddInventoryBrand({ productId, initialBrand, productName = "this product", onSaved }: { productId: string; initialBrand?: Choice; productName?: string; onSaved?: () => void }) {
+  const [open, setOpen] = useState(false);
+  return <>
+    <Button type="button" size="sm" variant="outline" onClick={() => setOpen(true)}><Plus aria-hidden="true" />Add Brand</Button>
+    {open && <Dialog.Root open onOpenChange={value => { if (!value) setOpen(false); }}>
+      <Dialog.Portal><Dialog.Backdrop className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px]" />
+        <Dialog.Viewport className="fixed inset-0 z-50 grid place-items-center overflow-y-auto p-3">
+          <Dialog.Popup className="flex max-h-[calc(100dvh-1.5rem)] w-full max-w-3xl flex-col overflow-hidden rounded-xl border bg-background shadow-lg outline-none">
+            <header className="flex items-start justify-between gap-3 border-b p-4"><div><Dialog.Title className="text-base font-semibold">Add brand variant</Dialog.Title><Dialog.Description className="mt-1 text-xs text-muted-foreground">Add a separate inventory identity to {productName}.</Dialog.Description></div><Button type="button" variant="ghost" size="icon" aria-label="Close dialog" onClick={() => setOpen(false)}><X aria-hidden="true" /></Button></header>
+            <div className="min-h-0 overflow-y-auto p-4"><InventoryVariantRegistrationForm productId={productId} productName={productName} initialBrand={initialBrand} onCancel={() => setOpen(false)} onSaved={() => { setOpen(false); onSaved?.(); }} /></div>
+          </Dialog.Popup>
+        </Dialog.Viewport>
+      </Dialog.Portal>
+    </Dialog.Root>}
+  </>;
 }
 
 export function AddProductForBrand({ brand, returnTo }: { brand: Choice; returnTo: string }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
+  const [choice, setChoice] = useState<"new" | "existing">("new");
   const [target, setTarget] = useState<Choice>();
-  const [searchError, setSearchError] = useState("");
-  const search = useCallback(async (query: string) => {
-    if (query.trim().length < 2) return [];
-    const products = await searchProductsForBrandVariant(brand.id, query);
-    return products.map(product => ({ value: product.id, label: product.name }));
-  }, [brand.id]);
-  return (
-    <>
-      <Button type="button" size="sm" onClick={() => setOpen(true)}><Plus aria-hidden="true" />Add Product</Button>
-      {open && <Dialog.Root open onOpenChange={value => { if (!value) { setOpen(false); setTarget(undefined); setSearchError(""); } }}>
-        <Dialog.Portal>
-          <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px]" />
-          <Dialog.Viewport className="fixed inset-0 z-50 grid place-items-center overflow-y-auto p-3">
-            <Dialog.Popup className="w-full max-w-xl rounded-xl border bg-background p-4 shadow-lg outline-none">
-              <header className="mb-4 flex items-start justify-between gap-3">
-                <div><Dialog.Title className="text-base font-semibold">Add product for {brand.name}</Dialog.Title><Dialog.Description className="mt-1 text-xs text-muted-foreground">Register a new product with this brand, or add the brand to an eligible existing product.</Dialog.Description></div>
-                <Button type="button" variant="ghost" size="icon" aria-label="Close dialog" onClick={() => setOpen(false)}><X aria-hidden="true" /></Button>
-              </header>
-              <div className="mb-4 flex flex-wrap gap-2"><Link href={`/products/new?brand=${encodeURIComponent(brand.id)}&brandName=${encodeURIComponent(brand.name)}&returnTo=${encodeURIComponent(returnTo)}`} className="inline-flex h-8 items-center rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground">Register new product</Link></div>
-              <FormField label="Existing eligible product" htmlFor="brand-existing-product">
-                <AppSearchSelect id="brand-existing-product" label="Existing eligible product" value={target ? { value: target.id, label: target.name } : null} placeholder="Search products" searchPlaceholder="Type at least 2 characters" search={search} onChange={option => { setSearchError(""); setTarget(option ? { id: option.value, name: option.label } : undefined); }} />
-              </FormField>
-              {!target && <p className="mt-2 text-xs text-muted-foreground">Only active branded products without {brand.name} are eligible. Unbranded products with existing stock or history cannot be converted.</p>}
-              {target && <div className="mt-4 space-y-2 rounded-lg border p-3"><p className="text-sm font-medium">{target.name} · {brand.name}</p><AddInventoryBrand key={target.id} productId={target.id} initialBrand={brand} onSaved={() => { setOpen(false); router.push(returnTo); }} /></div>}
-              {searchError && <p role="alert" className="mt-2 text-sm text-destructive">{searchError}</p>}
-            </Dialog.Popup>
-          </Dialog.Viewport>
-        </Dialog.Portal>
-      </Dialog.Root>}
-    </>
-  );
+  const [variantStep, setVariantStep] = useState(false);
+  const search = useCallback(async (query: string) => query.trim().length < 2 ? [] :
+    (await searchProductsForBrandVariant(brand.id, query)).map(product => ({ value: product.id, label: product.name })), [brand.id]);
+  function close() { setOpen(false); setTarget(undefined); setVariantStep(false); setChoice("new"); }
+  return <>
+    <Button type="button" size="sm" onClick={() => setOpen(true)}><Plus aria-hidden="true" />Add Product</Button>
+    {open && <Dialog.Root open onOpenChange={value => { if (!value) close(); }}>
+      <Dialog.Portal><Dialog.Backdrop className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px]" />
+        <Dialog.Viewport className="fixed inset-0 z-50 grid place-items-center overflow-y-auto p-3">
+          <Dialog.Popup className="flex max-h-[calc(100dvh-1.5rem)] w-full max-w-2xl flex-col overflow-hidden rounded-xl border bg-background shadow-lg outline-none">
+            <header className="flex items-start justify-between gap-3 border-b p-4"><div><Dialog.Title className="text-base font-semibold">Add Product</Dialog.Title><Dialog.Description className="mt-1 text-sm text-muted-foreground">For brand <strong className="text-foreground">{brand.name}</strong></Dialog.Description></div><Button type="button" variant="ghost" size="icon" aria-label="Close dialog" onClick={close}><X aria-hidden="true" /></Button></header>
+            {!variantStep ? <>
+              <div className="min-h-0 space-y-4 overflow-y-auto p-4">
+                <RadioGroup aria-label="Product registration type" value={choice} onValueChange={value => setChoice(value as "new" | "existing")} className="grid gap-3 sm:grid-cols-2">
+                  {[{ value:"new", title:"New Product", description:"Register a new product under this brand." },{ value:"existing", title:"Existing Product", description:"Add this brand to an existing eligible product." }].map(option => <Radio.Root key={option.value} value={option.value} className="flex min-h-24 cursor-pointer items-start gap-3 rounded-lg border p-3 text-left outline-none data-checked:border-primary data-checked:bg-primary/5 focus-visible:ring-2 focus-visible:ring-ring"><span className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full border"><Radio.Indicator><span className="block size-2 rounded-full bg-primary" /></Radio.Indicator></span><span><span className="block text-sm font-semibold">{option.title}</span><span className="mt-1 block text-xs text-muted-foreground">{option.description}</span></span></Radio.Root>)}
+                </RadioGroup>
+                {choice === "existing" && <div className="space-y-2"><FormField label="Eligible product" htmlFor="brand-existing-product"><AppSearchSelect id="brand-existing-product" label="Eligible product" value={target ? { value:target.id,label:target.name } : null} placeholder="Search products" searchPlaceholder="Search products" search={search} onChange={option => setTarget(option ? { id:option.value,name:option.label } : undefined)} /></FormField><p className="text-xs text-muted-foreground">Active branded products without {brand.name} are listed. Unbranded products cannot be converted.</p></div>}
+              </div>
+              <footer className="flex justify-end gap-2 border-t p-4"><Button type="button" variant="outline" onClick={close}>Cancel</Button>{choice === "new" ? <Button type="button" onClick={() => { close(); router.push(`/products/new?brand=${encodeURIComponent(brand.id)}&returnTo=${encodeURIComponent(returnTo)}`); }}>Continue</Button> : <Button type="button" disabled={!target} onClick={() => setVariantStep(true)}>Continue</Button>}</footer>
+            </> : <>
+              <div className="min-h-0 overflow-y-auto p-4"><InventoryVariantRegistrationForm key={target?.id} productId={target!.id} productName={target!.name} initialBrand={brand} onCancel={() => setVariantStep(false)} onSaved={() => { close(); router.push(returnTo); }} /></div>
+            </>}
+          </Dialog.Popup>
+        </Dialog.Viewport>
+      </Dialog.Portal>
+    </Dialog.Root>}
+  </>;
 }
-
 function RegistrationValuation({ rows }: { rows: VariantInput[] }) {
   const amounts = rows.map((row) => {
     const buying = priceCents(row.buyingPrice ?? "");
@@ -1668,12 +1683,12 @@ function ReceiptCostPreview({
     <div className="space-y-1 text-xs tabular-nums">
       <p>
         Buying price:{" "}
-        {item.buyingPrice ? `LKR ${item.buyingPrice}` : "Not recorded"} → LKR{" "}
+        {item.buyingPrice ? `LKR ${item.buyingPrice}` : "Not recorded"} â†’ LKR{" "}
         {buyingPrice}
       </p>
       <p>
         Selling price: LKR {item.price}
-        {newSellingPrice ? ` → LKR ${newSellingPrice}` : " (keep current)"}
+        {newSellingPrice ? ` â†’ LKR ${newSellingPrice}` : " (keep current)"}
       </p>
       {item.averageInventoryCost && (
         <p>Current average cost: LKR {item.averageInventoryCost}</p>
@@ -1701,9 +1716,9 @@ function BatchReceiptCost({ draft }: { draft: Draft }) {
     <p
       className={`text-xs tabular-nums ${preview.belowCost ? "text-amber-700 dark:text-amber-300" : "text-muted-foreground"}`}
     >
-      LKR {amountFromCents(preview.receipt)} cost · LKR{" "}
+      LKR {amountFromCents(preview.receipt)} cost Â· LKR{" "}
       {amountFromCents(preview.average)} projected average
-      {preview.belowCost && " · Below cost"}
+      {preview.belowCost && " Â· Below cost"}
     </p>
   );
 }
@@ -1987,7 +2002,7 @@ export function StockEditor({
             <div>
               <h2 className="text-sm font-semibold">Batch Stock In</h2>
               <p className="text-xs text-muted-foreground tabular-nums">
-                {count} {count === 1 ? "stock item" : "stock items"} · {units}{" "}
+                {count} {count === 1 ? "stock item" : "stock items"} Â· {units}{" "}
                 {units === 1 ? "unit" : "units"}
               </p>
               {count > 0 && (
@@ -2145,7 +2160,7 @@ export function StockEditor({
                         onClick={() => selected(option)}
                       >
                         {option.productName}
-                        {option.brandName && " · " + option.brandName} ·{" "}
+                        {option.brandName && " Â· " + option.brandName} Â·{" "}
                         {option.stockInitialized ? `${option.stock} units` : "Stock not recorded"}
                       </Button>
                     </li>
@@ -2161,8 +2176,8 @@ export function StockEditor({
                 </strong>
                 <p className="text-xs text-muted-foreground">
                   {!item.stockInitialized && <>Initialize physical stock in Product Details before changing quantities.<br /></>}
-                  LKR {item.price} · Low-stock threshold {item.threshold}
-                  {!item.active && " · Inactive inventory"}
+                  LKR {item.price} Â· Low-stock threshold {item.threshold}
+                  {!item.active && " Â· Inactive inventory"}
                 </p>
                 <p className="text-xs text-muted-foreground">
                   {item.buyingPrice
@@ -2416,7 +2431,7 @@ export function StockEditor({
                 >
                   <dt className="text-xs text-muted-foreground">{label}</dt>
                   <dd className="mt-1 text-lg font-semibold tracking-tight tabular-nums">
-                    {typeof value === "number" ? value.toLocaleString() : "—"}
+                    {typeof value === "number" ? value.toLocaleString() : "â€”"}
                   </dd>
                 </div>
               ))}
@@ -2460,7 +2475,7 @@ export function StockEditor({
           title={
             adjustment ? "Confirm stock adjustment" : "Confirm stock receipt"
           }
-          description={`${drafts.length} stock items · ${day}. Changes post together.`}
+          description={`${drafts.length} stock items Â· ${day}. Changes post together.`}
           confirmLabel="Post stock"
           pending={pending}
           confirmDisabled={!drafts.every(valid)}
@@ -2480,7 +2495,7 @@ export function StockEditor({
           )}
           {drafts.length === 1 && (
             <p>
-              Current {drafts[0].item.stock} · Result {resulting(drafts[0])}
+              Current {drafts[0].item.stock} Â· Result {resulting(drafts[0])}
             </p>
           )}
           {error && (
@@ -2553,7 +2568,7 @@ export function InventoryImportForm({
         value.toLowerCase() !== headers[index].toLowerCase(),
       );
       if (mismatch !== -1) {
-        throw new Error(`Row 1, column ${mismatch + 1}: expected “${headers[mismatch]}”. Keep the template headings in their original order.`);
+        throw new Error(`Row 1, column ${mismatch + 1}: expected â€œ${headers[mismatch]}â€. Keep the template headings in their original order.`);
       }
       const candidate = {
         kind,
@@ -2683,7 +2698,7 @@ export function InventoryImportForm({
             <p className="text-xs text-muted-foreground">
               {fileInfo
                 ? `${Math.max(1, Math.round(fileInfo.size / 1024)).toLocaleString()} KB`
-                : ".xlsx only · Up to 5 MB and 2,000 data rows"}
+                : ".xlsx only Â· Up to 5 MB and 2,000 data rows"}
             </p>
           </div>
           <input
@@ -2746,7 +2761,7 @@ export function InventoryImportForm({
         )}
         {pending && (
           <p role="status" className="text-xs text-muted-foreground">
-            Processing workbook…
+            Processing workbookâ€¦
           </p>
         )}
         {review && !review.success && (
@@ -2766,7 +2781,7 @@ export function InventoryImportForm({
             <div>
               <h2 className="text-sm font-semibold">Import preview</h2>
               <p className="text-xs text-muted-foreground">
-                {rows.length} rows · {blocking} with errors
+                {rows.length} rows Â· {blocking} with errors
               </p>
               {rows.some((row) => !("error" in row)) &&
                 (kind === "PRODUCT_IMPORT" ? (
@@ -2838,8 +2853,8 @@ export function InventoryImportForm({
                             ? input?.rows[index]?.values
                                 .slice(0, 2)
                                 .filter(Boolean)
-                                .join(" · ")
-                            : [row.name, row.brand].filter(Boolean).join(" · ")}
+                                .join(" Â· ")
+                            : [row.name, row.brand].filter(Boolean).join(" Â· ")}
                         </td>
                         <td>
                           {"error" in row ? (
@@ -2860,7 +2875,7 @@ export function InventoryImportForm({
                               row.createCategory && "New category",
                             ]
                               .filter(Boolean)
-                              .join(" · ")
+                              .join(" Â· ")
                           )}
                         </td>
                       </tr>

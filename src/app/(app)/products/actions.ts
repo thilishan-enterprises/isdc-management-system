@@ -15,6 +15,8 @@ type Command = { key: string } & (StockCommand |
   ({ kind: "STOCK_INITIALIZATION" } & Parameters<typeof initializeStock>[3]) |
   { kind: "REGISTER"; product: ProductInput } |
   { kind: "METADATA"; productId: string; version: string; name: string; categoryId: string } |
+  { kind: "PRODUCT_EDIT"; productId: string; version: string; name: string; categoryId: string;
+    variantChanges: { variantId: string; version: string; brandId: string }[]; reason?: string } |
   { kind: "VARIANT"; productId: string; value: VariantInput } |
   ({ kind: "ITEM"; } & Parameters<typeof editInventoryItem>[3]) |
   { kind: "PRODUCT_STATUS"; productId: string; active: boolean; reason: string; version: string } |
@@ -116,6 +118,21 @@ export async function saveInventory(command: Command) {
         case "RECEIPT":
         case "ADJUSTMENT": return changeInventory(tx, id, actor, command);
         case "METADATA": return editInventoryProduct(tx, actor, command.productId, command.version, command.name, command.categoryId);
+        case "PRODUCT_EDIT": {
+          if (!Array.isArray(command.variantChanges) || command.variantChanges.length > 100 ||
+            command.variantChanges.some(change => !change || typeof change.variantId !== "string" || typeof change.version !== "string" || typeof change.brandId !== "string"))
+            rejectInventory("Refresh the product and review its brand assignments.");
+          const result = await editInventoryProduct(tx, actor, command.productId, command.version, command.name, command.categoryId);
+          for (const change of command.variantChanges) {
+            const product = await tx.product.findUniqueOrThrow({ where: { id: command.productId }, select: stockProductSelect });
+            const item = stockItems(product).find(row => row.id === change.variantId);
+            if (!item) return rejectInventory("A product variant changed. Refresh and retry.");
+            await editInventoryItem(tx, id, actor, { productId: command.productId, variantId: item.id,
+              version: change.version, price: item.price, threshold: String(item.threshold), active: item.ownActive,
+              brandId: change.brandId, reason: command.reason });
+          }
+          return result;
+        }
         case "ITEM": return editInventoryItem(tx, id, actor, command);
         case "VARIANT": {
           await lockInventoryProducts(tx, [command.productId]);

@@ -107,7 +107,7 @@ async function Content(props: Props) {
             unavailableBrands={items.flatMap(other => other.id !== item.id && other.brandId ? [other.brandId] : [])} />,
         }};
       })} />
-      {variants && product.isActive && <AddInventoryBrand productId={id} />}
+      {variants && product.isActive && <AddInventoryBrand productId={id} productName={product.name} />}
     </>}
   </>;
 }

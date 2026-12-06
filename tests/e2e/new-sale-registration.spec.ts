@@ -249,7 +249,7 @@ test("registers with an explicitly selected active salesman", async ({ page }, i
   await expect(page.locator("#draftQuantity")).toHaveValue("1");
   await expect(page.locator("main.relative")).toHaveJSProperty("scrollTop", 0);
   await shot(page, info, "06-success-toast-reset-at-top");
-  await page.waitForTimeout(3000);
+  await page.waitForTimeout(5500);
   await expect(page.locator("[data-sonner-toast]").filter({ hasText: `Bill #${bill}` })).toBeVisible();
   await page.getByRole("row", { name: new RegExp(`View sale ${bill}`) }).click();
   await expect(page.getByRole("dialog").getByText(chosen, { exact: true })).toBeVisible();

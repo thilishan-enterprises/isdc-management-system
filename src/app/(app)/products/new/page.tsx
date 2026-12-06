@@ -9,6 +9,13 @@ async function Content({ searchParams }: { searchParams: Promise<InventoryParams
   const params = await searchParams;
   const brandId = typeof params.brand === "string" ? params.brand : "";
   const brand = brandId ? await prisma.brand.findFirst({ where: { id: brandId, isActive: true }, select: { id: true, name: true } }) : null;
-  const returnTo = typeof params.returnTo === "string" && params.returnTo.startsWith("/products/brands?") ? params.returnTo : undefined;
-  return <ProductEditor initialBrand={brand ?? undefined} backHref={returnTo} />;
+  let returnTo: string | undefined;
+  if (brand && typeof params.returnTo === "string") {
+    try {
+      const candidate = new URL(params.returnTo, "https://local.invalid");
+      if (candidate.origin === "https://local.invalid" && candidate.pathname === "/products/brands" && candidate.searchParams.get("record") === brand.id)
+        returnTo = candidate.pathname + candidate.search;
+    } catch { /* Ignore invalid optional return context. */ }
+  }
+  return <ProductEditor initialBrand={brand ?? undefined} backHref={returnTo} backLabel={returnTo ? "Brand details" : undefined} />;
 }

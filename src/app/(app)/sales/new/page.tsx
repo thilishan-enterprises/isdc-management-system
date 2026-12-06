@@ -166,7 +166,7 @@ const saleToastMessages = {
     title: "Sale Registered Successfully",
     description: "Bill #{bill} has been registered successfully.",
     clearParams: ["bill"],
-    duration: 5000,
+    duration: 6500,
     scrollToTop: true,
   },
 } as const;

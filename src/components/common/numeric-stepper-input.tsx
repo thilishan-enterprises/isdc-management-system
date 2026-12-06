@@ -15,6 +15,7 @@ type NumericStepperInputProps = Omit<
   minValue: string;
   maxValue?: string;
   clampDecreaseAtMinimum?: boolean;
+  compact?: boolean;
   decreaseLabel: string;
   increaseLabel: string;
 };
@@ -41,6 +42,7 @@ export function NumericStepperInput({
   minValue,
   maxValue,
   clampDecreaseAtMinimum = false,
+  compact = false,
   decreaseLabel,
   increaseLabel,
   disabled,
@@ -72,16 +74,17 @@ export function NumericStepperInput({
   }
 
   return (
-    <div className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-1.5">
+    <div className={`flex min-w-0 items-stretch overflow-hidden rounded-lg border border-border/80 bg-background transition focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/20 has-[:disabled]:bg-input/40 ${compact ? "h-8" : "h-9"}`}>
       <Button
         type="button"
-        variant="outline"
+        variant="ghost"
         size="icon-sm"
+        className={`h-full shrink-0 rounded-none border-0 border-r border-border/70 p-0 text-muted-foreground hover:bg-muted/60 hover:text-foreground ${compact ? "w-7" : "w-9"}`}
         aria-label={decreaseLabel}
         disabled={decreaseDisabled}
         onClick={() => adjust(-1)}
       >
-        <Minus aria-hidden="true" />
+        <Minus className={compact ? "size-3.5" : "size-4"} aria-hidden="true" />
       </Button>
       <AppInput
         {...inputProps}
@@ -91,18 +94,19 @@ export function NumericStepperInput({
         step="any"
         value={value}
         disabled={disabled}
-        className={className}
+        className={`h-full w-0 min-w-0 flex-1 rounded-none border-0 bg-transparent px-2 text-center shadow-none focus-visible:ring-0 disabled:bg-transparent [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none ${className ?? ""}`}
         onChange={(event) => onValueChange(event.target.value)}
       />
       <Button
         type="button"
-        variant="outline"
+        variant="ghost"
         size="icon-sm"
+        className={`h-full shrink-0 rounded-none border-0 border-l border-border/70 p-0 text-muted-foreground hover:bg-muted/60 hover:text-foreground ${compact ? "w-7" : "w-9"}`}
         aria-label={increaseLabel}
         disabled={increaseDisabled}
         onClick={() => adjust(1)}
       >
-        <Plus aria-hidden="true" />
+        <Plus className={compact ? "size-3.5" : "size-4"} aria-hidden="true" />
       </Button>
     </div>
   );

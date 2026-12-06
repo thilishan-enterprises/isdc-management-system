@@ -733,11 +733,18 @@ export function SaleForm({
                     />
                   </FormField>
                 </div>
-                <div className="flex justify-end border-t border-border/60 pt-3">
+                <div className={`flex flex-col gap-3 rounded-lg border p-3 sm:flex-row sm:items-center sm:justify-between ${noMatchNotice ? "border-emerald-200 bg-emerald-50/80 dark:border-emerald-900 dark:bg-emerald-950/25" : "border-border/60 bg-muted/15"}`}>
+                  <div className="flex min-w-0 items-start gap-2">
+                    <CheckCircle2 className={`mt-0.5 size-4 shrink-0 ${noMatchNotice ? "text-emerald-700 dark:text-emerald-300" : "text-muted-foreground"}`} aria-hidden="true" />
+                    <p role={noMatchNotice ? "status" : undefined} className={`text-sm leading-5 ${noMatchNotice ? "text-emerald-800 dark:text-emerald-200" : "text-muted-foreground"}`}>
+                      {noMatchNotice ? "No matching customer records found. You may proceed with the new sale registration." : recordVerified ? "Customer record verified. You may recheck before registering the sale." : "Verify the customer record before adding sale details."}
+                    </p>
+                  </div>
                   <Button
                     type="button"
                     disabled={checkingRecord || isPending}
-                    className="gap-2 bg-emerald-600 font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-600 dark:hover:bg-emerald-500"
+                    variant={noMatchNotice ? "default" : "outline"}
+                    className={`shrink-0 gap-2 ${noMatchNotice ? "bg-emerald-600 font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-600 dark:hover:bg-emerald-500" : ""}`}
                     onClick={handleCheckRecord}
                   >
                     <CheckCircle2 className="size-4" />
@@ -748,21 +755,6 @@ export function SaleForm({
                         : "Check Record"}
                   </Button>
                 </div>
-                {noMatchNotice && (
-                  <p
-                    role="status"
-                    className="flex items-start gap-2 text-xs text-emerald-700 dark:text-emerald-300"
-                  >
-                    <CheckCircle2
-                      className="mt-0.5 size-4 shrink-0"
-                      aria-hidden="true"
-                    />
-                    <span>
-                      No matching customer records found. You may proceed with
-                      the new sale registration.
-                    </span>
-                  </p>
-                )}
               </CardContent>
             </Card>
 
@@ -830,6 +822,7 @@ export function SaleForm({
                             </Label>
                               <NumericStepperInput
                               id={`quantity-${item.key}`}
+                                compact
                                 minValue="1"
                                 maxValue={String(Math.min(
                                 item.stockQuantity ?? 10_000,
@@ -840,7 +833,7 @@ export function SaleForm({
                                 decreaseLabel={`Decrease quantity for ${item.productName}`}
                                 increaseLabel={`Increase quantity for ${item.productName}`}
                                 value={String(item.quantity)}
-                                className="h-8 px-1.5 text-center tabular-nums"
+                                className="px-1.5 text-center tabular-nums"
                               disabled={!recordVerified}
                                 onValueChange={(nextValue) => {
                                   const nextQuantity = Number(nextValue);
@@ -870,6 +863,7 @@ export function SaleForm({
                             </Label>
                               <NumericStepperInput
                               id={`price-${item.key}`}
+                                compact
                                 minValue="0.01"
                                 maxValue="9999999999.99"
                                 precision={2}
@@ -884,7 +878,7 @@ export function SaleForm({
                                   : undefined
                               }
                               value={item.unitPrice}
-                                className="h-8 px-1.5 text-center tabular-nums"
+                                className="px-1.5 text-center tabular-nums"
                               disabled={!recordVerified}
                                 aria-invalid={moneyInput(item.unitPrice) <= 0}
                                 onValueChange={(unitPrice) =>
