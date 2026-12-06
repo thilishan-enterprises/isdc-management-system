@@ -1,5 +1,8 @@
 "use client";
 
+import { DriverOption } from "../employees/driver-option";
+import type { DriverDecision } from "@/lib/employee-driver";
+
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Banknote, CheckCircle2, Layers, Pencil, Search, Trash2, Wallet, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -13,6 +16,7 @@ import { ConfirmationDialog } from "@/components/common/confirmation-dialog";
 import { notify } from "@/lib/notify";
 import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
 import { allocateCollection, collectionCents, collectionDecimal } from "@/lib/collection-money";
+import { collectionCommissionCents, parseCollectionExpense, reconcileCollectionExpenses, type ExpenseInput } from "@/lib/collection-expenses";
 import type { CollectionCommand, CollectionEntry, CollectionSale } from "@/lib/collections";
 import { reviewCollectionBill, saveCollections, searchCollectionBills } from "./actions";
 import { useRouter } from "next/navigation";
@@ -114,18 +118,40 @@ function Allocation({ draft, expanded }: { draft: Draft; expanded?: boolean }) {
   </div>;
 }
 
-export function CollectionForm({ today, collectors, batch = false, initialBill, returnHref = "/collections" }: {
-  today: string; collectors: { id: string; fullName: string }[]; batch?: boolean; initialBill?: CollectionSale | null; returnHref?: string;
+const noExpense: ExpenseInput = { amount: "", description: "" };
+
+function ExpenseFields({ label, value, onChange }: { label: string; value: ExpenseInput; onChange: (value: ExpenseInput) => void }) {
+  return <details open={value.amount ? true : undefined} className="rounded-lg border p-2 text-xs">
+    <summary className="cursor-pointer">{label}</summary>
+    <div className="mt-2 grid gap-2 sm:grid-cols-2">
+      <label className="grid gap-1">{label} (LKR)
+        <AppInput value={value.amount} inputMode="decimal" maxLength={13}
+          onChange={event => onChange({ ...value, amount: event.target.value })} />
+      </label>
+      <label className="grid gap-1">Expense description
+        <AppInput value={value.description} maxLength={1000}
+          onChange={event => onChange({ ...value, description: event.target.value })} />
+      </label>
+    </div>
+  </details>;
+}
+
+export function CollectionForm({ today, collectors, commissionRate, settingsVersion, batch = false, initialBill, returnHref = "/collections" }: {
+  today: string; collectors: { id: string; fullName: string; currentEligible: boolean }[]; batch?: boolean; initialBill?: CollectionSale | null; returnHref?: string;
+  commissionRate: string; settingsVersion: number;
 }) {
   const router = useRouter();
   const [day, setDay] = useState(today);
   const [employee, setEmployee] = useState("");
+  const [driverDecision, setDriverDecision] = useState<DriverDecision>();
   const [assignedOnly, setAssignedOnly] = useState(false);
   const [sale, setSale] = useState<CollectionSale | null>(initialBill ?? null);
   const [restricted, setRestricted] = useState(false);
   const [amount, setAmount] = useState("");
   const [method, setMethod] = useState<CollectionEntry["method"]>("CASH");
   const [notes, setNotes] = useState("");
+  const [expense, setExpense] = useState(noExpense);
+  const [sharedExpense, setSharedExpense] = useState(noExpense);
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [editing, setEditing] = useState<string | null>(null);
   const [review, setReview] = useState<CollectionCommand | null>(null);
@@ -143,10 +169,11 @@ export function CollectionForm({ today, collectors, batch = false, initialBill, 
   const posting = useRef(false);
   const locked = drafts.length > 0 || Boolean(review) || busy;
   function clearEntry() {
-    setSale(null); setAmount(""); setMethod("CASH"); setNotes(""); setEditing(null);
+    setSale(null); setAmount(""); setMethod("CASH"); setNotes(""); setExpense(noExpense); setEditing(null);
   }
-  useUnsavedChanges(drafts.length > 0 || Boolean(amount || notes || review || (sale && method !== "CASH")), {
-    onDiscard: () => { setDrafts([]); setReview(null); setAmount(""); setMethod("CASH"); setNotes(""); setEditing(null); },
+  const expenseDraft = Boolean(expense.amount || expense.description || sharedExpense.amount || sharedExpense.description);
+  useUnsavedChanges(drafts.length > 0 || Boolean(amount || notes || expenseDraft || review || (sale && method !== "CASH")), {
+    onDiscard: () => { setDrafts([]); setReview(null); clearEntry(); setSharedExpense(noExpense); },
   });
 
   useEffect(() => { if (sale) amountInput.current?.focus(); }, [sale]);
@@ -166,10 +193,15 @@ export function CollectionForm({ today, collectors, batch = false, initialBill, 
   }
 
   function startReview(values: Draft[]) {
+    if (batch && (!reviewedExpenses || !shared)) {
+      setError("Enter valid shared expenses and a description within gross batch collections.");
+      return;
+    }
     setError("");
     setErrorSale("");
     setReview({ requestKey: crypto.randomUUID(), kind: batch ? "BATCH" : "INDIVIDUAL", day, employeeId: employee,
-      entries: values.map(draft => draft.entry) });
+      entries: values.map(draft => draft.entry), sharedExpense: batch ? sharedExpense : undefined,
+      reviewedSettingsVersion: settingsVersion, driverDecision });
   }
 
   function add(event: FormEvent) {
@@ -178,8 +210,9 @@ export function CollectionForm({ today, collectors, batch = false, initialBill, 
     const cents = collectionCents(amount.trim());
     if (!employee || !day || day > today || day < sale.saleDay) { setError("Select an active collector and a collection date between the sale date and today."); return; }
     if (!cents || cents > sale.outstanding) { setError("Enter a positive amount within the outstanding balance."); return; }
+    if (!parsedExpense || parsedExpense.cents > cents) { setError("Enter a valid expense and description within the customer payment."); return; }
     if (batch && !editing && drafts.length >= 100) { setError("A batch can contain up to 100 bills."); return; }
-    const value = { sale, entry: { saleId: sale.id, amount: collectionDecimal(cents), method, notes: notes.trim(), revision: sale.revision } };
+    const value = { sale, entry: { saleId: sale.id, amount: collectionDecimal(cents), method, notes: notes.trim(), revision: sale.revision, expense } };
     setError(""); setErrorSale("");
     if (!batch) { setDrafts([value]); startReview([value]); return; }
     setDrafts(editing ? drafts.map(row => row.sale.id === editing ? value : row) : [...drafts, value]);
@@ -215,7 +248,7 @@ export function CollectionForm({ today, collectors, batch = false, initialBill, 
       const result = await saveCollections(review);
       if (result.success) {
         notify.success(batch ? "Batch recorded" : "Collection recorded");
-        setReceipt(result.id); setReview(null); setDrafts([]); setUncertain(false); clearEntry(); router.refresh();
+        setReceipt(result.id); setReview(null); setDrafts([]); setSharedExpense(noExpense); setUncertain(false); clearEntry(); router.refresh();
         requestAnimationFrame(() => input.current?.focus({ preventScroll: true }));
       } else {
         setError(result.error);
@@ -232,6 +265,12 @@ export function CollectionForm({ today, collectors, batch = false, initialBill, 
     totals[entry.method] += collectionCents(entry.amount) ?? 0;
   }
   const typedAmount = collectionCents(amount.trim());
+  const parsedExpense = parseCollectionExpense(expense);
+  const shared = parseCollectionExpense(sharedExpense);
+  const reviewedExpenses = shared && reconcileCollectionExpenses(drafts.map(({ entry }) => ({
+    gross: collectionCents(entry.amount) ?? 0,
+    expense: parseCollectionExpense(entry.expense)?.cents ?? 0,
+  })), shared.cents, commissionRate);
   const total = totals.CASH + totals.BANK_TRANSFER;
   const invalidDraft = drafts.some(row => collectionCents(row.entry.amount)! > row.sale.outstanding);
   const affectedBill = drafts.find(row => row.sale.id === errorSale)?.sale.bill;
@@ -240,6 +279,10 @@ export function CollectionForm({ today, collectors, batch = false, initialBill, 
     <div className="flex items-center gap-1"><dt className="flex items-center gap-1"><Banknote aria-hidden="true" className="size-3.5" />Cash</dt><dd>{money(totals.CASH)}</dd></div>
     <div className="flex items-center gap-1"><dt className="flex items-center gap-1"><Wallet aria-hidden="true" className="size-3.5" />Bank transfer</dt><dd>{money(totals.BANK_TRANSFER)}</dd></div>
     <div className="font-semibold"><dt className="sr-only">Total</dt><dd>Total {money(total)}</dd></div>
+    {reviewedExpenses && shared && reviewedExpenses.entryExpenses + shared.cents > 0 &&
+      <div><dt>Expenses</dt><dd>{money(reviewedExpenses.entryExpenses + shared.cents)}</dd></div>}
+    {reviewedExpenses && <div><dt>Net collection</dt><dd>{money(reviewedExpenses.net)}</dd></div>}
+    {reviewedExpenses && <div><dt>Commission ({commissionRate}%)</dt><dd>{money(reviewedExpenses.amount)}</dd></div>}
   </dl>;
   return <section className="@container min-w-0 space-y-3 pb-2">
     {receipt && <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-card p-3">
@@ -257,16 +300,25 @@ export function CollectionForm({ today, collectors, batch = false, initialBill, 
     <div className="grid min-w-0 items-start gap-3 @[57rem]:grid-cols-[minmax(18rem,2fr)_minmax(0,3fr)]">
     <div className="min-w-0 space-y-3 rounded-xl border border-border/70 bg-card p-3 sm:p-4">
       <h2 className="border-b pb-2 text-sm font-semibold">{batch ? "Batch entry" : "Payment entry"}</h2>
+      {batch && <ExpenseFields label="Shared batch expense" value={sharedExpense} onChange={setSharedExpense} />}
       <div className="grid gap-3 sm:grid-cols-[minmax(0,12rem)_minmax(0,19rem)]">
         <FormField label="Collection date" htmlFor="collection-day" required>
           <AppDatePicker id="collection-day" max={today} value={day} allowTyping disabled={locked || Boolean(amount || notes)}
-            onChange={value => { if (value !== day) { setDay(value); clearEntry(); } }} />
+            onChange={value => {
+              if (value !== day) {
+                setDay(value);
+                clearEntry();
+                if (value >= today && collectors.some(collector => collector.id === employee && !collector.currentEligible)) setEmployee("");
+              }
+            }} />
         </FormField>
         <FormField label="Collected by" htmlFor="collection-employee" required>
           <AppSelect id="collection-employee" value={employee} disabled={locked} placeholder="Select a collector"
-            onValueChange={setEmployee} options={collectors.map(collector => ({ value: collector.id, label: collector.fullName }))} />
+            onValueChange={setEmployee} options={collectors.filter(collector => collector.currentEligible || day < today)
+              .map(collector => ({ value: collector.id, label: collector.fullName }))} />
         </FormField>
       </div>
+      <DriverOption employeeId={employee} day={day} activity="COLLECTIONS" locked={busy || Boolean(review)} onDecision={setDriverDecision} />
       {batch && drafts.length > 0 && <p className="mt-2 text-xs text-muted-foreground">Shared fields are locked while this batch has entries.</p>}
 
       {batch && <label className="flex items-center gap-2 text-xs font-medium">
@@ -282,7 +334,7 @@ export function CollectionForm({ today, collectors, batch = false, initialBill, 
         <div className="flex flex-wrap items-start justify-between gap-2">
           {batch && <div className="min-w-0"><h2 className="wrap-anywhere text-sm font-semibold">Bill {sale.bill} · {sale.customer}</h2><p className="text-xs text-muted-foreground">{sale.products}</p></div>}
           <Button size="sm" type="button" variant="ghost" onClick={() => {
-            if (amount || notes || method !== "CASH") setClearOpen(true);
+            if (amount || notes || expense.amount || expense.description || method !== "CASH") setClearOpen(true);
             else { clearEntry(); requestAnimationFrame(() => input.current?.focus()); }
           }}>{editing ? "Cancel edit" : "Clear bill"}</Button>
         </div>
@@ -303,6 +355,11 @@ export function CollectionForm({ today, collectors, batch = false, initialBill, 
             <AppSelect id="collection-method" value={method} onValueChange={value => setMethod(value as CollectionEntry["method"])} options={methods} />
           </FormField>
         </div>
+        <ExpenseFields label="Collection expense" value={expense} onChange={setExpense} />
+        {typedAmount !== null && parsedExpense && parsedExpense.cents <= typedAmount && <p className="text-xs tabular-nums">
+          Net collection {money(typedAmount - parsedExpense.cents)} · Commission ({commissionRate}%){" "}
+          {money(collectionCommissionCents(typedAmount - parsedExpense.cents, commissionRate))}
+        </p>}
         <div className="flex flex-wrap gap-1.5">
           {([["Regular installment", collectionCents(sale.regular ?? "") ?? 0], ["Overdue amount", sale.overdue], ["Full outstanding", sale.outstanding]] as const).filter(([, value]) => value > 0 && value <= sale.outstanding).map(([label, value]) =>
             <Button key={label} type="button" size="sm" variant="outline" onClick={() => setAmount(collectionDecimal(value))}>{label}</Button>)}
@@ -345,7 +402,7 @@ export function CollectionForm({ today, collectors, batch = false, initialBill, 
                   <td className="whitespace-nowrap text-right tabular-nums">{money(row.outstanding - received)}</td>
                   <td className="whitespace-nowrap text-right">
                     <Button type="button" size="icon-sm" variant="ghost" aria-label="Edit" title="Edit draft payment" disabled={Boolean(sale) || busy}
-                      onClick={() => { setEditing(row.id); setSale(row); setAmount(entry.amount); setMethod(entry.method); setNotes(entry.notes); }}><Pencil className="size-3.5" /></Button>
+                      onClick={() => { setEditing(row.id); setSale(row); setAmount(entry.amount); setMethod(entry.method); setNotes(entry.notes); setExpense(entry.expense ?? noExpense); }}><Pencil className="size-3.5" /></Button>
                     <Button type="button" size="icon-sm" variant="ghost" className="text-destructive hover:text-destructive" aria-label="Remove" title="Remove draft payment"
                       disabled={editing === row.id || busy} onClick={() => {
                         setDrafts(rows => rows.filter(draft => draft.sale.id !== row.id));
@@ -394,6 +451,9 @@ export function CollectionForm({ today, collectors, batch = false, initialBill, 
       confirmLabel={uncertain ? "Retry confirmation" : batch ? "Confirm & Save Batch" : "Confirm & Save Collection"}
       onCancel={() => { setReview(null); if (!batch) setDrafts([]); }} onConfirm={() => void submit()}>
       <div className="rounded-lg bg-muted/50 p-2.5">{totalSummary}</div>
+      {batch && shared && shared.cents > 0 && <p className="wrap-anywhere text-xs">
+        Shared expense {money(shared.cents)} · {shared.description}
+      </p>}
       {error && <div role="alert" className="space-y-1 rounded-lg border border-destructive/40 p-2.5 text-xs text-destructive">
         <p>{affectedBill && `Bill ${affectedBill}: `}{error}</p>
         {errorSale && !uncertain && <Button size="sm" variant="outline" type="button" disabled={busy}
@@ -405,6 +465,8 @@ export function CollectionForm({ today, collectors, batch = false, initialBill, 
           <span className="text-muted-foreground">{draft.entry.method === "CASH" ? "Cash" : "Bank transfer"}</span>
         </div>
         <Allocation draft={draft} expanded={!batch || undefined} />
+        {draft.entry.expense && (collectionCents(draft.entry.expense.amount) ?? 0) > 0 &&
+          <p className="wrap-anywhere text-xs">Expense {money(collectionCents(draft.entry.expense.amount) ?? 0)} · {draft.entry.expense.description}</p>}
         {draft.entry.notes && <p className="break-words text-xs text-muted-foreground">{draft.entry.notes}</p>}
         {errorSale === draft.sale.id && <p className="text-xs text-destructive">Review this bill</p>}
       </section>)}

@@ -11,8 +11,8 @@ const db = await connectVerifiedRefundTestDatabase();
 const runAdversarial = process.argv.includes("--adversarial");
 const root = "prisma/migrations";
 const names = (await readdir(root, { withFileTypes: true })).filter(entry => entry.isDirectory()).map(entry => entry.name).sort();
-assert.equal(names.length, 27);
-assert.deepEqual(names.slice(18), [
+assert.equal(names.length, 38);
+assert.deepEqual(names.slice(18, 27), [
   "20261127100000_add_refund_execution_structure",
   "20261127101000_guard_refund_execution_foundation",
   "20261128100000_guard_cash_refund_transitions",
@@ -22,6 +22,19 @@ assert.deepEqual(names.slice(18), [
   "20261128140000_guard_refund_recovery_clearance",
   "20261128150000_guard_verified_no_movement_amendment",
   "20261129100000_guard_sale_cancellation_completion",
+]);
+assert.deepEqual(names.slice(27), [
+  "20261201120000_add_collection_recording",
+  "20261201180000_add_sale_collection_restrictions",
+  "20261203180000_add_inventory_movement_types",
+  "20261203181000_add_products_inventory_management",
+  "20261203190000_add_inventory_costing",
+  "20261205100000_add_employee_operations",
+  "20261206100000_add_deferred_inventory",
+  "20261206110000_add_product_registration_order",
+  "20261206120000_add_sales_commission_sources",
+  "20261206130000_add_employee_employment_periods",
+  "20261206140000_add_employee_commission_adjustments",
 ]);
 const deploy = config => execFileSync(process.execPath,
   ["node_modules/prisma/build/index.js", "migrate", "deploy", "--config", config], {
@@ -824,9 +837,9 @@ try {
   console.log("PASS 25-to-26 historical preservation");
   const completionBaseline = await allHistoricalStates();
   deploy("prisma7.config.ts");
-  assert.equal(await applied(), 27);
+  assert.equal(await applied(), names.length);
   assert.deepEqual(await allHistoricalStates(), completionBaseline);
-  console.log("PASS 26-to-27 historical preservation");
+  console.log(`PASS 26-to-${names.length} historical preservation`);
 
   await rejected("historical execution blocks amendment",historicalExecution,c=>open(c,historicalExecution,2));
   await rejected("ambiguous failure blocks amendment",ambiguous,c=>open(c,ambiguous,2));

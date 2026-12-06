@@ -1,16 +1,18 @@
 "use server";
+import { randomUUID } from "node:crypto";
 import { getActiveSession } from "@/lib/auth-guards";
 import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
 import { Prisma } from "@/generated/prisma/client";
-import { addInventoryVariant, changeInventory, editInventoryItem, editInventoryProduct, initializeInventoryCost, inventoryName, InventoryError,
-  registerInventoryProduct, rejectInventory, runInventoryCommand, stockItems, stockProductSelect, type ProductInput, type StockEntry, type VariantInput } from "@/lib/product-inventory";
+import { addInventoryVariant, changeInventory, editInventoryItem, editInventoryProduct, initializeInventoryCost, initializeStock, inventoryName, InventoryError,
+  registerInventoryProduct, registerInventoryProducts, rejectInventory, runInventoryCommand, stockItems, stockProductSelect, type ProductInput, type StockEntry, type VariantInput } from "@/lib/product-inventory";
 import { lockInventoryProducts } from "@/lib/inventory-lock";
 import { reviewInventoryImport, signInventoryPreview, validateInventoryPreview, type InventoryImport } from "@/lib/product-import";
 
 type StockCommand = { kind: "RECEIPT" | "ADJUSTMENT"; entries: StockEntry[]; day: string; direction?: "IN" | "OUT"; reason?: string; notes?: string; reference?: string };
 type Command = { key: string } & (StockCommand |
   ({ kind: "COST_INITIALIZATION" } & Parameters<typeof initializeInventoryCost>[1]) |
+  ({ kind: "STOCK_INITIALIZATION" } & Parameters<typeof initializeStock>[3]) |
   { kind: "REGISTER"; product: ProductInput } |
   { kind: "METADATA"; productId: string; version: string; name: string; categoryId: string } |
   { kind: "VARIANT"; productId: string; value: VariantInput } |
@@ -23,9 +25,17 @@ async function adminId() {
   const session = await getActiveSession();
   return session?.user.role === "ADMIN" ? session.user.id : null;
 }
-function safeFailure(error: unknown) {
+function safeFailure(error: unknown, operation = "inventory command") {
   if (error instanceof InventoryError) return { success: false as const, error: error.message };
-  console.error("Inventory operation could not be confirmed.");
+  const code = error instanceof Prisma.PrismaClientKnownRequestError ? error.code : "UNEXPECTED";
+  // Prisma's invocation preamble can include paths or arguments. Log only its recognized expiration reason.
+  const expiration = code === "P2028" && error instanceof Prisma.PrismaClientKnownRequestError
+    ? error.message.match(/(?:Transaction already closed: )?A (?:query|commit) cannot be executed on an expired transaction\. The timeout for this transaction was \d+ ms, however \d+ ms passed since the start of the transaction\.\s*Consider increasing the interactive transaction timeout or doing less work in the transaction\./i)?.[0]
+    : undefined;
+  console.error("Inventory operation could not be confirmed.", { operation, code, ...(expiration && { reason: expiration }) });
+  if (operation === "workbook confirmation" && code === "P2028") {
+    return { success: false as const, error: "The database did not confirm the import in time. Retry the same confirmation to check whether it committed." };
+  }
   return { success: false as const, error: "Could not confirm the operation. Review your data or retry the same request." };
 }
 function refreshInventory(productId?: string) {
@@ -51,6 +61,26 @@ export async function searchProductOptions(type: "brand" | "category", query: st
   const args = { where: { ...(includeInactive ? {} : { isActive: true }), name: { contains: query.trim(), mode: "insensitive" as const } },
     select: { id: true, name: true }, take: 30, orderBy: { name: "asc" as const } };
   return type === "brand" ? prisma.brand.findMany(args) : type === "category" ? prisma.productCategory.findMany(args) : [];
+}
+
+export async function searchProductsForBrandVariant(brandId: string, query: string) {
+  if (!await adminId() || typeof brandId !== "string" || !/^[\w-]{1,150}$/.test(brandId) ||
+    typeof query !== "string" || query.trim().length < 2 || query.length > 150) return [];
+  const brand = await prisma.brand.findFirst({ where: { id: brandId, isActive: true }, select: { id: true } });
+  if (!brand) return [];
+  return prisma.product.findMany({
+    where: {
+      isActive: true,
+      name: { contains: query.trim(), mode: "insensitive" },
+      AND: [
+        { productBrands: { some: { isActive: true, brand: { isActive: true } } } },
+        { productBrands: { none: { brandId } } },
+      ],
+    },
+    select: { id: true, name: true },
+    take: 24,
+    orderBy: [{ name: "asc" }, { id: "asc" }],
+  });
 }
 
 export async function readCatalogLifecycle(scope: string, id: string) {
@@ -81,6 +111,7 @@ export async function saveInventory(command: Command) {
     const saved = await runInventoryCommand(actor, command, async (tx, id) => {
       switch (command.kind) {
         case "COST_INITIALIZATION": return initializeInventoryCost(tx, command);
+        case "STOCK_INITIALIZATION": return initializeStock(tx, id, actor, command);
         case "REGISTER": return registerInventoryProduct(tx, id, actor, command.product);
         case "RECEIPT":
         case "ADJUSTMENT": return changeInventory(tx, id, actor, command);
@@ -132,18 +163,18 @@ export async function saveInventory(command: Command) {
 }
 
 export async function previewProductImport(input: InventoryImport) {
-  const actor = await adminId();
-  if (!actor) return deny;
   try {
+    const actor = await adminId();
+    if (!actor) return deny;
     const rows = await reviewInventoryImport(prisma, input);
     return { success: true as const, rows, token: signInventoryPreview(actor, input, rows) };
-  } catch (error) { return safeFailure(error); }
+  } catch (error) { return safeFailure(error, "workbook preview"); }
 }
 
 export async function confirmProductImport(input: InventoryImport, token: string, key: string) {
-  const actor = await adminId();
-  if (!actor) return deny;
   try {
+    const actor = await adminId();
+    if (!actor) return deny;
     const saved = await runInventoryCommand(actor, { ...input, key, token } as InventoryImport & { key: string; token: string }, async (tx, id) => {
       const rows = await reviewInventoryImport(tx, input);
       validateInventoryPreview(token, actor, input, rows);
@@ -156,32 +187,34 @@ export async function confirmProductImport(input: InventoryImport, token: string
       }
       const categories = new Map<string, string>();
       const brands = new Map<string, string>();
+      const newCategories: Prisma.ProductCategoryCreateManyInput[] = [];
+      const newBrands: Prisma.BrandCreateManyInput[] = [];
       const products = new Map<string, ProductInput>();
       for (const row of rows) {
         if (!("category" in row)) return rejectInventory("The workbook contains an invalid product.");
         let categoryId = row.categoryId ?? categories.get(row.category.toLowerCase());
         if (!categoryId && row.createCategory) {
-          categoryId = (await tx.productCategory.create({ data: { name: row.category } })).id;
+          categoryId = randomUUID();
+          newCategories.push({ id: categoryId, name: row.category });
           categories.set(row.category.toLowerCase(), categoryId);
         }
         let brandId = row.brandId ?? brands.get(row.brand.toLowerCase());
         if (!brandId && row.createBrand) {
-          brandId = (await tx.brand.create({ data: { name: row.brand } })).id;
+          brandId = randomUUID();
+          newBrands.push({ id: brandId, name: row.brand });
           brands.set(row.brand.toLowerCase(), brandId);
         }
         const group = products.get(row.name.toLowerCase()) ?? { name: row.name, categoryId: categoryId ?? "", variants: [] };
-        group.variants.push({ brandId: brandId ?? "", price: row.price, buyingPrice: row.buyingPrice, quantity: row.quantity, threshold: row.threshold });
+        group.variants.push({ brandId: brandId ?? "", price: row.price, buyingPrice: row.buyingPrice,
+          quantity: row.quantity, threshold: row.threshold, salesCommission: row.salesCommission });
         products.set(row.name.toLowerCase(), group);
       }
-      let variants = 0, units = 0;
-      for (const [index, product] of [...products.values()].entries()) {
-        const result = await registerInventoryProduct(tx, id, actor, product, index);
-        variants += result.variants; units += result.units;
-      }
-      return { products: products.size, variants, units, rows: rows.length };
+      if (newCategories.length) await tx.productCategory.createMany({ data: newCategories });
+      if (newBrands.length) await tx.brand.createMany({ data: newBrands });
+      return registerInventoryProducts(tx, id, actor, [...products.values()]);
     });
     refreshInventory();
     return { success: true as const, ...saved };
-  } catch (error) { return safeFailure(error); }
+  } catch (error) { return safeFailure(error, "workbook confirmation"); }
 }
 

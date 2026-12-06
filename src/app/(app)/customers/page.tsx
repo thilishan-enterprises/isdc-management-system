@@ -1,3 +1,4 @@
+import { directoryPageSize } from "@/lib/directory-pagination";
 import { Suspense } from "react";
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
@@ -123,10 +124,7 @@ async function CustomersContent({ searchParams }: CustomersPageProps) {
 
   const direction = params.direction === "asc" ? "asc" : "desc";
 
-  const requestedSize = Number(params.size ?? "25");
-  const pageSize = [10, 25, 50, 100].includes(requestedSize)
-    ? requestedSize
-    : 25;
+  const pageSize = directoryPageSize(params.size);
 
   const sortFields = {
     customer: "fullName",
@@ -426,7 +424,6 @@ async function CustomersContent({ searchParams }: CustomersPageProps) {
                 createdTo,
               )
             }
-            pageSizeOptions={[10, 25, 50, 100]}
             pageSizeHref={(size) =>
               buildCustomersUrl(
                 q,

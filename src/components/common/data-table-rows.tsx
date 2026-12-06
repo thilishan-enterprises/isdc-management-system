@@ -530,6 +530,10 @@ export function DataTableRows({
 
       {/* Table */}
       <div
+        data-table-scroll-region
+        tabIndex={fillHeight ? 0 : undefined}
+        aria-label={fillHeight ? "Table records" : undefined}
+        role={fillHeight ? "region" : undefined}
         className={[
           "w-full min-w-0 overflow-x-auto",
           fillHeight ? "min-h-0 flex-1 overflow-y-auto overscroll-contain" : "",

@@ -1,3 +1,4 @@
+import { directoryPageSize } from "@/lib/directory-pagination";
 import { parseMoneyToCents } from "./calculations";
 
 export const SALES_STATUSES = [
@@ -161,7 +162,6 @@ function validCalendarDate(value: unknown) {
 
 export function parseSalesDirectoryParams(raw: RawSalesDirectoryParams) {
   const requestedPage = Number(raw.page ?? "1");
-  const requestedSize = Number(raw.size ?? "25");
   const optionalSet = new Set<string>(SALES_OPTIONAL_COLUMNS);
 
   return {
@@ -185,9 +185,7 @@ export function parseSalesDirectoryParams(raw: RawSalesDirectoryParams) {
       Number.isSafeInteger(requestedPage) && requestedPage > 0
         ? requestedPage
         : 1,
-    pageSize: [10, 25, 50, 100].includes(requestedSize)
-      ? requestedSize
-      : 25,
+    pageSize: directoryPageSize(raw.size),
     optionalColumns: Array.from(
       new Set(
         String(raw.columns ?? "")

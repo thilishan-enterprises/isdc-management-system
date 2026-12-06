@@ -23,6 +23,7 @@ export function DataTablePageSize({ value, options }: Props) {
 
       <div className="w-[85px]">
         <AppSelect
+          ariaLabel="Rows per page"
           value={String(value)}
           options={options.map(({ value, label }) => ({
             value,

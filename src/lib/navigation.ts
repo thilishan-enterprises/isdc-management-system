@@ -75,7 +75,7 @@ export const navigationGroups: readonly NavigationGroup[] = [
         title: "Employees",
         href: "/employees",
         icon: BriefcaseBusiness,
-        allowedRoles: ADMIN_ONLY,
+        allowedRoles: ALL_ROLES,
       },
       {
         title: "Vehicles",
@@ -116,12 +116,17 @@ export function getNavigationForRole(role: AppRole): NavigationGroup[] {
   return navigationGroups
     .map((group) => ({
       ...group,
-      items: group.items.filter((item) => item.allowedRoles.includes(role)),
+      items: group.items
+        .filter((item) => item.allowedRoles.includes(role))
+        .map((item) => item.title === "Employees" && role === "STAFF"
+          ? { ...item, href: "/sales/employee-commissions" }
+          : item),
     }))
     .filter((group) => group.items.length > 0);
 }
 
 export function getNavigationTitle(pathname: string) {
+  if (/^\/sales\/(employee-commissions|product-commissions)(?:\/|$)/.test(pathname)) return "Employees";
   const matchingItem = navigationGroups
     .flatMap((group) => group.items)
     .filter(

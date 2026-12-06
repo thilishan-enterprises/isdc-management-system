@@ -5,8 +5,9 @@ import { getActiveSession } from "@/lib/auth-guards";
 import { averageCost } from "@/lib/inventory-cost";
 import { prisma } from "@/lib/prisma";
 
-const eligibleVariant = { isActive: true, stockQuantity: { gt: 0 }, brand: { isActive: true } };
-const eligibleBase = { productBrands: { none: {} }, stockQuantity: { gt: 0 } };
+const availability = { OR: [{ stockInitialized: false }, { stockQuantity: { gt: 0 } }] };
+const eligibleVariant = { isActive: true, ...availability, brand: { isActive: true } };
+const eligibleBase = { productBrands: { none: {} }, ...availability };
 
 function eligibleProduct(category?: string, brand?: string): Prisma.ProductWhereInput {
   return {
@@ -61,7 +62,7 @@ export async function resolveSaleProduct(id: string, brand?: string, autoBrand =
   const session = await getActiveSession();
   if (!session || !validId(id) || (brand !== undefined && !validId(brand))) return null;
   const showCost = session.user.role === "ADMIN";
-  const stockFields = { price: true, stockQuantity: true, knownInventoryCost: showCost, inventoryCostKnown: showCost } as const;
+  const stockFields = { price: true, stockQuantity: true, stockInitialized: true, knownInventoryCost: showCost, inventoryCostKnown: showCost } as const;
   const product = await prisma.product.findFirst({
     where: { id, AND: [eligibleProduct()] },
     select: {
@@ -88,7 +89,7 @@ export async function resolveSaleProduct(id: string, brand?: string, autoBrand =
       variantId: variant?.id ?? null,
       brand: variant ? { value: variant.brand.id, label: variant.brand.name } : null,
       price: stock.price.toFixed(2),
-      quantity: stock.stockQuantity,
+      quantity: stock.stockInitialized ? stock.stockQuantity : null,
       ...(showCost && { averageCost: averageCost(stock) }),
     } : null,
   };

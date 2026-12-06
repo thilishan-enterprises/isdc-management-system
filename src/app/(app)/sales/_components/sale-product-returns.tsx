@@ -128,6 +128,7 @@ export type SaleProductReturnsProps = {
     productName: string;
     brandName: string | null;
     quantity: number;
+    stockDeducted: boolean;
   }>;
   workspace: Workspace;
 };
@@ -452,6 +453,9 @@ export function SaleProductReturns({
   const itemsSummary = <ul className="divide-y overflow-hidden rounded-lg bg-muted/45 text-sm">{progress.map(item => {
     return <li key={item.saleItemId} className="space-y-1.5 px-3 py-2.5">
       <p className="font-semibold wrap-anywhere">{item.productName} · <span className="font-normal tabular-nums text-muted-foreground">{item.soldQuantity} sold</span></p>
+      {itemById.get(item.saleItemId)?.stockDeducted === false && <p className="text-xs text-muted-foreground">
+        No stock was deducted for this sale. Record receipt and inspection here, then review the physical count before adjusting inventory.
+      </p>}
       <ul aria-label="Recorded quantities" className="flex flex-wrap gap-x-3 gap-y-1 text-xs tabular-nums text-muted-foreground">
         <li>{item.physicallyReceivedQuantity} received</li>
         <li>{item.confirmedCustomerRetainedQuantity} kept by customer</li>

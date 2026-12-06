@@ -1,14 +1,15 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { changeCost, averageCost, isBelowAverage, purchaseCost } from "@/lib/inventory-cost";
 import { Prisma } from "@/generated/prisma/client";
+import { parseProductCommission } from "@/lib/employee-commission-money";
 import { inventoryBuyingPrice, inventoryName, inventoryQuantity, inventoryPrice, inventoryDate, InventoryError, rejectInventory, stockItems, stockProductSelect } from "@/lib/product-inventory";
 
-export const productHeaders = ["Product Name", "Brand", "Category", "Buying Price", "Selling Price", "Opening Stock", "Low Stock Threshold"];
+export const productHeaders = ["Product Name", "Brand", "Category", "Buying Price", "Selling Price", "Opening Stock", "Low Stock Threshold", "Sales Commission per Unit"];
 export const receiptHeaders = ["Product Name", "Brand", "Received Quantity", "Buying Price per Unit", "New Selling Price", "Reference or Notes"];
 export type InventoryImportKind = "PRODUCT_IMPORT" | "STOCK_IMPORT";
 export type InventoryImportRow = { row: number; values: string[]; formula: boolean };
 export type InventoryImport = { kind: InventoryImportKind; filename: string; day: string; rows: InventoryImportRow[] };
-type ProductRow = { name: string; brand: string; category: string; buyingPrice: string; price: string; quantity: string; threshold: string; brandId?: string; categoryId?: string; createBrand?: boolean; createCategory?: boolean };
+type ProductRow = { name: string; brand: string; category: string; buyingPrice: string; price: string; quantity: string; threshold: string; salesCommission: string; brandId?: string; categoryId?: string; createBrand?: boolean; createCategory?: boolean };
 type ReceiptRow = { productId: string; variantId: string | null; stock: number; version: string; buyingPrice: string; newSellingPrice?: string; purchaseTotal: string; projectedAverage: string | null; belowCost: boolean; quantity: string; name: string; brand: string; notes: string };
 type Row = { row: number; error: string } | ({ row: number } & (ProductRow | ReceiptRow));
 type Tx = Prisma.TransactionClient;
@@ -23,22 +24,51 @@ async function lookup(tx: Tx, entities: "Brand" | "Product" | "ProductCategory",
   return grouped;
 }
 const key = (value: string) => value.toLowerCase();
+function column<T>(name: string, validate: () => T): T {
+  try { return validate(); }
+  catch (error) {
+    if (error instanceof InventoryError) rejectInventory(name + ": " + error.message);
+    throw error;
+  }
+}
 export async function reviewInventoryImport(tx: Tx, input: InventoryImport) {
   if (!["PRODUCT_IMPORT", "STOCK_IMPORT"].includes(input.kind) || !Array.isArray(input.rows) || !input.rows.length || input.rows.length > 2_000 ||
     typeof input.filename !== "string" || !input.filename.toLowerCase().endsWith(".xlsx") || input.filename.length > 255) rejectInventory("Choose an Excel workbook of at most 2,000 rows.");
+  if (input.rows.some(row => !row || !Number.isInteger(row.row) || row.row < 2 || row.row > 2_001) ||
+    new Set(input.rows.map(row => row.row)).size !== input.rows.length) {
+    rejectInventory("The workbook contains invalid or duplicate row positions. Download a fresh template and paste the values into the Inventory sheet.");
+  }
   if (input.kind === "STOCK_IMPORT") inventoryDate(input.day);
-  type ParsedRow = { row: number; name: string; brand: string; quantity: string; buyingPrice: string; newSellingPrice?: string; category?: string; price?: string; threshold?: string; notes?: string };
+  const headings = input.kind === "PRODUCT_IMPORT" ? productHeaders : receiptHeaders;
+  type ParsedRow = { row: number; name: string; brand: string; quantity: string; buyingPrice: string; salesCommission?: string; newSellingPrice?: string; category?: string; price?: string; threshold?: string; notes?: string };
   const parsed = input.rows.map((row): ParsedRow | { row: number; error: string } => {
     try {
-      if (row.formula || !Number.isInteger(row.row) || row.row < 2 ||
-        !Array.isArray(row.values) || row.values.length !== (input.kind === "PRODUCT_IMPORT" ? productHeaders.length : receiptHeaders.length) ||
-        row.values.some(value => typeof value !== "string" || value.length > 1000)) rejectInventory("Unsupported spreadsheet data or formula.");
-      const [product, brand, third, fourth, fifth, sixth, seventh] = row.values.map(value => value.trim());
-      const name = inventoryName(product);
-      const brandName = brand ? inventoryName(brand) : "";
-      return input.kind === "PRODUCT_IMPORT" ? { row: row.row, name, brand: brandName, category: third ? inventoryName(third) : "",
-        buyingPrice: inventoryBuyingPrice(fourth).toFixed(2), price: inventoryPrice(fifth).toFixed(2), quantity: String(inventoryQuantity(sixth || "0")), threshold: String(inventoryQuantity(seventh || "0")) } :
-        { row: row.row, name, brand: brandName, quantity: String(inventoryQuantity(third, 1)), buyingPrice: inventoryBuyingPrice(fourth).toFixed(2), newSellingPrice: fifth ? inventoryPrice(fifth).toFixed(2) : undefined, notes: sixth };
+      if (row.formula) rejectInventory("Formulas are unsupported. Paste the result as a plain value.");
+      if (!Array.isArray(row.values) || (row.values.length !== headings.length &&
+        !(input.kind === "PRODUCT_IMPORT" && row.values.length === headings.length - 1))) rejectInventory("The number of columns does not match the template.");
+      const invalidColumn = row.values.findIndex(value => typeof value !== "string" || value.length > 1000);
+      if (invalidColumn !== -1) rejectInventory(headings[invalidColumn] + ": use a plain value of at most 1,000 characters.");
+      const [product, brand, third, fourth, fifth, sixth, seventh, commission = ""] = row.values.map(value => value.trim());
+      if (!product) rejectInventory("Product Name: enter a product name.");
+      if (input.kind === "PRODUCT_IMPORT" && !fifth) rejectInventory("Selling Price: enter a positive selling price.");
+      const name = column("Product Name", () => inventoryName(product));
+      const brandName = brand ? column("Brand", () => inventoryName(brand)) : "";
+      if (input.kind === "PRODUCT_IMPORT" && /^0+(?:\.0+)?$/.test(fourth)) {
+        rejectInventory("Buying Price: enter a positive price or leave blank if the actual price is unknown.");
+      }
+      let salesCommission = "";
+      if (input.kind === "PRODUCT_IMPORT") {
+        try { salesCommission = parseProductCommission(commission)?.toFixed(2) ?? ""; }
+        catch { rejectInventory("Sales Commission per Unit: enter a nonnegative amount with up to two decimal places, or leave blank."); }
+      }
+      return input.kind === "PRODUCT_IMPORT" ? { row: row.row, name, brand: brandName, category: third ? column("Category", () => inventoryName(third)) : "",
+        buyingPrice: fourth ? column("Buying Price", () => inventoryBuyingPrice(fourth).toFixed(2)) : "",
+        price: column("Selling Price", () => inventoryPrice(fifth).toFixed(2)),
+        quantity: sixth ? column("Opening Stock", () => String(inventoryQuantity(sixth))) : "",
+        threshold: column("Low Stock Threshold", () => String(inventoryQuantity(seventh || "0"))), salesCommission } :
+        { row: row.row, name, brand: brandName, quantity: column("Received Quantity", () => String(inventoryQuantity(third, 1))),
+          buyingPrice: column("Buying Price per Unit", () => inventoryBuyingPrice(fourth).toFixed(2)),
+          newSellingPrice: fifth ? column("New Selling Price", () => inventoryPrice(fifth).toFixed(2)) : undefined, notes: sixth };
     } catch (error) {
       return { row: row.row, error: error instanceof InventoryError ? error.message : "Invalid spreadsheet row." };
     }
@@ -58,17 +88,18 @@ export async function reviewInventoryImport(tx: Tx, input: InventoryImport) {
     const failure = (error: string) => ({ row: row.row, error });
     const group = grouped.get(key(row.name))!;
     const existing = products.get(key(row.name)) ?? [];
-    if (group.filter(other => key(other.brand) === key(row.brand)).length > 1) return failure("Duplicate product and brand combination.");
+    const duplicateRows = group.filter(other => key(other.brand) === key(row.brand) && other.row !== row.row);
+    if (duplicateRows.length) return failure("Product Name / Brand: duplicate combination on row " + duplicateRows[0].row + ".");
     if (input.kind === "PRODUCT_IMPORT") {
       if (existing.length) return failure("Product already exists. Add variants from Product Details.");
-      if (group.length > 100 || (group.length > 1 && group.some(other => !other.brand))) return failure("Mixed or excessive product variants.");
-      if (new Set(group.map(other => key(other.category ?? ""))).size > 1) return failure("Conflicting categories for this product.");
+      if (group.length > 100 || (group.length > 1 && group.some(other => !other.brand))) return failure("Brand: use one unbranded row or up to 100 distinct branded rows for the product.");
+      if (new Set(group.map(other => key(other.category ?? ""))).size > 1) return failure("Category: use the same category on every row for this product.");
       const brand = brands.get(key(row.brand)) ?? [];
       const category = categories.get(key(row.category ?? "")) ?? [];
       if (brand.length > 1 || category.length > 1 || brand[0]?.isActive === false || category[0]?.isActive === false)
         return failure("The brand or category is ambiguous or inactive.");
       return { row: row.row, name: row.name, brand: row.brand, category: row.category!, price: row.price!, buyingPrice: row.buyingPrice, quantity: row.quantity,
-        threshold: row.threshold!, brandId: brand[0]?.id, categoryId: category[0]?.id, createBrand: Boolean(row.brand && !brand.length),
+        threshold: row.threshold!, salesCommission: row.salesCommission ?? "", brandId: brand[0]?.id, categoryId: category[0]?.id, createBrand: Boolean(row.brand && !brand.length),
         createCategory: Boolean(row.category && !category.length) };
     }
     if (existing.length !== 1) return failure("Product is missing or ambiguous.");
@@ -76,6 +107,7 @@ export async function reviewInventoryImport(tx: Tx, input: InventoryImport) {
     const matches = product ? stockItems(product).filter(item => key(item.brandName ?? "") === key(row.brand)) : [];
     if (matches.length !== 1 || !matches[0].active) return failure("Stock item is missing, ambiguous or inactive.");
     const item = matches[0];
+    if (!item.stockInitialized) return failure("Initialize physical stock before receiving stock.");
     if (!item.inventoryCostKnown) return failure("Initialize inventory cost before receiving stock.");
     if (item.stock + Number(row.quantity) > 2147483647) return failure("Resulting stock exceeds the supported range.");
     const purchaseTotal = purchaseCost(row.buyingPrice, Number(row.quantity));

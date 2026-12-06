@@ -37,7 +37,7 @@ export type RestorationBlockCode =
   | "ALREADY_RESTORED" | "NOT_RESTOCKABLE" | "UNFINALIZED_RECEIPT"
   | "UNFINALIZED_INSPECTION" | "INSPECTION_NOT_RESTOCKABLE" | "MISSING_SALE_ISSUE"
   | "AMBIGUOUS_SALE_ISSUE" | "MISSING_PRODUCT" | "MISSING_PRODUCT_BRAND"
-  | "INVENTORY_OWNERSHIP_MISMATCH";
+  | "INVENTORY_OWNERSHIP_MISMATCH" | "NO_ORIGINAL_STOCK_DEDUCTION";
 
 type Candidate = {
   id: string; quantity: number; type: string; saleItemId: string; originalProductId: string;
@@ -45,12 +45,14 @@ type Candidate = {
   sourceIssueMovementId: string | null; inventoryMovement: { id: string; quantity: number } | null;
   inspectionItem: null | { outcome: string; quantity: number; inspection: { finalizedAt: Date | null }; receiptItem: { receipt: { finalizedAt: Date | null } } };
   sourceIssueMovement: null | { id: string; type: string; saleId: string | null; saleItemId: string | null; productId: string; productBrandId: string | null; productNameSnapshot: string; productBrandIdSnapshot: string | null; brandNameSnapshot: string | null };
-  saleItem: { saleId: string };
+  saleItem: { saleId: string; stockDeducted: boolean };
 };
 
 function blockReason(candidate: Candidate, destination: { product: { id: string } | null; brand: { productId: string } | null }): { code: RestorationBlockCode; message: string } | null {
   if (candidate.inventoryMovement) return { code: "ALREADY_RESTORED", message: "Inventory was already restored for this disposition." };
   if (candidate.type !== "RETURNED_RESTOCKABLE") return { code: "NOT_RESTOCKABLE", message: "Only confirmed restockable goods can be restored." };
+  if (!candidate.saleItem.stockDeducted) return { code: "NO_ORIGINAL_STOCK_DEDUCTION",
+    message: "This sale did not deduct stock. Review whether the physical count already includes the returned item before recording any separate inventory correction." };
   if (!candidate.inspectionItem?.receiptItem.receipt.finalizedAt) return { code: "UNFINALIZED_RECEIPT", message: "Finalized physical receipt evidence is required." };
   if (!candidate.inspectionItem.inspection.finalizedAt) return { code: "UNFINALIZED_INSPECTION", message: "Finalized inspection evidence is required." };
   if (candidate.inspectionItem.outcome !== "RESTOCKABLE" || candidate.inspectionItem.quantity !== candidate.quantity) return { code: "INSPECTION_NOT_RESTOCKABLE", message: "The exact source inspection is not restockable." };
@@ -110,7 +112,7 @@ export async function restoreSaleReturnInventory(input: RestoreInventoryInput, a
         orderBy: { id: "asc" },
         select: {
           id: true, quantity: true, type: true, saleItemId: true, originalProductId: true, originalProductBrandId: true, originalProductName: true, originalBrandName: true, sourceIssueMovementId: true,
-          inventoryMovement: { select: { id: true, quantity: true } }, saleItem: { select: { saleId: true } },
+          inventoryMovement: { select: { id: true, quantity: true } }, saleItem: { select: { saleId: true, stockDeducted: true } },
           sourceIssueMovement: { select: { quantity: true, movementCost: true, id: true, type: true, saleId: true, saleItemId: true, productId: true, productBrandId: true, productNameSnapshot: true, productBrandIdSnapshot: true, brandNameSnapshot: true } },
           inspectionItem: { select: { outcome: true, quantity: true, inspection: { select: { finalizedAt: true } }, receiptItem: { select: { receipt: { select: { finalizedAt: true } } } } } },
         },

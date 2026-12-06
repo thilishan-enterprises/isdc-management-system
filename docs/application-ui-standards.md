@@ -23,6 +23,10 @@ The shared header presents the total selected, the current-page count when usefu
 
 Use `standalone` for a toolbar above a directory table, with the statistics toggle at the right edge of its action group. Products and Collections both use `DataTable` with `nowrap` for standard directories. Let long secondary text wrap or truncate within the cell where appropriate and keep horizontal scrolling inside the table.
 
+Count records using the same server-side predicate as the page query. Pass that total to `directoryWindow` and use its bounded skip and take values. The shared footer shows **Showing X–Y of Z records**, **Rows per page**, and **Page X of Y**, with first, previous, next and last navigation when applicable. The supported sizes are 10, 25, 50 and 100, defaulting to 25. Use `directoryLinks` to preserve search, filters and sorting while resetting the page when the size changes.
+
+Wrap standalone directory content in `DirectoryContent` within `PageWorkspace` and set `fillHeight` on `DataTable`. Keep module navigation, statistics and search controls outside the scrolling table body. The same scroll region manages both axes, keeping its headers sticky and the pagination footer visible. Preserve selection across pages using the existing selection provider. Let toolbars and the footer wrap on narrow screens. Keep forms, details, dialogs, imports, batch entry and embedded tables in natural page flow, including embedded tables with their own pagination.
+
 ## Registration, editing, and details
 
 Use the existing application heading and short section headings without repeating the page title. Align `HeaderBackLink` on the right of the relevant header. It uses the shared button style and `UnsavedChangesLink`. Carry verified return context when the route supports it.
@@ -48,8 +52,17 @@ Use compact `ConfirmationDialog` for financial review. Show the reviewed date, c
 
 For read-only financial history, give a record row a keyboard-accessible destination and keep a visible primary link in it. Preserve its search, filters and pagination in the return link. Display actual business dates separately from recorded timestamps, and label salesperson, collector and recorder independently. Collections uses `DataTableToolbar` searchable filters and its opt-in Clear All behavior, which keeps the main text query.
 
+## Scrolling across client-side navigation
+
+The authenticated `SidebarInset` is a persistent, nested scroll container and is keyboard-focusable so End/Home can operate its scroll position. In the browser regression, a real Next.js sidebar navigation from a scrolled page resets the shell to the top while query-only changes keep their position. Keep route scroll ownership explicit and avoid adding a second reset mechanism unless a reproducible route demonstrates that the shared navigation behavior fails.
+
+Keep page scroll ownership explicit: ordinary forms and details use the shell's vertical scrolling, while full-height directories keep their scroll region inside `DataTable`. Do not move scrolling to the document or reset table-region scroll as a substitute. When changing the persistent shell, route layouts, or scroll modes, extend and run the client-navigation regression in `tests/e2e/employees.spec.ts`: it wheels a populated long page, verifies End/Home on the focused shell, follows real module links across Employees, Sales, Products and Collections, checks the shell offset, verifies internal directory scrolling, exercises back/forward, and navigates after a dialog closes. Direct URL and refresh checks alone do not cover this behavior.
+
 ## Visual and feedback defaults
 
 The centralized table styles use 12px data text and 16px line height, 11px headers with 16px line height and weight 600, and a 48.5px ordinary row baseline. Multiline content can expand. Follow the shared cell padding, button sizing, theme colors, and responsive wrapping. Use `Skeleton` or a named loading status while loading, and the shared DataTable empty state when filters produce no rows. Publish confirmed operation outcomes with `notify`. Keep field validation and actionable dialog errors near the relevant controls.
 
 References include `src/components/common/data-table.tsx`, `data-table-rows.tsx`, `data-table-toolbar.tsx`, `data-table-selection-toolbar.tsx`, `record-selection-provider.tsx`, `header-back-link.tsx`, and `src/app/(app)/products/product-forms.tsx`.
+### Product catalogue ordering
+
+The Products directory defaults to oldest registration first. Products that predate the registration sequence appear first in ascending `createdAt`, name, and ID order. This deterministic fallback does not reconstruct the order of earlier workbooks. New registrations use the database sequence, and a bulk import assigns sequence values in workbook first-occurrence order. Explicit sort selections still override the default. Brands and Categories default to alphabetical ordering.

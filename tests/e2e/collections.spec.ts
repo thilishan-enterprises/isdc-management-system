@@ -53,6 +53,66 @@ async function chooseBill(page: Page, bill: string) {
   await expect(page.getByLabel("Actual amount (LKR)")).toBeFocused();
 }
 
+test("reviews a gross payment and separate employee expense", async ({ page }, info) => {
+  test.skip(!fixture || info.project.name !== "mobile", "Uses the isolated mobile collections fixture.");
+  await signIn(page, "STAFF");
+  await page.goto("/collections?mode=record");
+  await chooseOption(page, "Collected by", "Test Collector");
+  await chooseDate(page, fixture!.day);
+  await chooseBill(page, "8832");
+  await page.getByLabel("Actual amount (LKR)").fill("5000");
+  await page.getByText("Collection expense", { exact: true }).click();
+  await page.getByLabel("Collection expense (LKR)").fill("1000");
+  await page.getByLabel("Expense description").fill("Synthetic site visit");
+  await expect(page.getByText(/Net collection LKR 4,000\.00.*LKR 400\.00/)).toBeVisible();
+  await shot(page, info, "expenses-individual-mobile");
+  await page.getByRole("button", { name: "Review Collection" }).click();
+  const dialog = page.getByRole("alertdialog", { name: "Review collection" });
+  await expect(dialog.getByText("Total LKR 5,000.00", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("LKR 4,000.00", { exact: true })).toBeVisible();
+  await shot(page, info, "commission-review-mobile");
+});
+
+test("reviews per-entry and shared expenses on a batch", async ({ page }, info) => {
+  test.skip(!fixture || info.project.name !== "desktop", "Uses the isolated desktop Collections fixture.");
+  await signIn(page, "STAFF");
+  await page.goto("/collections/batch");
+  await chooseOption(page, "Collected by", "Test Collector");
+  await chooseDate(page, fixture!.day);
+  await chooseBill(page, "8832");
+  await page.getByLabel("Actual amount (LKR)").fill("5000");
+  await page.getByText("Collection expense", { exact: true }).click();
+  await page.getByLabel("Collection expense (LKR)").fill("1000");
+  await page.getByLabel("Expense description", { exact: true }).filter({ visible: true }).fill("Synthetic visit");
+  await shot(page, info, "batch-individual-expense");
+  await page.getByRole("button", { name: "Add to Batch" }).click();
+  await page.getByText("Shared batch expense", { exact: true }).click();
+  await page.getByLabel("Shared batch expense (LKR)").fill("500");
+  await page.getByLabel("Expense description", { exact: true }).filter({ visible: true }).fill("Synthetic shared transport");
+  await shot(page, info, "batch-shared-expense");
+  await page.getByRole("button", { name: "Review Batch", exact: true }).click();
+  const review = page.getByRole("alertdialog", { name: "Review batch" });
+  await expect(review).toContainText("Total LKR 5,000.00");
+  await expect(review).toContainText("LKR 3,500.00");
+  await expect(review).toContainText("LKR 350.00");
+  await shot(page, info, "batch-expense-review");
+});
+
+test("shows an automatic batch Driver suggestion and explicit not-driving override", async ({ page }, info) => {
+  test.skip(!fixture || info.project.name !== "desktop", "Uses the isolated desktop Collections fixture.");
+  await signIn(page, "STAFF");
+  await page.goto("/collections/batch");
+  await chooseOption(page, "Collected by", "Test Collector");
+  await chooseDate(page, "2024-02-10");
+  await chooseBill(page, "8832");
+  const driver = page.getByRole("checkbox", { name: "Also assign Driver duty for this date" });
+  await expect(driver).toBeChecked();
+  await shot(page, info, "batch-driver-suggestion");
+  await driver.uncheck();
+  await expect(driver).not.toBeChecked();
+  await shot(page, info, "batch-driver-not-driving-override");
+});
+
 test("records a backdated collection and a twenty-bill batch", async ({ page }, info) => {
   test.skip(!fixture || info.project.name !== "desktop", "Uses dedicated synthetic collection fixtures.");
   test.setTimeout(120_000);
@@ -489,7 +549,8 @@ test("scrolls from the Collections page body with twenty batch entries", async (
   }
 
   await page.setViewportSize({ width: viewport.width, height: 390 });
-  for (const query of ["", "?view=due", "?view=payments", "?view=batches", "?mode=record&record=collection-sale-1"]) {
+  // Standalone history and due tables use an internal scroll body, covered by shared-table.spec.ts.
+  for (const query of ["", "?mode=record&record=collection-sale-1"]) {
     await page.goto("/collections" + query, { waitUntil:"domcontentloaded", timeout:25_000 });
     await expect(shell.getByRole("heading", { name: "Collections", exact: true })).toBeVisible();
     await scrollBody();

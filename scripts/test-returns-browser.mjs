@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 const tag = randomBytes(6).toString("hex");
 const name = `isdc-returns-e2e-${tag}`;
 const password = randomBytes(24).toString("hex");
-const docker = (...args) => execFileSync("docker", args, {
+const docker = (...args) => execFileSync("docker", ["--context", "desktop-linux", ...args], {
   encoding: "utf8", timeout: 60_000, windowsHide: true,
 });
 let container;

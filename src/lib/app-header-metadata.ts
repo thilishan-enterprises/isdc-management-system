@@ -8,6 +8,36 @@ export type AppHeaderMetadata = {
 // Edit page titles and subtitles here. The most specific matching path wins.
 const appHeaderRoutes: ReadonlyArray<AppHeaderMetadata & { path: string }> = [
   {
+    path: "/sales/employee-commissions",
+    title: "Employees",
+    subtitle: "Review employee duties, commissions and payment status.",
+  },
+  {
+    path: "/sales/product-commissions/workbook/history",
+    title: "Employees",
+    subtitle: "Review product commission workbook updates.",
+  },
+  {
+    path: "/sales/product-commissions/workbook",
+    title: "Employees",
+    subtitle: "Update future product commissions from Excel.",
+  },
+  {
+    path: "/sales/product-commissions",
+    title: "Employees",
+    subtitle: "Maintain product commissions for future sales.",
+  },
+  {
+    path: "/employees/commissions/settings",
+    title: "Commission Settings",
+    subtitle: "Configure future commission defaults and settlement activation.",
+  },
+  {
+    path: "/employees/commissions",
+    title: "Employee Commissions",
+    subtitle: "Review employee commission activity and payment history.",
+  },
+  {
     path: "/customers/import/history",
     title: "Customer Import History",
     subtitle: "Review customer import progress, outcomes and counts.",
@@ -57,7 +87,7 @@ const appHeaderRoutes: ReadonlyArray<AppHeaderMetadata & { path: string }> = [
   {
     path: "/employees",
     title: "Employees",
-    subtitle: "Manage employee details and collection commission rates.",
+    subtitle: "Manage employee profiles, daily assignments and attendance.",
   },
   {
     path: "/vehicles",

@@ -3,6 +3,7 @@ import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { collectionDate, collectionDay } from "@/lib/collection-money";
 import { lockInventoryProducts } from "@/lib/inventory-lock";
+import { parseProductCommission } from "@/lib/employee-commission-money";
 import { averageCost, averageValue, changeCost, costPoolSelect, declaredInventoryTotal, increaseCost, purchaseCost, unitCost } from "./inventory-cost";
 
 type Tx = Prisma.TransactionClient;
@@ -33,16 +34,20 @@ export function inventoryDate(day: string) {
   return new Date(day + "T00:00:00.000Z");
 }
 export type InventoryResult = { productId?: string; products?: number; variants?: number; items?: number; units?: number; rows?: number;
+  deferred?: number; stockInitialization?: { variantId: string | null; previousStock: null; stock: number; unitCost: string | null;
+    inventoryValue: string | null; day: string; reason: string };
   initialization?: { variantId:string|null; stock:number; basis:string; declaredCost:string; previousKnownCost:string; resultingKnownCost:string; reason:string } };
 type Command = { key: string; kind: string; reference?: string; filename?: string };
-export async function runInventoryCommand(actorId: string, command: Command, work: (tx: Tx, id: string) => Promise<InventoryResult>) {
+export async function runInventoryCommand(actorId: string, command: Command, work: (tx: Tx, id: string) => Promise<InventoryResult>,
+  access: "ADMIN" | "COMMISSION" = "ADMIN") {
   if (!/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(command.key)) rejectInventory("Invalid operation reference.");
   const digest = createHash("sha256").update(JSON.stringify(command)).digest("hex");
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       return await prisma.$transaction(async tx => {
         const [user] = await tx.$queryRaw<{ employeeId: string | null }[]>`
-          SELECT "employeeId" FROM "User" WHERE id=${actorId} AND "isActive" AND role='ADMIN' FOR SHARE
+          SELECT "employeeId" FROM "User" WHERE id=${actorId} AND "isActive"
+            AND (role='ADMIN' OR (${access}='COMMISSION' AND role='STAFF')) FOR SHARE
         `;
         if (!user) rejectInventory("Administrator access is required.");
         if (user.employeeId) {
@@ -62,7 +67,7 @@ export async function runInventoryCommand(actorId: string, command: Command, wor
         await tx.auditLog.create({ data: { userId: actorId, entityType: "InventoryCommand", entityId: id,
           action: "INVENTORY_" + command.kind, afterData: result } });
         return { id, result, replayed: false };
-      }, { isolationLevel: "Serializable", timeout: 30_000, maxWait: 5_000 });
+      }, { isolationLevel: "Serializable", timeout: command.kind === "PRODUCT_IMPORT" || access === "COMMISSION" ? 60_000 : 30_000, maxWait: 5_000 });
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && (error.code === "P2034" || error.code === "P2002")) {
         if (attempt < 2) continue;
@@ -76,10 +81,10 @@ export async function runInventoryCommand(actorId: string, command: Command, wor
 }
 
 export const stockProductSelect = {
-  ...costPoolSelect, buyingPrice: true, buyingReference: true,
-  id: true, name: true, price: true, isActive: true, lowStockThreshold: true, updatedAt: true,
-  productBrands: { select: { id: true, price: true, lowStockThreshold: true, isActive: true,
-    ...costPoolSelect, buyingPrice: true, buyingReference: true,
+  ...costPoolSelect, stockInitialized: true, buyingPrice: true, buyingReference: true,
+  id: true, name: true, price: true, salesCommission: true, isActive: true, lowStockThreshold: true, updatedAt: true,
+  productBrands: { select: { id: true, price: true, salesCommission: true, lowStockThreshold: true, isActive: true,
+    ...costPoolSelect, stockInitialized: true, buyingPrice: true, buyingReference: true,
     openingBaseline: true, updatedAt: true, brand: { select: { id: true, name: true, isActive: true } } } },
   openingBaseline: true,
 } satisfies Prisma.ProductSelect;
@@ -87,19 +92,19 @@ type StockProduct = Prisma.ProductGetPayload<{ select: typeof stockProductSelect
 export function stockItems(product: StockProduct) {
   return product.productBrands.length ? product.productBrands.map(variant => ({
     productId: product.id, id: variant.id, productName: product.name, brandName: variant.brand.name, brandId: variant.brand.id,
-    price: variant.price.toFixed(2), stock: variant.stockQuantity, threshold: variant.lowStockThreshold, baseline: variant.openingBaseline,
+    price: variant.price.toFixed(2), salesCommission: variant.salesCommission?.toFixed(2) ?? null, stock: variant.stockQuantity, threshold: variant.lowStockThreshold, baseline: variant.openingBaseline,
     active: product.isActive && variant.isActive && variant.brand.isActive, ownActive: variant.isActive, version: variant.updatedAt.toISOString(),
-    ...costView(variant),
+    stockInitialized: variant.stockInitialized, ...costView(variant),
   })) : [{
     productId: product.id, id: null, productName: product.name, brandName: null, brandId: null,
-    price: product.price.toFixed(2), stock: product.stockQuantity, threshold: product.lowStockThreshold, baseline: product.openingBaseline,
+    price: product.price.toFixed(2), salesCommission: product.salesCommission?.toFixed(2) ?? null, stock: product.stockQuantity, threshold: product.lowStockThreshold, baseline: product.openingBaseline,
     active: product.isActive, ownActive: product.isActive, version: product.updatedAt.toISOString(),
-    ...costView(product),
+    stockInitialized: product.stockInitialized, ...costView(product),
   }];
 }
-function costView(item: Pick<StockProduct,"buyingPrice"|"buyingReference"|"knownInventoryCost"|"inventoryCostKnown"|"stockQuantity">) {
+function costView(item: Pick<StockProduct,"buyingPrice"|"buyingReference"|"knownInventoryCost"|"inventoryCostKnown"|"stockQuantity"|"stockInitialized">) {
   return { buyingPrice:item.buyingPrice?.toFixed(2) ?? null, buyingReference:item.buyingReference?.toFixed(2) ?? null,
-    knownInventoryCost:item.knownInventoryCost.toFixed(2), inventoryCostKnown:item.stockQuantity === 0 || item.inventoryCostKnown,
+    knownInventoryCost:item.knownInventoryCost.toFixed(2), inventoryCostKnown:item.stockInitialized && (item.stockQuantity === 0 || item.inventoryCostKnown),
     averageInventoryCost:averageCost(item) };
 }
 export function inventoryBuyingPrice(value: unknown) {
@@ -109,6 +114,11 @@ function itemPool(item: StockItem) {
   return { stockQuantity:item.stock, knownInventoryCost:item.knownInventoryCost, inventoryCostKnown:item.inventoryCostKnown };
 }
 export type StockItem = ReturnType<typeof stockItems>[number];
+export function formatRecordedUnits(items: { stockInitialized: boolean; stock: number }[]) {
+  const known = items.filter(item => item.stockInitialized);
+  const units = known.reduce((sum, item) => sum + Math.max(0, item.stock), 0);
+  return known.length === items.length ? units : known.length ? units.toLocaleString() + " recorded" : "Not recorded";
+}
 export type StockEntry = { productId: string; variantId: string | null; stock: number; quantity: string; notes?: string;
   version?: string; buyingPrice?: string; newSellingPrice?: string; correctionBasis?: "AVERAGE"|"DECLARED"|"UNKNOWN" };
 type Receipt = { entries: StockEntry[]; day: string; kind: "RECEIPT" | "STOCK_IMPORT" | "ADJUSTMENT"; direction?: "IN" | "OUT"; reason?: string; notes?: string; filename?: string; rowCount?: number };
@@ -134,6 +144,7 @@ export async function changeInventory(tx: Tx, commandId: string, actorId: string
   for (const [index, row] of entries.entries()) {
     const item = catalog.get(row.productId)?.find(item => item.id === row.variantId);
     if (!item || (kind !== "ADJUSTMENT" && !item.active)) return rejectInventory("A stock item is unavailable.");
+    if (!item.stockInitialized) rejectInventory(`Initialize physical stock for ${item.productName} before changing quantities.`);
     if (row.stock !== item.stock || row.version !== item.version) rejectInventory(`Stock changed since review for ${item.productName}. Refresh the inventory and review the quantity again.`);
     const amount = inventoryQuantity(row.quantity, 1);
     const resultingStock = item.stock + (direction === "OUT" ? -amount : amount);
@@ -172,53 +183,159 @@ export async function changeInventory(tx: Tx, commandId: string, actorId: string
   }
   return { items: entries.length, units, ...(request.rowCount ? { rows: request.rowCount } : {}) };
 }
-export type VariantInput = { brandId: string; price: string; buyingPrice?: string; quantity: string; threshold: string };
+export type VariantInput = { brandId: string; price: string; buyingPrice?: string; quantity: string; threshold: string; salesCommission?: string };
 export type ProductInput = { name: string; categoryId: string; variants: VariantInput[] };
 async function validateCategory(tx: Tx, id: string) {
   if (!id) return;
   const result = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "ProductCategory" WHERE id=${id} AND "isActive" FOR SHARE`;
   if (!result.length) rejectInventory("Select an active category.");
 }
+function openingTerms(value: VariantInput) {
+  const price = inventoryPrice(value.price);
+  const buyingReference = value.buyingPrice?.trim() ? inventoryBuyingPrice(value.buyingPrice.trim()) : null;
+  let salesCommission: Prisma.Decimal | null;
+  try { salesCommission = parseProductCommission(value.salesCommission ?? ""); }
+  catch { return rejectInventory("Enter a nonnegative sales commission with up to two decimal places, or leave it blank."); }
+  const stockInitialized = Boolean(value.quantity?.trim());
+  const stockQuantity = stockInitialized ? inventoryQuantity(value.quantity.trim()) : 0;
+  const lowStockThreshold = inventoryQuantity(value.threshold || "0");
+  const cost = stockQuantity ? changeCost({stockQuantity:0,knownInventoryCost:"0",inventoryCostKnown:true}, stockQuantity,
+    buyingReference ? purchaseCost(buyingReference,stockQuantity) : null, buyingReference ? "OPENING" : "UNKNOWN") : null;
+  const pricing = { buyingReference, stockInitialized, inventoryCostKnown:stockInitialized && (!stockQuantity || Boolean(buyingReference)),
+    knownInventoryCost:cost?.balance.knownInventoryCost ?? "0" };
+  return { data: { price, stockQuantity, lowStockThreshold, salesCommission, ...pricing }, evidence: cost?.evidence };
+}
+function openingPrices(productId: string, variantId: string | null, commandId: string, data: ReturnType<typeof openingTerms>["data"]): Prisma.ProductPriceChangeCreateManyInput[] {
+  return [
+    ...(data.buyingReference ? [{productId,productBrandId:variantId,commandId,priceType:"BUYING_REFERENCE" as const,
+      newPrice:data.buyingReference,reason:"Initial configured buying price"}] : []),
+    {productId,productBrandId:variantId,commandId,newPrice:data.price,reason:"Initial selling price"},
+  ];
+}
+function openingMovement(product: { id: string; name: string }, variant: { id: string; brand: { name: string } } | null,
+  commandId: string, actor: string, index: string, terms: ReturnType<typeof openingTerms>, day: Date): Prisma.InventoryMovementCreateManyInput {
+  const { stockQuantity } = terms.data;
+  return {
+    productId: product.id, productNameSnapshot: product.name, productBrandId: variant?.id, productBrandIdSnapshot: variant?.id,
+    brandNameSnapshot: variant?.brand.name, type: "OPENING_STOCK", direction: "IN", quantity: stockQuantity,
+    previousStock: 0, resultingStock: stockQuantity, businessDate: day,
+    actorUserId: actor, reason: "Opening stock", inventoryCommandId: commandId, originatingEventKey: `inventory:${commandId}:${index}`,
+    ...terms.evidence,
+  };
+}
 export async function addInventoryVariant(tx: Tx, commandId: string, actor: string, product: { id: string; name: string },
   value: VariantInput, index: string) {
-  const price = inventoryPrice(value.price);
-  const buyingReference = inventoryBuyingPrice(value.buyingPrice);
-  const stockQuantity = inventoryQuantity(value.quantity);
-  const lowStockThreshold = inventoryQuantity(value.threshold);
-  const cost = stockQuantity ? changeCost({stockQuantity:0,knownInventoryCost:"0",inventoryCostKnown:true}, stockQuantity,
-    purchaseCost(buyingReference,stockQuantity), "OPENING") : null;
-  const pricing = { buyingReference, inventoryCostKnown:true, knownInventoryCost:cost?.balance.knownInventoryCost ?? "0" };
+  const terms = openingTerms(value);
+  const { data } = terms;
   let variant: { id: string; brand: { name: string } } | null = null;
   if (value.brandId) {
     const [brand] = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "Brand" WHERE id=${value.brandId} AND "isActive" FOR SHARE`;
     if (!brand) rejectInventory("Select an active brand.");
-    variant = await tx.productBrand.create({ data: { productId: product.id, brandId: value.brandId, price, stockQuantity, lowStockThreshold, ...pricing },
+    variant = await tx.productBrand.create({ data: { productId: product.id, brandId: value.brandId, ...data },
       select: { id: true, brand: { select: { name: true } } } });
   } else {
-    await tx.product.update({ where: { id: product.id }, data: { stockQuantity, price, lowStockThreshold, ...pricing } });
+    await tx.product.update({ where: { id: product.id }, data });
   }
-  await tx.productPriceChange.createMany({data:[
-    {productId:product.id,productBrandId:variant?.id,commandId,priceType:"BUYING_REFERENCE",newPrice:buyingReference,reason:"Initial configured buying price"},
-    {productId:product.id,productBrandId:variant?.id,commandId,newPrice:price,reason:"Initial selling price"},
-  ]});
-  if (stockQuantity) await tx.inventoryMovement.create({ data: {
-    productId: product.id, productNameSnapshot: product.name, productBrandId: variant?.id, productBrandIdSnapshot: variant?.id,
-    brandNameSnapshot: variant?.brand.name, type: "OPENING_STOCK", direction: "IN", quantity: stockQuantity,
-    previousStock: 0, resultingStock: stockQuantity, businessDate: inventoryDate(collectionDay()),
-    actorUserId: actor, reason: "Opening stock", inventoryCommandId: commandId, originatingEventKey: `inventory:${commandId}:${index}`,
-    ...cost?.evidence,
-  } });
-  return stockQuantity;
+  await tx.productPriceChange.createMany({ data: openingPrices(product.id, variant?.id ?? null, commandId, data) });
+  if (data.stockQuantity) await tx.inventoryMovement.create({
+    data: openingMovement(product, variant, commandId, actor, index, terms, inventoryDate(collectionDay())),
+  });
+  return data.stockQuantity;
+}
+
+export async function registerInventoryProducts(tx: Tx, commandId: string, actor: string, inputs: ProductInput[]): Promise<InventoryResult> {
+  const categories = [...new Set(inputs.flatMap(input => input.categoryId ? [input.categoryId] : []))].sort();
+  if (categories.length) {
+    const matching = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id FROM "ProductCategory" WHERE id IN (${Prisma.join(categories)}) AND "isActive" ORDER BY id FOR SHARE
+    `;
+    if (matching.length !== categories.length) rejectInventory("A reviewed category is no longer active.");
+  }
+  const brandIds = [...new Set(inputs.flatMap(input => input.variants.flatMap(item => item.brandId ? [item.brandId] : [])))].sort();
+  const brands = brandIds.length ? await tx.$queryRaw<{ id: string; name: string }[]>`
+    SELECT id, name FROM "Brand" WHERE id IN (${Prisma.join(brandIds)}) AND "isActive" ORDER BY id FOR SHARE
+  ` : [];
+  const brandById = new Map(brands.map(brand => [brand.id, brand]));
+  const products: Prisma.ProductCreateManyInput[] = [];
+  const variants: Prisma.ProductBrandCreateManyInput[] = [];
+  const prices: Prisma.ProductPriceChangeCreateManyInput[] = [];
+  const movements: Prisma.InventoryMovementCreateManyInput[] = [];
+  const day = inventoryDate(collectionDay());
+  const registrationOrders = await tx.$queryRaw<{ registrationOrder: bigint }[]>`
+    SELECT nextval('product_registration_order_seq') AS "registrationOrder"
+    FROM generate_series(1, ${inputs.length}::int) AS series(position) ORDER BY position
+  `;
+  let units = 0, deferred = 0, rows = 0;
+  for (const [index, input] of inputs.entries()) {
+    const product = { id: randomUUID(), name: input.name, categoryId: input.categoryId || null,
+      registrationOrder: registrationOrders[index].registrationOrder };
+    for (const [variantIndex, item] of input.variants.entries()) {
+      const terms = openingTerms(item);
+      const { data } = terms;
+      const brand = item.brandId ? brandById.get(item.brandId) ?? rejectInventory("A reviewed brand is no longer active.") : null;
+      const variant = brand ? { id: randomUUID(), brand } : null;
+      if (variantIndex === 0) products.push({ ...product, ...(variant ? { price: data.price } : data) });
+      if (variant) variants.push({ id: variant.id, productId: product.id, brandId: variant.brand.id, ...data });
+      prices.push(...openingPrices(product.id, variant?.id ?? null, commandId, data));
+      if (data.stockQuantity) movements.push(openingMovement(product, variant, commandId, actor, `p${index}v${variantIndex}`, terms, day));
+      units += data.stockQuantity;
+      deferred += Number(!data.stockInitialized);
+      rows++;
+    }
+  }
+  await tx.product.createMany({ data: products });
+  if (variants.length) await tx.productBrand.createMany({ data: variants });
+  await tx.productPriceChange.createMany({ data: prices });
+  if (movements.length) await tx.inventoryMovement.createMany({ data: movements });
+  return { products: products.length, variants: variants.length, units, deferred, rows };
 }
 export async function registerInventoryProduct(tx: Tx, commandId: string, actor: string, input: ProductInput, index = 0) {
   const name = inventoryName(input.name);
   if (!input.variants.length || input.variants.length > 100 || (input.variants.length > 1 && input.variants.some(row => !row.brandId)) ||
     new Set(input.variants.map(row => row.brandId)).size !== input.variants.length) rejectInventory("Enter distinct brands or a single unbranded item.");
   await validateCategory(tx, input.categoryId);
-  const product = await tx.product.create({ data: { name, categoryId: input.categoryId || null, price: inventoryPrice(input.variants[0].price) } });
+  const first = input.variants[0];
+  const product = await tx.product.create({ data: { name, categoryId: input.categoryId || null, price: inventoryPrice(first.price),
+    stockInitialized: Boolean(first.brandId || first.quantity?.trim()) } });
   let units = 0;
   for (const [variantIndex, value] of input.variants.entries()) units += await addInventoryVariant(tx, commandId, actor, product, value, `p${index}v${variantIndex}`);
-  return { productId: product.id, units, variants: input.variants.filter(row => row.brandId).length };
+  return { productId: product.id, units, variants: input.variants.filter(row => row.brandId).length,
+    deferred: input.variants.filter(row => !row.quantity?.trim()).length };
+}
+
+export async function initializeStock(tx: Tx, commandId: string, actor: string, input: {
+  productId: string; variantId: string | null; version: string; quantity: string; unitCost?: string;
+  day: string; reason: string; reference?: string;
+}): Promise<InventoryResult> {
+  const reason = input.reason?.trim() ?? "";
+  if (reason.length < 5 || reason.length > 1000) rejectInventory("Enter an explanation of 5 to 1,000 characters.");
+  const date = inventoryDate(input.day);
+  const stock = inventoryQuantity(input.quantity);
+  const unit = input.unitCost ? inventoryBuyingPrice(input.unitCost) : null;
+  if (!stock && unit) rejectInventory("Leave unit cost blank when initializing zero stock.");
+  await lockInventoryProducts(tx, [input.productId]);
+  const product = await tx.product.findUniqueOrThrow({ where: { id: input.productId }, select: stockProductSelect });
+  const item = stockItems(product).find(item => item.id === input.variantId);
+  if (!item || item.version !== input.version || item.stockInitialized) return rejectInventory("Stock was initialized or changed. Refresh before trying again.");
+  const inventoryValue = unit ? purchaseCost(unit, stock) : stock === 0 ? "0.00" : null;
+  const data = { stockInitialized: true, stockQuantity: stock, inventoryCostKnown: inventoryValue !== null,
+    knownInventoryCost: inventoryValue ?? "0" };
+  if (item.id) await tx.productBrand.update({ where: { id: item.id }, data });
+  else await tx.product.update({ where: { id: item.productId }, data });
+  if (stock) await tx.inventoryMovement.create({ data: {
+    productId: item.productId, productBrandId: item.id, productBrandIdSnapshot: item.id, productNameSnapshot: item.productName,
+    brandNameSnapshot: item.brandName, type: "OPENING_STOCK", direction: "IN", quantity: stock,
+    previousStock: 0, resultingStock: stock, businessDate: date, actorUserId: actor, reason,
+    inventoryCommandId: commandId, originatingEventKey: `initialize-stock:${commandId}`,
+    costBasis: unit ? "OPENING" : "UNKNOWN", movementCost: inventoryValue, previousKnownCost: "0",
+    resultingKnownCost: data.knownInventoryCost, previousCostKnown: true, resultingCostKnown: data.inventoryCostKnown,
+  } });
+  const stockInitialization = { variantId: item.id, previousStock: null, stock,
+    unitCost: unit?.toFixed(2) ?? null, inventoryValue, day: input.day, reason };
+  await tx.auditLog.create({ data: { userId: actor, entityType: "Product", entityId: item.productId,
+    action: "PRODUCT_STOCK_INITIALIZED", reason, beforeData: { stockInitialized: false, stock: null },
+    afterData: { ...stockInitialization, brand: item.brandName, reference: input.reference?.trim().slice(0, 200) || null, commandId } } });
+  return { productId: item.productId, stockInitialization };
 }
 export async function editInventoryProduct(tx: Tx, actor: string, id: string, version: string, name: string, categoryId: string) {
   await lockInventoryProducts(tx, [id]);
@@ -231,8 +348,32 @@ export async function editInventoryProduct(tx: Tx, actor: string, id: string, ve
     beforeData: { name: product.name, categoryId: product.categoryId }, afterData: data } });
   return { productId: id };
 }
+
+export async function unusedInventoryVariantIds(tx: Tx, productId: string) {
+  const rows = await tx.$queryRaw<{ id: string }[]>`
+    SELECT v.id FROM "ProductBrand" v
+    WHERE v."productId"=${productId} AND v."stockQuantity"=0 AND v."knownInventoryCost"=0
+      AND COALESCE(v."openingBaseline",0)=0
+      AND NOT EXISTS (SELECT 1 FROM "SaleItem" s WHERE s."productBrandId"=v.id)
+      AND NOT EXISTS (SELECT 1 FROM "InventoryMovement" m WHERE m."productBrandId"=v.id OR m."productBrandIdSnapshot"=v.id)
+      AND NOT EXISTS (SELECT 1 FROM "SaleReturnPlanItem" r WHERE r."originalProductBrandId"=v.id)
+      AND NOT EXISTS (SELECT 1 FROM "SaleReturnReceiptItem" r WHERE r."originalProductBrandId"=v.id)
+      AND NOT EXISTS (SELECT 1 FROM "SaleReturnDisposition" r WHERE r."originalProductBrandId"=v.id)
+      AND NOT EXISTS (
+        SELECT 1 FROM "ProductPriceChange" p LEFT JOIN "InventoryCommand" c ON c.id=p."commandId"
+        WHERE p."productBrandId"=v.id AND (
+          p."previousPrice" IS NOT NULL OR c.kind IS NULL OR c.kind NOT IN ('REGISTER','VARIANT','PRODUCT_IMPORT')
+        )
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM "AuditLog" a WHERE a."entityId"=v."productId" AND a.action='PRODUCT_STOCK_INITIALIZED'
+          AND a."afterData"->>'variantId'=v.id
+      )
+  `;
+  return new Set(rows.map(row => row.id));
+}
 export async function editInventoryItem(tx: Tx, commandId: string, actor: string, input: {
-  productId: string; variantId: string | null; version: string; price: string; threshold: string; active: boolean; reason?: string; buyingReference?: string;
+  productId: string; variantId: string | null; version: string; price: string; threshold: string; active: boolean; reason?: string; buyingReference?: string; brandId?: string;
 }) {
   await lockInventoryProducts(tx, [input.productId]);
   const product = await tx.product.findUniqueOrThrow({ where: { id: input.productId }, select: stockProductSelect });
@@ -244,6 +385,19 @@ export async function editInventoryItem(tx: Tx, commandId: string, actor: string
   const reason = input.reason?.trim();
   if (reason && reason.length > 1000) rejectInventory("The reason is too long.");
   if (input.active !== item.ownActive && !reason) rejectInventory("Enter a reason for the status change.");
+  const brandChanged = input.brandId !== undefined && input.brandId !== item.brandId;
+  let replacementBrand: { id: string; name: string } | undefined;
+  if (brandChanged) {
+    if (!item.id || !(await unusedInventoryVariantIds(tx, input.productId)).has(item.id)) {
+      rejectInventory("This variant has stock or operational history. Add a new variant and manage the existing one separately.");
+    }
+    if (!reason || reason.length < 5) rejectInventory("Enter a reason for correcting the assigned brand.");
+    if (product.productBrands.some(variant => variant.brand.id === input.brandId)) rejectInventory("This product already has a variant for that brand.");
+    [replacementBrand] = await tx.$queryRaw<{ id: string; name: string }[]>`
+      SELECT id, name FROM "Brand" WHERE id=${input.brandId} AND "isActive" FOR SHARE
+    `;
+    if (!replacementBrand) rejectInventory("Select an active brand.");
+  }
   if (!price.eq(item.price)) await tx.productPriceChange.create({ data: { productId: input.productId, productBrandId: input.variantId,
     commandId, previousPrice: item.price, newPrice: price, reason: reason || null } });
   const buyingReference = input.buyingReference ? inventoryBuyingPrice(input.buyingReference) : null;
@@ -252,12 +406,14 @@ export async function editInventoryItem(tx: Tx, commandId: string, actor: string
     newPrice:buyingReference,reason:reason || null,
   }});
   const data = { price, lowStockThreshold: threshold, isActive: input.active, ...(buyingReference ? {buyingReference} : {}) };
-  if (item.id) await tx.productBrand.update({ where: { id: item.id }, data });
+  if (item.id) await tx.productBrand.update({ where: { id: item.id }, data: { ...data, ...(replacementBrand && { brandId: replacementBrand.id }) } });
   else await tx.product.update({ where: { id: product.id }, data });
   await tx.auditLog.create({ data: { userId: actor, entityType: "Product", entityId: item.productId,
-    action: input.active !== item.ownActive ? "PRODUCT_LIFECYCLE" : "PRODUCT_ITEM_UPDATED", reason,
-    beforeData: { variantId: item.id, price: item.price, lowStockThreshold: item.threshold, active: item.ownActive },
-    afterData: { variantId: item.id, price: price.toFixed(2), lowStockThreshold: threshold, active: input.active } } });
+    action: replacementBrand ? "PRODUCT_BRAND_CORRECTED" : input.active !== item.ownActive ? "PRODUCT_LIFECYCLE" : "PRODUCT_ITEM_UPDATED", reason,
+    beforeData: { variantId: item.id, price: item.price, lowStockThreshold: item.threshold, active: item.ownActive,
+      ...(replacementBrand && { brandId: item.brandId, brandName: item.brandName }) },
+    afterData: { variantId: item.id, price: price.toFixed(2), lowStockThreshold: threshold, active: input.active,
+      ...(replacementBrand && { brandId: replacementBrand.id, brandName: replacementBrand.name }) } } });
   return { productId: product.id };
 }
 

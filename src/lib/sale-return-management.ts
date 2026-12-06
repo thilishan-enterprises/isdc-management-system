@@ -94,7 +94,7 @@ async function itemSnapshot(tx: Prisma.TransactionClient, saleId: string, saleIt
   const item = await tx.saleItem.findFirst({
     where: { id: saleItemId, saleId },
     select: {
-      id: true, quantity: true, productId: true, productBrandId: true, productName: true,
+      id: true, quantity: true, productId: true, productBrandId: true, productName: true, stockDeducted: true,
       productBrand: { select: { brand: { select: { name: true } } } },
       inventoryMovements: { where: { type: "SALE_ISSUE" }, take: 2, select: { id: true, productId: true, productBrandId: true, productNameSnapshot: true, brandNameSnapshot: true } },
     },
@@ -282,7 +282,11 @@ export async function createInspectedDisposition(input: DispositionInput, actor:
       const source = await tx.saleReturnInspectionItem.findFirst({ where: { id: input.inspectionItemId, inspection: { saleReturnId: cancellation.productReturn.id, finalizedAt: { not: null } } }, select: { id: true, quantity: true, outcome: true, disposition: { select: { id: true } }, receiptItem: { select: { saleItemId: true } } } });
       if (!source || source.disposition) fail("INVALID_INSPECTION_SOURCE", "This inspection evidence is unavailable or already consumed.");
       const snapshot = await itemSnapshot(tx, input.saleId, source.receiptItem.saleItemId);
-      if (source.outcome === "RESTOCKABLE" && !snapshot.sourceIssueMovementId) return { success: true, unresolvedProvenance: true };
+      if (source.outcome === "RESTOCKABLE" && !snapshot.sourceIssueMovementId) {
+        if (!snapshot.stockDeducted) fail("NO_ORIGINAL_STOCK_DEDUCTION",
+          "Receipt and inspection are recorded. Review whether the physical count includes these goods before making a separate inventory correction.");
+        return { success: true, unresolvedProvenance: true };
+      }
       const disposition = await tx.saleReturnDisposition.create({ data: { saleReturnId: cancellation.productReturn.id, saleItemId: snapshot.id, type: source.outcome === "RESTOCKABLE" ? "RETURNED_RESTOCKABLE" : "RETURNED_NOT_RESTOCKABLE", quantity: source.quantity, reason, inspectionItemId: source.id, idempotencyKey: input.idempotencyKey, payloadDigest: digest, sourceIssueMovementId: snapshot.sourceIssueMovementId, originalProductId: snapshot.originalProductId, originalProductBrandId: snapshot.originalProductBrandId, originalProductName: snapshot.originalProductName, originalBrandName: snapshot.originalBrandName }, select: { id: true } });
       await tx.auditLog.create({ data: { userId: actor.actorId, action: "SALE_RETURN_DISPOSITION_CONFIRMED", entityType: "SaleReturnDisposition", entityId: disposition.id, reason: reason ?? "Returned product disposition confirmed", afterData: auditData({ saleId: input.saleId, cancellationId: cancellation.id, saleReturnId: cancellation.productReturn.id, evidenceId: disposition.id, idempotencyKey: input.idempotencyKey, details: { inspectionItemId: source.id, quantity: source.quantity, outcome: source.outcome, approvedByUserId: actor.approvedById ?? actor.actorId } }) } });
       return { success: true, dispositionId: disposition.id };

@@ -11,6 +11,8 @@ type ToastMessage = {
   title: string;
   description?: string;
   clearParams?: readonly string[];
+  duration?: number;
+  scrollToTop?: boolean;
 };
 
 type Props = {
@@ -77,7 +79,17 @@ export function RouteToast({ messages }: Props) {
       case "success":
         notify.success(message.title, {
           description,
+          duration: message.duration,
         });
+        if (message.scrollToTop) {
+          const content = document.querySelector<HTMLElement>(
+            "main.relative",
+          );
+          if (content) {
+            content.scrollTop = 0;
+            content.scrollLeft = 0;
+          }
+        }
         break;
 
       case "error":

@@ -17,17 +17,46 @@ async function shot(page: Page, info: TestInfo, name: string) {
   await page.screenshot({ path: info.outputPath(name + ".png"), animations: "disabled" });
 }
 
-async function verifyCustomer(page: Page, bill: string) {
+async function verifyCustomer(page: Page, bill: string, info: TestInfo) {
   for (const [id, value] of Object.entries({
     billNumber: bill, fullName: `Registration Browser ${bill}`, address: "Synthetic address",
     nic: `42000000${bill}`, mobile: `071000${bill}`,
   })) await page.locator(`#${id}`).fill(value);
   await page.getByRole("button", { name: "Check Record", exact: true }).click();
-  await expect(page.getByRole("dialog", { name: "Check Customer Records" })).toBeVisible();
-  const newCustomer = page.getByRole("radio", { name: /This is a genuinely new customer/ });
-  if (await newCustomer.isVisible()) await newCustomer.check();
-  await page.getByRole("button", { name: "Confirm & Continue" }).click();
+  await expect(page.locator("#fullName")).toHaveValue(`Registration Browser ${bill}`);
+  const dialog = page.getByRole("dialog", { name: "Check Customer Records" });
+  const noMatch = page.getByRole("status").filter({ hasText: "No matching customer records found. You may proceed with the new sale registration." });
+  await expect(dialog.or(noMatch)).toBeVisible();
+  if (await dialog.isVisible()) {
+    await shot(page, info, "00-matching-customer-modal");
+    const newCustomer = page.getByRole("radio", { name: /This is a genuinely new customer/ });
+    if (await newCustomer.isVisible()) await newCustomer.check();
+    await page.getByRole("button", { name: "Confirm & Continue" }).click();
+  }
 }
+
+test("shows a Driver suggestion, a deliberate override and already assigned state", async ({ page }, info) => {
+  test.skip(!process.env.SALE_DRIVER_E2E || info.project.name !== "desktop", "Requires disposable Driver fixtures.");
+  await page.goto("/login");
+  await page.getByLabel("Username").fill(process.env.RETURNS_E2E_STAFF!);
+  await page.getByLabel("Password").fill(process.env.RETURNS_E2E_PASSWORD!);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page).not.toHaveURL(/\/login/);
+  await page.goto("/sales/new");
+  await verifyCustomer(page, "9193", info);
+  await date(page, "#saleDate", "2026-01-15");
+  await select(page, "#salesEmployeeId", "Registration Employee A");
+  const driver = page.getByRole("checkbox", { name: "Also assign Driver duty for this date" });
+  await expect(driver).toBeChecked();
+  await shot(page, info, "sale-driver-suggestion");
+  await driver.uncheck();
+  await expect(driver).not.toBeChecked();
+  await shot(page, info, "sale-driver-override");
+  await date(page, "#saleDate", "2026-01-16");
+  await expect(page.getByText("Driver is already assigned for this date.")).toBeVisible();
+  await expect(driver).toHaveCount(0);
+  await shot(page, info, "sale-driver-already-assigned");
+});
 
 test("registers with an explicitly selected active salesman", async ({ page }, info) => {
   test.skip(!process.env.SALE_REGISTRATION_E2E, "Requires disposable registration fixtures.");
@@ -59,6 +88,9 @@ test("registers with an explicitly selected active salesman", async ({ page }, i
     await newSale.click();
   } else await page.goto("/sales/new");
   await expect(page.locator("#billNumber")).toBeVisible();
+  await expect(page.locator("#advancePayment")).toHaveValue("");
+  await expect(page.locator("#monthlyInstallmentAmount")).toHaveValue("");
+  await expect(page.locator("#draftQuantity")).toHaveValue("1");
   const devTools = page.locator("nextjs-portal");
   await expect(devTools.getByRole("button", { name: "Open issues overlay" })).toHaveCount(0);
   const entry = page.getByRole("region", { name: "Product entry" });
@@ -96,7 +128,9 @@ test("registers with an explicitly selected active salesman", async ({ page }, i
     await entry.evaluate(el => el.closest('[data-slot="card"]')?.scrollIntoView({ block: "center" }));
     await shot(page, info, `before-verification-${role.toLowerCase()}`);
   }
-  await verifyCustomer(page, bill);
+  await verifyCustomer(page, bill, info);
+  const noMatchNotice = page.getByRole("status").filter({ hasText: "No matching customer records found. You may proceed with the new sale registration." });
+  if (await noMatchNotice.isVisible()) await shot(page, info, "00-no-match-verification");
   if (visibilityReview) {
     for (const selector of selectors) await expect(selector).toBeEnabled();
     for (const control of draftControls) await expect(control).toBeDisabled();
@@ -124,9 +158,25 @@ test("registers with an explicitly selected active salesman", async ({ page }, i
     await shot(page, info, admin ? "17-admin-branded-selection" : "17-staff-branded-selection");
   }
   await page.getByRole("button", { name: "Add product" }).click();
+  await page.getByRole("button", { name:/Increase unit price for Registration Product by LKR 50/ }).click();
+  await expect(page.locator('[id^="price-"]').first()).toHaveValue("1250");
+  await page.getByRole("button", { name:/Decrease unit price for Registration Product by LKR 50/ }).click();
+  await expect(page.getByRole("button", { name:/Decrease quantity for Registration Product/ })).toBeDisabled();
+  await expect(page.locator('[id^="quantity-"]').first()).toHaveValue("1");
+  await page.getByRole("button", { name:/Increase quantity for Registration Product/ }).click();
+  await expect(page.locator('[id^="quantity-"]').first()).toHaveValue("2");
+  await page.getByRole("button", { name:/Decrease quantity for Registration Product/ }).click();
   await date(page, "#saleDate", "2024-01-15");
   if (admin) {
     await date(page, "#firstInstallmentDate", "2024-02-15");
+    await page.getByRole("button", { name:"Increase advance payment by LKR 100" }).click();
+    await expect(page.locator("#advancePayment")).toHaveValue("100");
+    await page.getByRole("button", { name:"Decrease advance payment by LKR 100" }).click();
+    await expect(page.locator("#advancePayment")).toHaveValue("0");
+    await page.getByRole("button", { name:"Increase monthly installment by LKR 500" }).click();
+    await expect(page.locator("#monthlyInstallmentAmount")).toHaveValue("500");
+    await page.getByRole("button", { name:"Decrease monthly installment by LKR 500" }).click();
+    await expect(page.locator("#monthlyInstallmentAmount")).toHaveValue("0");
     await page.locator("#advancePayment").fill("300");
     await page.locator("#monthlyInstallmentAmount").fill("300");
   } else {
@@ -193,6 +243,14 @@ test("registers with an explicitly selected active salesman", async ({ page }, i
   } finally { release(); }
   await expect(page.locator("[data-sonner-toast]").filter({ hasText: `Bill #${bill}` })).toBeVisible();
   expect(submissions).toBe(1);
+  await expect(page.locator("#billNumber")).toHaveValue("");
+  await expect(page.locator("#advancePayment")).toHaveValue("");
+  await expect(page.locator("#monthlyInstallmentAmount")).toHaveValue("");
+  await expect(page.locator("#draftQuantity")).toHaveValue("1");
+  await expect(page.locator("main.relative")).toHaveJSProperty("scrollTop", 0);
+  await shot(page, info, "06-success-toast-reset-at-top");
+  await page.waitForTimeout(3000);
+  await expect(page.locator("[data-sonner-toast]").filter({ hasText: `Bill #${bill}` })).toBeVisible();
   await page.getByRole("row", { name: new RegExp(`View sale ${bill}`) }).click();
   await expect(page.getByRole("dialog").getByText(chosen, { exact: true })).toBeVisible();
   await page.screenshot({ path: info.outputPath("05-persisted-salesman.png") });
@@ -244,7 +302,7 @@ test("discovers compatible stock from category, product or brand", async ({ page
   await expect(quantity).toHaveValue("1");
   await expect(price).toHaveValue("");
   await shot(page, info, "02-initial");
-  await verifyCustomer(page, "9193");
+  await verifyCustomer(page, "9193", info);
   for (const [selector, expected, image] of [
     [category, "Registration category", "03-category-search"],
     [product, "Registration Product", "04-product-search"],
@@ -353,7 +411,7 @@ test("discovers compatible stock from category, product or brand", async ({ page
     await expect(product).toBeVisible();
     await expect(product).toBeDisabled();
     await expect(price).toHaveValue("500.00");
-    await verifyCustomer(page, "9193");
+    await verifyCustomer(page, "9193", info);
     await expect(product).toBeEnabled();
     await expect(price).toHaveValue("500.00");
   }

@@ -1,203 +1,59 @@
 import { Suspense } from "react";
 import Link from "next/link";
+import { DataTable } from "@/components/common/data-table";
+import { DataTableToolbar } from "@/components/common/data-table-toolbar";
+import { buttonVariants } from "@/components/ui/button";
 import { prisma } from "@/lib/prisma";
+import { employeeWhere } from "@/lib/employee-views";
+import { dateLabel, dateText } from "@/lib/employee-dates";
+import { collectionDay } from "@/lib/collection-money";
+import { connection } from "next/server";
 import { requireAdmin } from "@/lib/auth-guards";
-import { createEmployee } from "./actions";
-import { RouteToast } from "@/components/common/route-toast";
+import { directoryLinks, directoryWindow } from "@/lib/directory-pagination";
+import { DirectoryContent } from "@/components/layout/page-workspace";
+import { EmployeeSelection, ExportLinks } from "./selection";
+import { EmployeeLoading } from "./loading-state";
 
-type EmployeesPageProps = {
-  searchParams: Promise<{
-    created?: string;
-    error?: string;
-  }>;
-};
+type EmployeesPageProps = { searchParams: Promise<{ q?: string; page?: string; size?: string }> };
 
-function LoadingEmployees() {
+export default function EmployeesPage(props: EmployeesPageProps) {
   return (
-    <main className="min-h-screen bg-slate-950 p-8 text-white">
-      Loading employees...
-    </main>
-  );
-}
-
-export default function EmployeesPage({ searchParams }: EmployeesPageProps) {
-  return (
-    <Suspense fallback={<LoadingEmployees />}>
-      <EmployeesContent searchParams={searchParams} />
+    <Suspense fallback={<EmployeeLoading label="Loading employees" />}>
+      <EmployeesPageContent {...props} />
     </Suspense>
   );
 }
 
-async function EmployeesContent({ searchParams }: EmployeesPageProps) {
-  const session = await requireAdmin();
-  await searchParams;
-  const isAdmin = session.user.role === "ADMIN";
-
-  const employees = await prisma.employee.findMany({
-    orderBy: { fullName: "asc" },
-  });
-
-  return (
-    <main className="min-h-screen bg-slate-950 px-6 py-10 text-white">
-      <div className="mx-auto max-w-5xl">
-        <Link
-          href="/dashboard"
-          className="text-sm text-blue-400 hover:text-blue-300"
-        >
-          ← Back to Dashboard
-        </Link>
-
-        <header className="mt-5 mb-8">
-          <h1 className="text-3xl font-semibold">Employee Management</h1>
-          <p className="mt-2 text-sm text-slate-400">
-            View employee details and collection commission rates.
-          </p>
-        </header>
-
-        <RouteToast messages={employeeToastMessages} />
-
-        {isAdmin && (
-          <section className="mb-8 rounded-xl border border-white/10 bg-slate-900 p-6">
-            <h2 className="mb-5 text-xl font-semibold">Add Employee</h2>
-
-            <form action={createEmployee} className="grid gap-5 sm:grid-cols-2">
-              <div>
-                <label htmlFor="fullName" className="mb-2 block text-sm">
-                  Full name *
-                </label>
-                <input
-                  id="fullName"
-                  name="fullName"
-                  required
-                  maxLength={150}
-                  className="w-full rounded-lg border border-white/10 bg-slate-950 px-3 py-2.5 outline-none focus:border-blue-400"
-                />
-              </div>
-
-              <div>
-                <label htmlFor="mobile" className="mb-2 block text-sm">
-                  Mobile number
-                </label>
-                <input
-                  id="mobile"
-                  name="mobile"
-                  type="tel"
-                  maxLength={30}
-                  className="w-full rounded-lg border border-white/10 bg-slate-950 px-3 py-2.5 outline-none focus:border-blue-400"
-                />
-              </div>
-
-              <div>
-                <label htmlFor="commissionRate" className="mb-2 block text-sm">
-                  Commission rate (%)
-                </label>
-                <input
-                  id="commissionRate"
-                  name="commissionRate"
-                  type="number"
-                  min="0"
-                  max="100"
-                  step="0.01"
-                  defaultValue="10"
-                  required
-                  className="w-full rounded-lg border border-white/10 bg-slate-950 px-3 py-2.5 outline-none focus:border-blue-400"
-                />
-              </div>
-
-              <div>
-                <label htmlFor="address" className="mb-2 block text-sm">
-                  Address
-                </label>
-                <input
-                  id="address"
-                  name="address"
-                  maxLength={500}
-                  className="w-full rounded-lg border border-white/10 bg-slate-950 px-3 py-2.5 outline-none focus:border-blue-400"
-                />
-              </div>
-
-              <div className="sm:col-span-2">
-                <button
-                  type="submit"
-                  className="rounded-lg bg-blue-500 px-5 py-2.5 font-medium hover:bg-blue-400"
-                >
-                  Create Employee
-                </button>
-              </div>
-            </form>
-          </section>
-        )}
-
-        <section className="overflow-hidden rounded-xl border border-white/10 bg-slate-900">
-          <div className="border-b border-white/10 p-5">
-            <h2 className="font-semibold">Employees ({employees.length})</h2>
-          </div>
-
-          {employees.length === 0 ? (
-            <p className="p-6 text-sm text-slate-400">
-              No employees have been added yet.
-            </p>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left">
-                <thead className="bg-slate-950 text-slate-400">
-                  <tr>
-                    <th>Name</th>
-                    <th>Mobile</th>
-                    <th>Commission</th>
-                    <th>Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/10">
-                  {employees.map((employee) => (
-                    <tr key={employee.id}>
-                      <td className="font-medium">
-                        {employee.fullName}
-                      </td>
-                      <td className="text-slate-300">
-                        {employee.mobile || "—"}
-                      </td>
-                      <td className="text-slate-300">
-                        {Number(employee.commissionRate).toFixed(2)}%
-                      </td>
-                      <td>
-                        <span
-                          className={
-                            employee.isActive
-                              ? "text-green-400"
-                              : "text-slate-500"
-                          }
-                        >
-                          {employee.isActive ? "Active" : "Inactive"}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
-      </div>
-    </main>
-  );
+async function EmployeesPageContent({ searchParams }: EmployeesPageProps) {
+  await connection();
+  await requireAdmin();
+  const params = await searchParams;
+  const q = typeof params.q === "string" ? params.q.slice(0, 100) : "";
+  const where = employeeWhere(q);
+  const window = directoryWindow(params, await prisma.employee.count({ where }));
+  const links = directoryLinks("/employees", { ...params, q });
+  const back = links.pageHref(window.page);
+  const rows = await prisma.employee.findMany({ where, orderBy: [{ fullName: "asc" }, { id: "asc" }],
+    skip: window.skip, take: window.take });
+  return <DirectoryContent>
+    <DataTableToolbar standalone fullWidthMobileSearch searchPlaceholder="Name, NIC, mobile or employee ID" actions={<>
+      <Link className={buttonVariants({ size: "sm" })} href={"/employees/new?" + new URLSearchParams({ back })}>Add Employee</Link>
+      <ExportLinks scope="directory" filters={{ q }} />
+    </>} />
+    <DataTable {...window} {...links} fillHeight
+      selectable selectionScope="catalogue" selectionContent={<EmployeeSelection back={back} />}
+      nowrap columns={[
+        { key: "employee", header: "Employee" }, { key: "nic", header: "NIC" }, { key: "mobile", header: "Primary mobile" },
+        { key: "joined", header: "Joining date" }, { key: "status", header: "Status" },
+      ]}
+      rows={rows.map(employee => {
+        const detail = "/employees/" + employee.id + "?" + new URLSearchParams({ back });
+        return { id: employee.id, href: detail, cells: {
+          employee: <><Link className="font-semibold hover:underline" href={detail}>{employee.fullName}</Link>
+            <p className="text-muted-foreground">{employee.id}</p></>,
+          nic: employee.nic ?? "Not recorded", mobile: employee.mobile ?? "Not recorded", joined: dateLabel(employee.joiningDate),
+          status: employee.resignationDate && dateText(employee.resignationDate) < collectionDay() ? "Resigned" : employee.isActive ? "Active" : "Inactive",
+        } };
+      })} />
+  </DirectoryContent>;
 }
-
-const employeeToastMessages = {
-  created: {
-    type: "success",
-    title: "Employee created successfully",
-    description: "The employee record has been added.",
-  },
-  "error:invalid": {
-    type: "error",
-    title: "Invalid employee details",
-    description:
-      "Check the employee details and enter a commission rate between 0 and 100.",
-  },
-  "error:failed": {
-    type: "error",
-    title: "Employee creation failed",
-    description: "The employee could not be created. Please try again.",
-  },
-} as const;

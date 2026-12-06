@@ -16,6 +16,7 @@ import {
   SidebarMenuItem,
   SidebarRail,
 } from "@/components/ui/sidebar";
+import Image from "next/image";
 
 import { getNavigationForRole, type AppRole } from "@/lib/navigation";
 
@@ -27,6 +28,10 @@ type AppSidebarProps = {
 export function AppSidebar({ role, username }: AppSidebarProps) {
   const pathname = usePathname();
   const isSaleCancellation = /^\/sales\/[^/]+\/cancel\/?$/.test(pathname);
+  const isEmployeeCommissionRoute =
+    /^\/sales\/(employee-commissions|product-commissions)(?:\/|$)/.test(
+      pathname,
+    );
   const groups = getNavigationForRole(role);
 
   const initials =
@@ -43,8 +48,19 @@ export function AppSidebar({ role, username }: AppSidebarProps) {
       {/* Brand */}
       <SidebarHeader className="h-18 shrink-0 justify-center border-b border-border px-4 py-3 group-data-[collapsible=icon]:px-2.5">
         <div className="flex min-w-0 items-center gap-3 group-data-[collapsible=icon]:justify-center">
-          <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-sm shadow-primary/20">
+          {/* <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-sm shadow-primary/20">
             <span className="text-sm font-bold tracking-tight">IM</span>
+          </div> */}
+
+          <div className="relative size-10 shrink-0">
+            <Image
+              src="/images/logo.jpeg"
+              alt="ISDC Manager Logo"
+              fill
+              sizes="40px"
+              className="object-contain "
+              priority
+            />
           </div>
 
           <div className="grid min-w-0 flex-1 group-data-[collapsible=icon]:hidden">
@@ -79,11 +95,22 @@ export function AppSidebar({ role, username }: AppSidebarProps) {
                   {group.items.map((item) => {
                     const Icon = item.icon;
 
+                    const isEmployeesRoute =
+                      /^\/employees(?:\/|$)/.test(pathname) ||
+                      /^\/sales\/(employee-commissions|product-commissions)(?:\/|$)/.test(
+                        pathname,
+                      );
                     const isActive =
-                      pathname === item.href ||
-                      (item.href !== "/dashboard" &&
-                        !(isSaleCancellation && item.href === "/sales") &&
-                        pathname.startsWith(`${item.href}/`));
+                      item.title === "Employees"
+                        ? isEmployeesRoute
+                        : pathname === item.href ||
+                          (item.href !== "/dashboard" &&
+                            !(
+                              isEmployeeCommissionRoute &&
+                              item.href === "/sales"
+                            ) &&
+                            !(isSaleCancellation && item.href === "/sales") &&
+                            pathname.startsWith(`${item.href}/`));
 
                     return (
                       <SidebarMenuItem

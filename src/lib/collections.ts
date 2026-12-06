@@ -4,7 +4,11 @@ import { prisma } from "@/lib/prisma";
 import { acquireSaleLifecycleLocks } from "@/lib/sale-lifecycle-lock";
 import { ACTIVE_CANCELLATION_STATUSES } from "@/lib/sale-cancellation";
 import { normalizePhone } from "@/lib/customer-contact";
+import { employedOnSql } from "@/lib/employee-employment";
+import { recordDriverDecision, type DriverDecision } from "@/lib/employee-driver";
+import { lockEmployeeCommission } from "@/lib/employee-commission-adjustment";
 import { allocateCollection, collectionCents, collectionDate, collectionDay, collectionDecimal } from "./collection-money";
+import { parseCollectionExpense, reconcileCollectionExpenses, type ExpenseInput } from "./collection-expenses";
 
 export const collectibleWhere = {
   status: "ACTIVE",
@@ -94,9 +98,12 @@ export async function readCollectionSale(id: string, day: string, db: Prisma.Tra
   return sale ? summarize(sale, day) : null;
 }
 
-export type CollectionEntry = { saleId: string; amount: string; method: "CASH" | "BANK_TRANSFER"; notes: string; revision: string };
+export type CollectionEntry = { saleId: string; amount: string; method: "CASH" | "BANK_TRANSFER"; notes: string; revision: string; expense?: ExpenseInput };
 export type CollectionCommand = {
   requestKey: string; kind: "INDIVIDUAL" | "BATCH"; day: string; employeeId: string; entries: CollectionEntry[];
+  sharedExpense?: ExpenseInput;
+  reviewedSettingsVersion?: number;
+  driverDecision?: DriverDecision;
 };
 
 class CollectionError extends Error {
@@ -120,7 +127,16 @@ export async function postCollections(actor: string, command: CollectionCommand)
     if (new Set(ids).size !== ids.length) throw new CollectionError("A bill can appear only once in a batch.");
     const date = collectionDate(day);
     if (!date || day > collectionDay()) throw new CollectionError("Enter a valid collection date no later than today.");
-    const digest = hash([kind, day, employeeId, entries.map(entry => [entry.saleId, entry.amount, entry.method, entry.notes, entry.revision])]);
+    const shared = parseCollectionExpense(command.sharedExpense);
+    if (!shared || (kind === "INDIVIDUAL" && shared.cents > 0)) throw new CollectionError("Enter a valid shared batch expense and description.");
+    const version = command.reviewedSettingsVersion;
+    const driver = command.driverDecision;
+    if (driver !== undefined && driver !== "assign" && driver !== "decline" && driver !== "suggested") throw new CollectionError("Review the Driver assignment.");
+    if (version !== undefined && (!Number.isSafeInteger(version) || version < 0)) throw new CollectionError("Review the current commission settings.");
+    const digest = hash([kind, day, employeeId, entries.map(entry => [
+      entry.saleId, entry.amount, entry.method, entry.notes, entry.revision, ...(entry.expense ? [entry.expense] : []),
+    ]), ...(command.sharedExpense || version !== undefined ? [command.sharedExpense ?? null, version ?? null] : []),
+    ...(driver ? [{ driver }] : [])]);
     return await prisma.$transaction(async tx => {
       const users = await tx.$queryRaw<{ employeeId: string | null }[]>`
         SELECT "employeeId" FROM "User" WHERE "id"=${actor} AND "isActive" FOR SHARE
@@ -137,10 +153,15 @@ export async function postCollections(actor: string, command: CollectionCommand)
         if (prior.requestDigest !== digest) throw new CollectionError("This request has already been used. Review the saved collection before trying again.");
         return { success: true as const, id: prior.id };
       }
-      const collectors = await tx.$queryRaw<{ commissionRate: Prisma.Decimal }[]>`
-        SELECT "commissionRate" FROM "Employee" WHERE "id"=${employeeId} AND "isActive" FOR SHARE
+      const collectors = await tx.$queryRaw<{ id: string }[]>`
+        SELECT e.id FROM "Employee" e WHERE e.id=${employeeId} AND e."isActive"
+        FOR SHARE OF e
       `;
       if (!collectors.length) throw new CollectionError("Select an active collector.");
+      const eligible = await tx.$queryRaw<{ id: string }[]>`
+        SELECT e.id FROM "Employee" e WHERE e.id=${employeeId} AND ${employedOnSql(day)}
+      `;
+      if (!eligible.length) throw new CollectionError("The collector was outside their employment period on this date.");
       await acquireSaleLifecycleLocks(tx, ids);
       const sales = await tx.sale.findMany({ where: { id: { in: ids } }, select: readFields });
       const byId = new Map(sales.map(sale => [sale.id, summarize(sale, day)]));
@@ -154,19 +175,37 @@ export async function postCollections(actor: string, command: CollectionCommand)
         if (!amount || amount > sale.outstanding) throw new CollectionError("Enter a positive amount within the outstanding balance.", entry.saleId);
         const { allocations, unapplied } = allocateCollection(sale.installments, amount);
         if (unapplied) throw new CollectionError("The installment schedule could not be reconciled.", entry.saleId);
-        return { entry, sale, amount, allocations };
+        const expense = parseCollectionExpense(entry.expense);
+        if (!expense || expense.cents > amount) throw new CollectionError("Enter a valid expense and description within the customer payment.", entry.saleId);
+        return { entry, sale, amount, allocations, expense };
       });
+      const [settings] = await tx.$queryRaw<{ collectionRate: Prisma.Decimal; version: number }[]>`
+        SELECT "collectionRate", version FROM "EmployeeCommissionSettings" WHERE id=1 FOR SHARE
+      `;
+      if (!settings) throw new CollectionError("Commission settings are unavailable.");
+      await lockEmployeeCommission(tx, employeeId);
+      if (version !== undefined && version !== settings.version) throw new CollectionError("Commission settings changed. Refresh and review the collection.");
+      const rate = settings.collectionRate;
+      const totals = reconcileCollectionExpenses(reviewed.map(row => ({ gross: row.amount, expense: row.expense.cents })), shared.cents, rate.toFixed(2));
+      if (!totals) throw new CollectionError("Total expenses cannot exceed gross collections.");
       const batch = await tx.collectionBatch.create({
         data: { collectionDate: date, enteredByUserId: actor, kind, requestKey, requestDigest: digest },
       });
-      for (const { entry, sale, amount, allocations } of reviewed) {
+      await tx.employeeCollectionCommission.create({
+        data: { batchId: batch.id, employeeId, businessDate: new Date(day + "T00:00:00Z"), postedAt: new Date(), rate, settingsVersion: settings.version,
+          gross: collectionDecimal(totals.gross), entryExpenses: collectionDecimal(totals.entryExpenses),
+          sharedExpense: collectionDecimal(shared.cents), sharedDescription: shared.description || null,
+          net: collectionDecimal(totals.net), amount: collectionDecimal(totals.amount) },
+      });
+      if (driver) await recordDriverDecision(tx, employeeId, new Date(day + "T00:00:00Z"), actor, driver, "COLLECTIONS");
+      for (const [index, { entry, sale, amount, allocations, expense }] of reviewed.entries()) {
         const decimal = new Prisma.Decimal(collectionDecimal(amount));
-        const rate = new Prisma.Decimal(collectors[0].commissionRate);
         const payment = await tx.payment.create({
           data: {
             saleId: sale.id, collectionBatchId: batch.id, collectedById: employeeId, paymentDate: date,
             amount: decimal, method: entry.method, notes: entry.notes.trim() || null,
-            commissionRate: rate, commissionAmount: decimal.mul(rate).div(100).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
+            commissionRate: rate, commissionAmount: totals.allocations[index],
+            collectionExpense: collectionDecimal(expense.cents), expenseDescription: expense.description || null,
             allocations: { createMany: { data: allocations.map(row => ({ installmentId: row.id, amount: collectionDecimal(row.applied) })) } },
           },
         });

@@ -2,6 +2,14 @@ import { parseImportFile } from "@/lib/import/parse-file";
 
 const maxFileSize = 5 * 1024 * 1024;
 const maxExpandedSize = 40 * 1024 * 1024;
+const maxPreviewPayloadBytes = 5 * 1024 * 1024;
+
+export function checkInventoryPreviewSize(input: unknown) {
+  // A compressed workbook can still exceed the server action's 6 MB request limit after parsing.
+  if (new TextEncoder().encode(JSON.stringify(input)).byteLength > maxPreviewPayloadBytes) {
+    throw new Error("The worksheet is too large to preview after extraction. Remove unused cell content or split it into smaller workbooks, keeping all rows for each product together.");
+  }
+}
 
 function invalid(): never { throw new Error("The workbook is malformed or exceeds safe extraction limits."); }
 

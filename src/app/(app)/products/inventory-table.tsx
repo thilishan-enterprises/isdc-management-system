@@ -4,9 +4,10 @@ import { buttonVariants } from "@/components/ui/button";
 import { UnsavedChangesLink } from "@/components/common/unsaved-changes-guard";
 import { DataTable, type DataTableColumn, type DataTableRow } from "@/components/common/data-table";
 import { DataTableToolbar, type DataTableFilter } from "@/components/common/data-table-toolbar";
-import { inventoryHref, inventoryPage, pageLength, type InventoryParams } from "@/lib/inventory-views";
+import { inventoryHref, type InventoryParams } from "@/lib/inventory-views";
 import { InventoryMenu } from "./inventory-controls";
 import { CatalogSelectionActions, type CatalogScope } from "./catalog-selection";
+import { directoryLinks, directoryWindow } from "@/lib/directory-pagination";
 
 export const inventoryLink = (href: string, label: string, primary = false) =>
   <UnsavedChangesLink href={href} className={buttonVariants({ size: "sm", variant: primary ? "default" : "outline" })}>{label}</UnsavedChangesLink>;
@@ -36,13 +37,16 @@ export function InventoryState({ children, tone = "neutral" }: { children: React
     <span className="size-1.5 shrink-0 rounded-full bg-current" aria-hidden="true" />{children}
   </span>;
 }
-export function InventoryTable({ path, params, columns, rows, paginate = true, scope, pageParam = "page", emptyTitle = "No matching records" }: {
-  path: string; params: InventoryParams; columns: DataTableColumn[]; rows: DataTableRow[]; paginate?: boolean; scope?: CatalogScope;
-  pageParam?: string; emptyTitle?: string;
-}) {
-  return <DataTable columns={columns} rows={paginate ? rows.slice(0, pageLength) : rows} page={inventoryPage({page:params[pageParam]})} pageSize={pageLength}
-    hasNextPage={rows.length > pageLength} pageHref={page => inventoryHref(path, params, { [pageParam]: String(page) })}
-    hidePagination={!paginate} emptyTitle={emptyTitle} nowrap selectable={Boolean(scope)}
+export function InventoryTable({ path, params, columns, rows, scope, pageParam = "page", emptyTitle = "No matching records", window, fillHeight }: {
+  path: string; params: InventoryParams; columns: DataTableColumn[]; rows: DataTableRow[]; scope?: CatalogScope;
+  pageParam?: string; emptyTitle?: string; fillHeight?: boolean;
+} & ({ window: ReturnType<typeof directoryWindow>; paginate?: true } | { paginate: false; window?: never })) {
+  const links = directoryLinks(path, params, pageParam);
+  return <DataTable columns={columns} rows={rows}
+    page={window?.page ?? 1} pageSize={window?.pageSize ?? Math.max(1, rows.length)}
+    totalRows={window?.totalRows}
+    fillHeight={fillHeight} pageHref={links.pageHref} pageSizeHref={window ? links.pageSizeHref : undefined}
+    hidePagination={!window} emptyTitle={emptyTitle} nowrap selectable={Boolean(scope)}
     selectionScope={scope ? "catalogue" : undefined} selectionContent={scope ? <CatalogSelectionActions scope={scope} /> : undefined} />;
 }
 export function InventoryToolbar({ children, filters, placeholder = "Search products" }: {

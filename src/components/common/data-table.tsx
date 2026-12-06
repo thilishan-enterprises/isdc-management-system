@@ -7,6 +7,8 @@ import {
   ArrowUpDown,
   ChevronLeft,
   ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
 } from "lucide-react";
 import {
   DataTableToolbar,
@@ -15,6 +17,7 @@ import {
 import { DataTableRows } from "@/components/common/data-table-rows";
 import { DataTablePageSize } from "@/components/common/data-table-page-size";
 import type { DataTableSelectionAction } from "@/components/common/data-table-selection-toolbar";
+import { directoryPageSizes } from "@/lib/directory-pagination";
 
 export type DataTableColumn = {
   key: string;
@@ -101,7 +104,7 @@ export function DataTable({
   sort = "",
   direction = "asc",
   sortHref,
-  pageSizeOptions = [10, 25, 50, 100],
+  pageSizeOptions = directoryPageSizes,
   pageSizeHref,
   selectable = false,
   exportRows,
@@ -163,6 +166,7 @@ export function DataTable({
 
   return (
     <div
+      data-directory-table={fillHeight ? "" : undefined}
       className={[
         "min-w-0 overflow-hidden border border-border/70 bg-card shadow-sm",
         fillHeight
@@ -248,6 +252,9 @@ export function DataTable({
           <span className="mr-2 text-xs text-muted-foreground">
             Page {currentPage}{totalPages !== null && ` of ${totalPages}`}
           </span>
+          {totalPages !== null && totalPages > 1 && <PageEdge href={currentPage > 1 ? pageHref(1) : undefined} label="First page">
+            <ChevronsLeft className="size-4" />
+          </PageEdge>}
 
           {currentPage > 1 ? (
             <Link
@@ -278,8 +285,17 @@ export function DataTable({
               <ChevronRight className="size-4" />
             </span>
           )}
+          {totalPages !== null && totalPages > 1 && <PageEdge href={currentPage < totalPages ? pageHref(totalPages) : undefined} label="Last page">
+            <ChevronsRight className="size-4" />
+          </PageEdge>}
         </div>
       </div>}
     </div>
   );
+}
+
+function PageEdge({ href, label, children }: { href?: string; label: string; children: ReactNode }) {
+  return href ? <Link href={href} scroll={false} aria-label={label}
+    className="inline-flex size-8 items-center justify-center rounded-lg border border-input bg-background hover:bg-muted">{children}</Link> :
+    <span aria-label={label} aria-disabled="true" className="inline-flex size-8 items-center justify-center rounded-lg border border-border/60 text-muted-foreground/40">{children}</span>;
 }

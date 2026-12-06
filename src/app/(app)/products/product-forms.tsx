@@ -77,6 +77,7 @@ import {
   saveInventory,
   searchInventory,
   searchProductOptions,
+  searchProductsForBrandVariant,
   previewProductImport,
   confirmProductImport,
   refreshStockReview,
@@ -86,7 +87,7 @@ import type {
   InventoryImport,
   InventoryImportKind,
 } from "@/lib/product-import";
-import { parseInventoryWorkbook } from "@/lib/inventory-workbook";
+import { checkInventoryPreviewSize, parseInventoryWorkbook } from "@/lib/inventory-workbook";
 
 type Command = Parameters<typeof saveInventory>[0];
 type CommandBody<T = Command> = T extends Command ? Omit<T, "key"> : never;
@@ -188,6 +189,8 @@ function OptionSearch({
   onSelection,
   initial,
   unavailable,
+  label,
+  disabled,
 }: {
   kind: "brand" | "category";
   id: string;
@@ -196,6 +199,8 @@ function OptionSearch({
   onSelection?: (choice?: Choice) => void;
   initial?: Choice;
   unavailable?: string[];
+  label?: string;
+  disabled?: boolean;
 }) {
   const [chosen, setChosen] = useState(initial);
   const selected =
@@ -213,9 +218,10 @@ function OptionSearch({
   return (
     <AppSearchSelect
       id={id}
-      label={kind === "brand" ? "Brand" : "Category"}
+      label={label ?? (kind === "brand" ? "Brand" : "Category")}
       value={value ? { value, label: selected?.name ?? value } : null}
       required={kind === "brand"}
+      disabled={disabled}
       clearable={kind === "category"}
       placeholder={kind === "brand" ? "Choose a brand" : "No category"}
       searchPlaceholder={
@@ -237,9 +243,11 @@ const blankVariant = (): VariantInput => ({
   brandId: "",
   price: "",
   buyingPrice: "",
-  quantity: "0",
+  quantity: "",
   threshold: "0",
 });
+const hasVariantDraft = (variant: VariantInput) =>
+  Boolean(variant.brandId || variant.price || variant.buyingPrice || variant.salesCommission || variant.quantity || variant.threshold !== "0");
 function VariantFields({
   row,
   index,
@@ -248,10 +256,12 @@ function VariantFields({
   unavailable,
   brand,
   onBrand,
+  brandDisabled,
 }: {
   row: VariantInput;
   brand?: Choice;
   onBrand?: (choice?: Choice) => void;
+  brandDisabled?: boolean;
   index: number;
   branded: boolean;
   onChange: (value: VariantInput) => void;
@@ -267,6 +277,7 @@ function VariantFields({
             value={row.brandId}
             unavailable={unavailable}
             initial={brand}
+            disabled={brandDisabled}
             onSelection={onBrand}
             onChange={(brandId) => onChange({ ...row, brandId })}
           />
@@ -276,6 +287,7 @@ function VariantFields({
         [
           ["price", "Selling price (LKR)"],
           ["buyingPrice", "Buying price"],
+          ["salesCommission", "Sales commission per unit (LKR)"],
           ["quantity", "Opening stock"],
           ["threshold", "Low-stock threshold"],
         ] as const
@@ -284,21 +296,25 @@ function VariantFields({
           key={field}
           label={label}
           htmlFor={`${field}-${index}`}
-          required
+          required={field === "price"}
         >
           <AppInput
             id={`${field}-${index}`}
             inputMode={
-              field === "price" || field === "buyingPrice"
+              field === "price" || field === "buyingPrice" || field === "salesCommission"
                 ? "decimal"
                 : "numeric"
             }
-            value={row[field]}
+            value={row[field] ?? ""}
             onChange={(event) =>
               onChange({ ...row, [field]: event.target.value })
             }
-            required
+            required={field === "price"}
+            placeholder={field === "quantity" || field === "buyingPrice" ? "Not recorded" : undefined}
           />
+          {field === "buyingPrice" && <p className="text-xs text-muted-foreground">Leave blank if the buying price is not available.</p>}
+          {field === "salesCommission" && <p className="text-xs text-muted-foreground">Leave blank if unknown. Enter 0 for no commission.</p>}
+          {field === "quantity" && <p className="text-xs text-muted-foreground">Leave blank if the actual stock quantity is not available.</p>}
         </FormField>
       ))}
     </div>
@@ -339,9 +355,11 @@ function SectionBack({
 }
 export function ProductEditor({
   initial,
+  initialBrand,
   backHref,
 }: {
   initial?: { id: string; name: string; version: string; category?: Choice };
+  initialBrand?: Choice;
   backHref?: string;
 }) {
   const formId = useId();
@@ -350,11 +368,11 @@ export function ProductEditor({
   const [categoryName, setCategoryName] = useState(
     initial?.category?.name ?? "",
   );
-  const [branded, setBranded] = useState(false);
+  const [branded, setBranded] = useState(Boolean(initialBrand));
   const [unbranded, setUnbranded] = useState(blankVariant);
   const [variants, setVariants] = useState<
     { key: number; value: VariantInput; brand?: Choice }[]
-  >([{ key: 0, value: blankVariant() }]);
+  >([{ key: 0, value: initialBrand ? { ...blankVariant(), brandId: initialBrand.id } : blankVariant(), brand: initialBrand }]);
   const nextRow = useRef(1);
   const router = useRouter();
   const [saved, setSaved] = useState(false);
@@ -362,21 +380,13 @@ export function ProductEditor({
   const selectedRows: typeof variants = branded
     ? variants
     : [{ key: -2, value: unbranded }];
-  const dirtyVariant = (value: VariantInput) =>
-    Boolean(
-      value.brandId ||
-      value.price ||
-      value.buyingPrice ||
-      value.quantity !== "0" ||
-      value.threshold !== "0",
-    );
   function resetDraft() {
     setName(initial?.name ?? "");
     setCategory(initial?.category?.id ?? "");
     setCategoryName(initial?.category?.name ?? "");
-    setBranded(false);
+    setBranded(Boolean(initialBrand));
     setUnbranded(blankVariant());
-    setVariants([{ key: 0, value: blankVariant() }]);
+    setVariants([{ key: 0, value: initialBrand ? { ...blankVariant(), brandId: initialBrand.id } : blankVariant(), brand: initialBrand }]);
     nextRow.current = 1;
   }
   useUnsavedChanges(
@@ -384,8 +394,8 @@ export function ProductEditor({
       (name !== (initial?.name ?? "") ||
         categoryId !== (initial?.category?.id ?? "") ||
         branded ||
-        dirtyVariant(unbranded) ||
-        variants.some((row) => dirtyVariant(row.value))),
+        hasVariantDraft(unbranded) ||
+        variants.some((row) => hasVariantDraft(row.value))),
     { onDiscard: resetDraft },
   );
   return (
@@ -415,7 +425,7 @@ export function ProductEditor({
           setSaved(true);
           if (!initial) resetDraft();
           router.push(
-            initial && backHref ? backHref : "/products/" + result.productId,
+            backHref ?? "/products/" + result.productId,
           );
         }
       }}
@@ -639,9 +649,9 @@ export function ProductEditor({
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-muted-foreground">Opening units</dt>
+                  <dt className="text-muted-foreground">Recorded opening units</dt>
                   <dd className="font-semibold tabular-nums">
-                    {selectedRows
+                    {selectedRows.every(row => !row.value.quantity) ? "Not recorded" : selectedRows
                       .reduce(
                         (sum, row) =>
                           sum +
@@ -651,6 +661,7 @@ export function ProductEditor({
                         0,
                       )
                       .toLocaleString()}
+                    {selectedRows.some(row => row.value.quantity) && selectedRows.some(row => !row.value.quantity) && " (partial)"}
                   </dd>
                 </div>
               </div>
@@ -940,8 +951,11 @@ export function ProductLifecycle({
 
 type ItemOperation = "edit" | "cost" | "status";
 
-export function InventoryItemActions({ item }: { item: StockItem }) {
+export function InventoryItemActions({ item, today, brandCorrection, unavailableBrands }: {
+  item: StockItem; today: string; brandCorrection: boolean; unavailableBrands: string[];
+}) {
   const [operation, setOperation] = useState<ItemOperation>();
+  const [initializingStock, setInitializingStock] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const params = new URLSearchParams({
     product: item.productId,
@@ -968,7 +982,10 @@ export function InventoryItemActions({ item }: { item: StockItem }) {
             <Pencil />
             {item.id ? "Edit variant" : "Edit stock item"}
           </DropdownMenuItem>
-          {item.active && (
+          {!item.stockInitialized && <DropdownMenuItem onClick={() => setInitializingStock(true)}>
+            <Boxes />Initialize Stock
+          </DropdownMenuItem>}
+          {item.active && item.stockInitialized && (
             <DropdownMenuItem
               render={<UnsavedChangesLink href={"/products/stock?" + params} />}
             >
@@ -976,7 +993,7 @@ export function InventoryItemActions({ item }: { item: StockItem }) {
               Receive stock
             </DropdownMenuItem>
           )}
-          <DropdownMenuItem
+          {item.stockInitialized && <DropdownMenuItem
             render={
               <UnsavedChangesLink
                 href={"/products/stock?mode=adjust&" + params}
@@ -985,7 +1002,7 @@ export function InventoryItemActions({ item }: { item: StockItem }) {
           >
             <Boxes />
             Adjust stock
-          </DropdownMenuItem>
+          </DropdownMenuItem>}
           {!item.inventoryCostKnown && item.stock > 0 && (
             <DropdownMenuItem onClick={() => setOperation("cost")}>
               <Check />
@@ -1004,9 +1021,15 @@ export function InventoryItemActions({ item }: { item: StockItem }) {
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+      {initializingStock && <InitializeStockDialog item={item} today={today} onClose={() => {
+        setInitializingStock(false);
+        requestAnimationFrame(() => trigger.current?.focus());
+      }} />}
       {operation && (
         <InventoryItemDialog
           item={item}
+          brandCorrection={brandCorrection}
+          unavailableBrands={unavailableBrands}
           operation={operation}
           trigger={trigger}
           onClose={() => setOperation(undefined)}
@@ -1016,19 +1039,65 @@ export function InventoryItemActions({ item }: { item: StockItem }) {
   );
 }
 
+function InitializeStockDialog({ item, today, onClose }: { item: StockItem; today: string; onClose: () => void }) {
+  const [quantity, setQuantity] = useState("");
+  const [unitCost, setUnitCost] = useState("");
+  const [day, setDay] = useState(today);
+  const [reason, setReason] = useState("");
+  const [reference, setReference] = useState("");
+  const { save, pending, error } = useInventorySave();
+  const guard = useUnsavedChangesGuard();
+  const dirty = Boolean(quantity || unitCost || reason || reference || day !== today);
+  useUnsavedChanges(dirty && !pending, { onDiscard: onClose });
+  return <ConfirmationDialog open title="Initialize Stock" compact tone="neutral"
+    description="Enter the physical quantity currently on hand, including any returns already counted. Earlier sales will not be deducted again."
+    confirmLabel="Initialize Stock" pending={pending}
+    confirmDisabled={!/^\d{1,10}$/.test(quantity) || reason.trim().length < 5 || !day || (Number(quantity) === 0 && !!unitCost)}
+    onCancel={() => { if (!pending) guard.requestNavigation(onClose); }}
+    onConfirm={async () => {
+      if (await save({ kind: "STOCK_INITIALIZATION", productId: item.productId, variantId: item.id, version: item.version,
+        quantity, unitCost, day, reason, reference })) onClose();
+    }}>
+    <div className="grid gap-3 sm:grid-cols-2">
+      <FormField label="Actual quantity" htmlFor="initial-stock-quantity" required>
+        <AppInput id="initial-stock-quantity" inputMode="numeric" value={quantity} onChange={event => setQuantity(event.target.value)} />
+      </FormField>
+      <FormField label="Inventory cost per unit" htmlFor="initial-stock-cost">
+        <AppInput id="initial-stock-cost" inputMode="decimal" placeholder="Not recorded" value={unitCost} onChange={event => setUnitCost(event.target.value)} />
+      </FormField>
+      <FormField label="Effective date" htmlFor="initial-stock-day" required>
+        <AppDatePicker id="initial-stock-day" value={day} onChange={setDay} max={today} allowTyping />
+      </FormField>
+      <FormField label="Reference" htmlFor="initial-stock-reference">
+        <AppInput id="initial-stock-reference" maxLength={200} value={reference} onChange={event => setReference(event.target.value)} />
+      </FormField>
+      <FormField label="Reason" htmlFor="initial-stock-reason" required>
+        <AppInput id="initial-stock-reason" maxLength={1000} value={reason} onChange={event => setReason(event.target.value)} />
+      </FormField>
+    </div>
+    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+  </ConfirmationDialog>;
+}
+
 function InventoryItemDialog({
   item,
   operation,
   trigger,
   onClose,
+  brandCorrection,
+  unavailableBrands,
 }: {
   item: StockItem;
   operation: ItemOperation;
   trigger: React.RefObject<HTMLButtonElement | null>;
   onClose: () => void;
+  brandCorrection: boolean;
+  unavailableBrands: string[];
 }) {
   const [current, setCurrent] = useState(item);
   const [price, setPrice] = useState(item.price);
+  const [brandId, setBrandId] = useState(item.brandId ?? "");
+  const [chosenBrand, setChosenBrand] = useState<Choice>();
   const [buyingReference, setBuyingReference] = useState(
     item.buyingReference ?? "",
   );
@@ -1044,6 +1113,7 @@ function InventoryItemDialog({
   const { requestNavigation } = useUnsavedChangesGuard();
   const cost = operation === "cost";
   const status = operation === "status";
+  const changedBrand = operation === "edit" && brandId !== current.brandId && !!brandId;
   const nextActive = !item.ownActive;
   const known = priceCents(current.knownInventoryCost) ?? BigInt(0);
   const mixed = known > BigInt(0);
@@ -1069,6 +1139,7 @@ function InventoryItemDialog({
         : "Edit stock item";
   const dirty =
     price !== item.price ||
+    (brandId || null) !== item.brandId ||
     buyingReference !== (item.buyingReference ?? "") ||
     threshold !== String(item.threshold) ||
     Boolean(reason || declaredCost || reference || attested);
@@ -1133,6 +1204,7 @@ function InventoryItemDialog({
               : buyingReference,
             threshold: status ? String(current.threshold) : threshold,
             active: status ? nextActive : current.ownActive,
+            ...(changedBrand && { brandId }),
             reason,
           },
     );
@@ -1259,6 +1331,16 @@ function InventoryItemDialog({
                     </>
                   ) : (
                     <>
+                      {current.brandId && <div className="space-y-1 sm:col-span-2">
+                        {brandCorrection ? <FormField label="Assigned Brand" htmlFor={formId + "-brand"}>
+                          <OptionSearch kind="brand" label="Assigned Brand" id={formId + "-brand"} value={brandId}
+                            initial={{ id: current.brandId, name: current.brandName }}
+                            unavailable={unavailableBrands} onChange={setBrandId} onSelection={setChosenBrand} />
+                        </FormField> : <>
+                          <p className="text-xs">Assigned Brand <strong>{current.brandName}</strong></p>
+                          <p className="text-xs text-muted-foreground">This variant has stock or operational history. Add a new variant and manage this one separately.</p>
+                        </>}
+                      </div>}
                       <p className="text-xs text-muted-foreground sm:col-span-2">
                         Latest buying price{" "}
                         {current.buyingPrice
@@ -1309,6 +1391,7 @@ function InventoryItemDialog({
                 )}
               {review && !cost && (
                 <>
+                  {changedBrand && <p className="text-xs">Assigned brand {current.brandName} → {chosenBrand?.name}</p>}
                   <p className="text-xs text-muted-foreground">
                     {status
                       ? "Stock and historical records are preserved. Status affects availability for new sales."
@@ -1319,7 +1402,7 @@ function InventoryItemDialog({
                         ". Existing inventory valuation is unchanged."}
                   </p>
                   <label className="block text-xs">
-                    {status ? "Reason" : "Reason (optional)"}
+                    {status || changedBrand ? "Reason" : "Reason (optional)"}
                     <AppInput
                       maxLength={1000}
                       value={reason}
@@ -1366,6 +1449,7 @@ function InventoryItemDialog({
                     stale ||
                     (status &&
                       (!reason.trim() || current.ownActive === nextActive)) ||
+                    (changedBrand && reason.trim().length < 5) ||
                     (cost && !eligible)
                   }
                   onClick={() => void submit()}
@@ -1406,21 +1490,15 @@ function InventoryItemDialog({
   );
 }
 
-export function AddInventoryBrand({ productId }: { productId: string }) {
-  const [row, setRow] = useState(blankVariant);
+export function AddInventoryBrand({ productId, initialBrand, onSaved }: { productId: string; initialBrand?: Choice; onSaved?: () => void }) {
+  const [row, setRow] = useState(() => initialBrand ? { ...blankVariant(), brandId: initialBrand.id } : blankVariant());
   const [open, setOpen] = useState(false);
   const { save, pending, error } = useInventorySave();
   useUnsavedChanges(
-    Boolean(
-      row.brandId ||
-      row.price ||
-      row.buyingPrice ||
-      row.quantity !== "0" ||
-      row.threshold !== "0",
-    ),
+    hasVariantDraft(row),
     {
       onDiscard: () => {
-        setRow(blankVariant());
+        setRow(initialBrand ? { ...blankVariant(), brandId: initialBrand.id } : blankVariant());
         setOpen(false);
       },
     },
@@ -1439,8 +1517,9 @@ export function AddInventoryBrand({ productId }: { productId: string }) {
         onSubmit={async (event) => {
           event.preventDefault();
           if (await save({ kind: "VARIANT", productId, value: row })) {
-            setRow(blankVariant());
+            setRow(initialBrand ? { ...blankVariant(), brandId: initialBrand.id } : blankVariant());
             setOpen(false);
+            onSaved?.();
           }
         }}
       >
@@ -1449,7 +1528,7 @@ export function AddInventoryBrand({ productId }: { productId: string }) {
           backHref={"/products/"}
           backLabel="Back to Products"
         />
-        <VariantFields row={row} index={-1} branded onChange={setRow} />
+        <VariantFields row={row} index={-1} branded brand={initialBrand} brandDisabled={Boolean(initialBrand)} onChange={setRow} />
         {error && (
           <p role="alert" className="text-sm text-destructive">
             {error}
@@ -1463,29 +1542,60 @@ export function AddInventoryBrand({ productId }: { productId: string }) {
   );
 }
 
+export function AddProductForBrand({ brand, returnTo }: { brand: Choice; returnTo: string }) {
+  const router = useRouter();
+  const [open, setOpen] = useState(false);
+  const [target, setTarget] = useState<Choice>();
+  const [searchError, setSearchError] = useState("");
+  const search = useCallback(async (query: string) => {
+    if (query.trim().length < 2) return [];
+    const products = await searchProductsForBrandVariant(brand.id, query);
+    return products.map(product => ({ value: product.id, label: product.name }));
+  }, [brand.id]);
+  return (
+    <>
+      <Button type="button" size="sm" onClick={() => setOpen(true)}><Plus aria-hidden="true" />Add Product</Button>
+      {open && <Dialog.Root open onOpenChange={value => { if (!value) { setOpen(false); setTarget(undefined); setSearchError(""); } }}>
+        <Dialog.Portal>
+          <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px]" />
+          <Dialog.Viewport className="fixed inset-0 z-50 grid place-items-center overflow-y-auto p-3">
+            <Dialog.Popup className="w-full max-w-xl rounded-xl border bg-background p-4 shadow-lg outline-none">
+              <header className="mb-4 flex items-start justify-between gap-3">
+                <div><Dialog.Title className="text-base font-semibold">Add product for {brand.name}</Dialog.Title><Dialog.Description className="mt-1 text-xs text-muted-foreground">Register a new product with this brand, or add the brand to an eligible existing product.</Dialog.Description></div>
+                <Button type="button" variant="ghost" size="icon" aria-label="Close dialog" onClick={() => setOpen(false)}><X aria-hidden="true" /></Button>
+              </header>
+              <div className="mb-4 flex flex-wrap gap-2"><Link href={`/products/new?brand=${encodeURIComponent(brand.id)}&brandName=${encodeURIComponent(brand.name)}&returnTo=${encodeURIComponent(returnTo)}`} className="inline-flex h-8 items-center rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground">Register new product</Link></div>
+              <FormField label="Existing eligible product" htmlFor="brand-existing-product">
+                <AppSearchSelect id="brand-existing-product" label="Existing eligible product" value={target ? { value: target.id, label: target.name } : null} placeholder="Search products" searchPlaceholder="Type at least 2 characters" search={search} onChange={option => { setSearchError(""); setTarget(option ? { id: option.value, name: option.label } : undefined); }} />
+              </FormField>
+              {!target && <p className="mt-2 text-xs text-muted-foreground">Only active branded products without {brand.name} are eligible. Unbranded products with existing stock or history cannot be converted.</p>}
+              {target && <div className="mt-4 space-y-2 rounded-lg border p-3"><p className="text-sm font-medium">{target.name} · {brand.name}</p><AddInventoryBrand key={target.id} productId={target.id} initialBrand={brand} onSaved={() => { setOpen(false); router.push(returnTo); }} /></div>}
+              {searchError && <p role="alert" className="mt-2 text-sm text-destructive">{searchError}</p>}
+            </Dialog.Popup>
+          </Dialog.Viewport>
+        </Dialog.Portal>
+      </Dialog.Root>}
+    </>
+  );
+}
+
 function RegistrationValuation({ rows }: { rows: VariantInput[] }) {
   const amounts = rows.map((row) => {
     const buying = priceCents(row.buyingPrice ?? "");
     const selling = priceCents(row.price);
-    if (!buying || !selling || !/^\d{1,10}$/.test(row.quantity)) return null;
-    return { buying, selling, units: BigInt(row.quantity) };
+    const units = /^\d{1,10}$/.test(row.quantity) ? BigInt(row.quantity) : null;
+    return { buying, selling, units };
   });
-  if (amounts.some((row) => row === null)) return null;
-  const totals = amounts.reduce(
-    (sum, row) =>
-      row === null
-        ? sum
-        : {
-            cost: sum.cost + row.buying * row.units,
-            price: sum.price + row.selling * row.units,
-          },
-    { cost: BigInt(0), price: BigInt(0) },
-  );
+  if (!amounts.length || amounts.some(row => !row.selling)) return null;
+  const completeCost = amounts.every(row => row.units === BigInt(0) || (row.units !== null && row.buying));
+  const completeStock = amounts.every(row => row.units !== null);
+  const cost = amounts.reduce((sum, row) => sum + (row.buying ?? BigInt(0)) * (row.units ?? BigInt(0)), BigInt(0));
+  const price = amounts.reduce((sum, row) => sum + (row.selling ?? BigInt(0)) * (row.units ?? BigInt(0)), BigInt(0));
   return (
     <div className="space-y-1 text-xs tabular-nums">
-      <p>Opening inventory cost: LKR {amountFromCents(totals.cost)}</p>
-      <p>Potential sales value: LKR {amountFromCents(totals.price)}</p>
-      {amounts.some((row) => row && row.selling < row.buying) && (
+      <p>Opening inventory cost: {completeCost ? "LKR " + amountFromCents(cost) : "Not fully recorded"}</p>
+      <p>Potential sales value: {completeStock ? "LKR " + amountFromCents(price) : "Stock not fully recorded"}</p>
+      {amounts.some(row => row.selling && row.buying && row.selling < row.buying) && (
         <p className="text-amber-700 dark:text-amber-300">
           Selling price is below buying price.
         </p>
@@ -1698,7 +1808,7 @@ export function StockEditor({
   const resulting = (draft: Draft) =>
     draft.item.stock + (direction === "OUT" ? -1 : 1) * Number(draft.quantity);
   const validQuantity = (draft: Draft) =>
-    /^\d{1,10}$/.test(draft.quantity) &&
+    draft.item.stockInitialized && /^\d{1,10}$/.test(draft.quantity) &&
     Number(draft.quantity) > 0 &&
     resulting(draft) >= 0 &&
     resulting(draft) <= 2147483647;
@@ -1719,6 +1829,10 @@ export function StockEditor({
         (!draft.newSellingPrice || validPrice(draft.newSellingPrice));
   const valid = (draft: Draft) => validQuantity(draft) && validCost(draft);
   function addEntry() {
+    if (item && !item.stockInitialized) {
+      setEntryError("Initialize physical stock in Product Details before changing quantities.");
+      return;
+    }
     if (!item || !validQuantity({ item, quantity })) {
       setEntryError(
         "Enter a positive quantity that keeps the resulting stock in range.",
@@ -2032,7 +2146,7 @@ export function StockEditor({
                       >
                         {option.productName}
                         {option.brandName && " · " + option.brandName} ·{" "}
-                        {option.stock} units
+                        {option.stockInitialized ? `${option.stock} units` : "Stock not recorded"}
                       </Button>
                     </li>
                   ))}
@@ -2046,6 +2160,7 @@ export function StockEditor({
                   {item.productName} {item.brandName}
                 </strong>
                 <p className="text-xs text-muted-foreground">
+                  {!item.stockInitialized && <>Initialize physical stock in Product Details before changing quantities.<br /></>}
                   LKR {item.price} · Low-stock threshold {item.threshold}
                   {!item.active && " · Inactive inventory"}
                 </p>
@@ -2073,7 +2188,7 @@ export function StockEditor({
               id="stock-quantity"
               inputMode="numeric"
               value={quantity}
-              disabled={!item}
+              disabled={!item?.stockInitialized}
               onChange={(event) => setQuantity(event.target.value)}
             />
           </FormField>
@@ -2429,17 +2544,18 @@ export function InventoryImportForm({
     setFileInfo({ name: file.name, size: file.size });
     try {
       const parsed = await parseInventoryWorkbook(file);
-      if (
-        parsed.headers.length !== headers.length ||
-        parsed.headers.some(
-          (value, index) =>
-            value.toLowerCase() !== headers[index].toLowerCase(),
-        )
-      )
+      if (parsed.headers.length !== headers.length &&
+        !(kind === "PRODUCT_IMPORT" && parsed.headers.length === headers.length - 1))
         throw new Error(
-          "Use the updated Excel template, including its required buying price column.",
+          `Row 1 must contain exactly ${headers.length} columns from the Excel template. Keep the Inventory worksheet first.`,
         );
-      setInput({
+      const mismatch = parsed.headers.findIndex((value, index) =>
+        value.toLowerCase() !== headers[index].toLowerCase(),
+      );
+      if (mismatch !== -1) {
+        throw new Error(`Row 1, column ${mismatch + 1}: expected “${headers[mismatch]}”. Keep the template headings in their original order.`);
+      }
+      const candidate = {
         kind,
         filename: file.name,
         day,
@@ -2448,7 +2564,9 @@ export function InventoryImportForm({
           values: row.values,
           formula: row.formulaColumns.length > 0,
         })),
-      });
+      };
+      checkInventoryPreviewSize(candidate);
+      setInput(candidate);
     } catch (cause) {
       setError(
         cause instanceof Error ? cause.message : "Cannot read the workbook.",
@@ -2466,7 +2584,7 @@ export function InventoryImportForm({
     try {
       setReview(await previewProductImport({ ...input, day }));
     } catch {
-      setError("Unable to validate the workbook.");
+      setError("The preview request did not complete. Reload this page, upload the workbook again, and retry. If it still fails, ask an administrator to check the server log.");
     } finally {
       busy.current = false;
       setPending(false);
@@ -2732,11 +2850,12 @@ export function InventoryImportForm({
                             `${row.stock} + ${row.quantity} = ${row.stock + Number(row.quantity)} ? Purchase total LKR ${row.purchaseTotal} ? Projected average LKR ${row.projectedAverage ?? "Unknown"}${row.belowCost ? " ? Selling price below cost" : ""}`
                           ) : (
                             [
-                              `Buying LKR ${row.buyingPrice}`,
+                              row.buyingPrice ? `Buying LKR ${row.buyingPrice}` : "Buying price not recorded",
                               `Selling LKR ${row.price}`,
-                              Number(row.price) < Number(row.buyingPrice) &&
+                              row.salesCommission ? `Commission LKR ${row.salesCommission}` : "Commission not configured",
+                              row.buyingPrice && Number(row.price) < Number(row.buyingPrice) &&
                                 "Selling price below cost",
-                              `${row.quantity} opening units`,
+                              row.quantity === "" ? "Stock not initialized" : row.quantity === "0" ? "Confirmed zero stock" : `${row.quantity} opening units`,
                               row.createBrand && "New brand",
                               row.createCategory && "New category",
                             ]

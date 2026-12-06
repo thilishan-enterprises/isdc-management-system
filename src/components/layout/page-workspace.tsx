@@ -1,5 +1,12 @@
 import type { ReactNode } from "react";
 
+export function DirectoryContent({ children, enabled = true }: { children: ReactNode; enabled?: boolean }) {
+  return <div data-directory-workspace={enabled ? "" : undefined}
+    className={enabled ? "flex min-h-0 min-w-0 flex-1 flex-col gap-3 [&>*:not([data-directory-table])]:shrink-0" : "min-w-0 space-y-3"}>
+    {children}
+  </div>;
+}
+
 type PageWorkspaceProps = {
   header?: ReactNode;
   toolbar?: ReactNode;

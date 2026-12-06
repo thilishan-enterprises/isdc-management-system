@@ -2,7 +2,7 @@ import ExcelJS from "exceljs";
 import { getActiveSession } from "@/lib/auth-guards";
 import { prisma } from "@/lib/prisma";
 import { inventoryDirectory, inventoryMovementWhere, inventoryParam, inventoryStatus, matchingStock, type InventoryParams } from "@/lib/inventory-views";
-import { stockItems, stockProductSelect, type InventoryResult } from "@/lib/product-inventory";
+import { stockProductSelect, type InventoryResult } from "@/lib/product-inventory";
 import { productHeaders, receiptHeaders } from "@/lib/product-import";
 
 const cap = 5_000;
@@ -28,6 +28,12 @@ async function download(headers: string[], rows: Cell[][], filename: string, exc
     const instructions=workbook.addWorksheet("Instructions");
     instructions.addRow(["Use the Inventory sheet. Replace the synthetic example rows with your own records."]);
     instructions.addRow(["Keep the headings, use plain values, and review every row before confirming."]);
+    if (filename === "product-registration-template") {
+      instructions.addRow(["Required fields: Product Name and a positive Selling Price on each row."]);
+      instructions.addRow(["Buying Price: enter a positive amount, or leave blank if unavailable. Do not enter zero."]);
+      instructions.addRow(["Opening Stock: leave blank if uncounted, enter 0 only when confirmed empty."]);
+      instructions.addRow(["Brand and Category are optional. Leave Low Stock Threshold blank for the default of zero."]);
+    }
     instructions.getColumn(1).width=105;
   }
   const output = await workbook.xlsx.writeBuffer();
@@ -67,7 +73,7 @@ async function exportInventory(params:InventoryParams, ids?: string[]) {
     if (scope==="template") {
       const stocks=inventoryParam(params,"kind")==="STOCK_IMPORT";
       return download(stocks?receiptHeaders:productHeaders,stocks?[["Example Chair","",10,"3500.00","","Example reference"]]:
-        [["Example Washer","Example Brand","Appliances","100000.00","125000.00",15,5],["Example Washer","Second Brand","Appliances","110000.00","135000.00",8,3],["Example Chair","","Furniture","3500.00","4500.00",30,10]],
+        [["Example Washer","Example Brand","Appliances","","125000.00",null,null,""],["Example Washer","Second Brand","Appliances","110000.00","135000.00",0,3,"2500.00"],["Example Chair","","Furniture","3500.00","4500.00",30,10,"0.00"]],
         stocks?"stock-receipt-template":"product-registration-template",true,true);
     }
     if (scope==="products") {
@@ -77,9 +83,9 @@ async function exportInventory(params:InventoryParams, ids?: string[]) {
       if(products.length>cap) return Response.json({error:"Narrow the product filter before exporting."},{status:400});
       const rows:Cell[][]=[];
       for(const product of products) {
-        const items=inventoryParam(params,"brand")||inventoryParam(params,"stock")?matchingStock(product,params):stockItems(product);
-        for(const item of items) rows.push([product.id,product.name,item.brandName,product.category?.name??null,item.price,item.stock,item.threshold,
-          item.active?inventoryStatus(item.stock,item.threshold):"Unavailable",item.active?"Active":"Inactive",item.buyingPrice,item.buyingReference,item.averageInventoryCost,item.inventoryCostKnown?item.knownInventoryCost:null]);
+        const items=matchingStock(product,params);
+        for(const item of items) rows.push([product.id,product.name,item.brandName,product.category?.name??null,item.price,item.stockInitialized?item.stock:null,item.threshold,
+          item.stockInitialized ? item.active ? inventoryStatus(item.stock,item.threshold) : "Unavailable" : "Not recorded",item.active?"Active":"Inactive",item.buyingPrice,item.buyingReference,item.averageInventoryCost,item.inventoryCostKnown?item.knownInventoryCost:null]);
         if(product.productBrands.length&&product.stockQuantity!==0&&!inventoryParam(params,"brand")&&!inventoryParam(params,"stock"))
           rows.push([product.id,product.name,"Legacy parent",product.category?.name??null,null,product.stockQuantity,null,"Unavailable","Legacy"]);
       }
@@ -90,10 +96,12 @@ async function exportInventory(params:InventoryParams, ids?: string[]) {
       const args = { where: ids ? { id:{in:ids} } : { name:{contains:inventoryParam(params,"q"),mode:"insensitive" as const},
         ...(status ? {isActive:status === "active"} : {}) }, orderBy:[{name:"asc" as const},{id:"asc" as const}], take:cap+1 };
       if (scope === "brands") {
-        const brands = await prisma.brand.findMany({...args,select:{id:true,name:true,isActive:true,productBrands:{select:{stockQuantity:true}}}});
+        const brands = await prisma.brand.findMany({...args,select:{id:true,name:true,isActive:true,productBrands:{select:{stockQuantity:true,stockInitialized:true}}}});
         if (ids && brands.length !== ids.length) return Response.json({error:"Some selected brands are unavailable."},{status:404});
-        return download(["Brand ID","Brand","Status","Associated products","Units on hand"], brands.map(row => [
-          row.id,row.name,row.isActive ? "Active" : "Inactive",row.productBrands.length,row.productBrands.reduce((sum, variant) => sum + variant.stockQuantity, 0),
+        return download(["Brand ID","Brand","Status","Associated products","Recorded units on hand","Uninitialized items"], brands.map(row => [
+          row.id,row.name,row.isActive ? "Active" : "Inactive",row.productBrands.length,
+          row.productBrands.length && row.productBrands.every(variant => !variant.stockInitialized) ? null : row.productBrands.reduce((sum, variant) => sum + variant.stockQuantity, 0),
+          row.productBrands.filter(variant => !variant.stockInitialized).length,
         ]),"brands",excel);
       }
       const categories = await prisma.productCategory.findMany({...args,select:{id:true,name:true,isActive:true,_count:{select:{products:true}}}});
@@ -104,10 +112,16 @@ async function exportInventory(params:InventoryParams, ids?: string[]) {
     }
     if(scope==="movements") {
       const rows=await prisma.inventoryMovement.findMany({where:inventoryMovementWhere(params,product||undefined),take:cap+1,
-        orderBy:[{postingOrder:{sort:"desc",nulls:"last"}},{createdAt:"desc"},{id:"desc"}],include:{actor:{select:{username:true}},inventoryCommand:{select:{reference:true}},sale:{select:{billNumber:true}}}});
+        orderBy:[{postingOrder:{sort:"desc",nulls:"last"}},{createdAt:"desc"},{id:"desc"}],include:{actor:{select:{username:true}},inventoryCommand:{select:{reference:true,kind:true}},sale:{select:{billNumber:true}}}});
       return download(["Product","Brand","Type","Direction","Quantity","Previous stock","Resulting stock","Business date","Recorded at (UTC)","Recorded by","Reference","Notes","Cost basis","Movement cost","Prior known subtotal","Resulting known subtotal","Fully costed","Purchase unit cost"],
-        rows.map(row=>[row.productNameSnapshot,row.brandNameSnapshot,row.type,row.direction,row.quantity,row.previousStock,row.resultingStock,
-          row.businessDate?.toISOString().slice(0,10)??null,row.createdAt.toISOString(),row.actor.username,row.inventoryCommand?.reference??row.inventoryCommandId??row.sale?.billNumber??null,row.reason,row.costBasis,row.movementCost?.toFixed(2)??null,row.previousKnownCost?.toFixed(2)??null,row.resultingKnownCost?.toFixed(2)??null,row.resultingCostKnown===null?null:row.resultingCostKnown?"Yes":"No",row.purchaseUnitCost?.toFixed(2)??null]),
+        rows.map(row=>{
+          const initializesStock = row.inventoryCommand?.kind === "STOCK_INITIALIZATION";
+          return [row.productNameSnapshot,row.brandNameSnapshot,initializesStock?"STOCK_INITIALIZATION":row.type,row.direction,row.quantity,initializesStock?null:row.previousStock,row.resultingStock,
+            row.businessDate?.toISOString().slice(0,10)??null,row.createdAt.toISOString(),row.actor.username,row.inventoryCommand?.reference??row.inventoryCommandId??row.sale?.billNumber??null,row.reason,row.costBasis,row.movementCost?.toFixed(2)??null,
+            initializesStock?null:row.previousKnownCost?.toFixed(2)??null,
+            !row.resultingCostKnown&&row.resultingKnownCost?.isZero()?null:row.resultingKnownCost?.toFixed(2)??null,
+            row.resultingCostKnown===null?null:row.resultingCostKnown?"Yes":"No",row.purchaseUnitCost?.toFixed(2)??null];
+        }),
         "stock-movements",excel);
     }
     if(scope==="prices"&&product){
@@ -121,9 +135,9 @@ async function exportInventory(params:InventoryParams, ids?: string[]) {
       const kind=inventoryParam(params,"kind"), q=inventoryParam(params,"q"), id=inventoryParam(params,"id");
       const rows=await prisma.inventoryCommand.findMany({where:{kind:{in:kind==="PRODUCT_IMPORT"||kind==="STOCK_IMPORT"?[kind]:["PRODUCT_IMPORT","STOCK_IMPORT"]},
         ...(id?{id}:{}),...(q?{filename:{contains:q,mode:"insensitive"}}:{})},take:cap+1,orderBy:[{createdAt:"desc"},{id:"desc"}],include:{actor:{select:{username:true}}}});
-      return download(["Reference","Workbook","Import type","Recorded by","Recorded at (UTC)","Rows","Products","Variants","Stock items","Units","Outcome"],
+      return download(["Reference","Workbook","Import type","Recorded by","Recorded at (UTC)","Rows","Products","Variants","Stock items","Recorded units","Uninitialized items","Outcome"],
         rows.map(row=>{const result=row.result as InventoryResult;return [row.id,row.filename,row.kind,row.actor.username,row.createdAt.toISOString(),
-          result.rows??null,result.products??null,result.variants??null,result.items??null,result.units??null,"Committed"];}),"inventory-import-history",excel);
+          result.rows??null,result.products??null,result.variants??null,result.items??null,result.units??null,result.deferred??null,"Committed"];}),"inventory-import-history",excel);
     }
     return Response.json({error:"Unknown export scope."},{status:400});
   } catch {

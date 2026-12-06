@@ -3,6 +3,7 @@ import { connection } from "next/server";
 
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth-guards";
+import { operationalEmployeeOptions } from "@/lib/employee-dates";
 import { Card, CardContent } from "@/components/ui/card";
 import { SaleForm } from "../_components/sale-form";
 import { RecentSalesTable } from "../_components/recent-sales-table";
@@ -14,6 +15,7 @@ type PageProps = {
     created?: string;
     error?: string;
     bill?: string;
+    reset?: string;
   }>;
 };
 
@@ -52,14 +54,16 @@ export default function RegisterSalePage({ searchParams }: PageProps) {
 
 async function RegisterSaleContent({ searchParams }: PageProps) {
   await connection();
-  await searchParams;
+  const params = await searchParams;
+  const saleFormKey =
+    params.created === "1" ? `created:${params.bill ?? ""}:${params.reset ?? ""}` : "new";
   const session = await requireUser();
 
   const [employees, recentSales] = await Promise.all([
     prisma.employee.findMany({
       where: { isActive: true },
       orderBy: { fullName: "asc" },
-      select: { id: true, fullName: true },
+      select: { id: true, fullName: true, resignationDate: true },
     }),
 
     prisma.sale.findMany({
@@ -140,7 +144,8 @@ async function RegisterSaleContent({ searchParams }: PageProps) {
       <RouteToast messages={saleToastMessages} />
 
       <SaleForm
-        employees={employees}
+        key={saleFormKey}
+        employees={operationalEmployeeOptions(employees, getTodayInSriLanka())}
         canManageEmployees={session.user.role === "ADMIN"}
         today={getTodayInSriLanka()}
       />
@@ -161,5 +166,7 @@ const saleToastMessages = {
     title: "Sale Registered Successfully",
     description: "Bill #{bill} has been registered successfully.",
     clearParams: ["bill"],
+    duration: 5000,
+    scrollToTop: true,
   },
 } as const;

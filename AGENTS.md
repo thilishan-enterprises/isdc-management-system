@@ -9,3 +9,7 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 <!-- END:nextjs-agent-rules -->
 
 For application UI work, follow [the shared UI standards](docs/application-ui-standards.md).
+
+For paginated directories, reuse `DataTable`, the shared directory pagination helpers, and `PageWorkspace` with `DirectoryContent` where the table owns scrolling. Keep exact filtered totals, the shared Rows per page selector, the header and the footer available. Keep form and embedded tables in the normal page flow.
+
+Treat the client's operational database as live once the owner begins entering real records. Use a separate disposable or development database for development, browser verification, destructive testing, and synthetic data. The one-time cleanup is a terminal-only owner operation governed by [the cleanup runbook](docs/operational-data-cleanup.md).

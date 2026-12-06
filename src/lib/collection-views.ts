@@ -2,6 +2,7 @@ import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { collectionDate, collectionDay, collectionDayMs } from "./collection-money";
 import { collectionSearch } from "./collections";
+import { directoryWindow } from "./directory-pagination";
 
 type DueRow = { id: string; bill: string; customer: string; suspended: boolean; outstanding: Prisma.Decimal; overdue: Prisma.Decimal;
   dueToday: Prisma.Decimal; upcoming: Prisma.Decimal; nextDue: Date; regular: Prisma.Decimal };
@@ -49,24 +50,26 @@ export async function collectionOverview(day: string) {
   return { today: daily._sum.amount, count: daily._count, month: month._sum.amount, outstanding: balance[0].total, suspended: balance[0].suspended };
 }
 
-export const collectionPageSize = 20;
+type PageInput = Parameters<typeof directoryWindow>[0];
 
-export async function collectionDue(query: string, employee: string, period: string, page: number) {
+export async function collectionDue(query: string, employee: string, period: string, params: PageInput) {
   const filter = period === "overdue" ? Prisma.sql`AND e.overdue>0` :
     period === "today" ? Prisma.sql`AND e."dueToday">0` : period === "upcoming" ? Prisma.sql`AND e.upcoming>0` : Prisma.empty;
   const pattern = `%${query.replace(/[\\%_]/g, match => `\\${match}`)}%`;
-  const result = await prisma.$queryRaw<DueRow[]>`
-    ${balances(collectionDate(collectionDay())!)}
-    SELECT e.*, coalesce(cs."fullName",c."fullName") AS customer FROM eligible e
+  const eligible = balances(collectionDate(collectionDay())!);
+  const where = Prisma.sql`FROM eligible e
     JOIN "Customer" c ON c.id=e."customerId"
     LEFT JOIN "SaleCustomerSnapshot" cs ON cs."saleId"=e.id
     WHERE ${period === "suspended" ? Prisma.sql`e.suspended` : Prisma.sql`NOT e.suspended AND NOT e."cancellationActive"`}
       ${employee ? Prisma.sql`AND e."salesEmployeeId"=${employee}` : Prisma.empty}
       ${query ? Prisma.sql`AND (e.bill ILIKE ${pattern} OR c."fullName" ILIKE ${pattern} OR cs."fullName" ILIKE ${pattern})` : Prisma.empty}
-      ${filter}
-    ORDER BY e."nextDue", e.bill, e.id LIMIT ${collectionPageSize + 1} OFFSET ${(page - 1) * collectionPageSize}
-  `;
-  return result;
+      ${filter}`;
+  const [total] = await prisma.$queryRaw<{ count: bigint }[]>`${eligible} SELECT count(*) AS count ${where}`;
+  const window = directoryWindow(params, Number(total.count));
+  const rows = await prisma.$queryRaw<DueRow[]>`
+    ${eligible} SELECT e.*, coalesce(cs."fullName",c."fullName") AS customer ${where}
+    ORDER BY e."nextDue", e.bill, e.id LIMIT ${window.take} OFFSET ${window.skip}`;
+  return { rows, window };
 }
 
 const historyFields = {
@@ -82,14 +85,15 @@ const historyFields = {
 export type PaymentHistoryRow = Prisma.PaymentGetPayload<{ select: typeof historyFields }>;
 
 export function paymentDetails(id: string) {
-  return prisma.payment.findUnique({ where: { id }, select: historyFields });
+  return prisma.payment.findUnique({ where: { id }, select: {
+    ...historyFields, collectionExpense: true, expenseDescription: true, commissionAmount: true,
+  } });
 }
 
-export function paymentHistory(filters: { query: string; employee: string; from: Date | null; to: Date | null; method: string; kind: string; status: string; receipt: string; bill: string; direction: "asc" | "desc"; sort: string }, page: number) {
+export async function paymentHistory(filters: { query: string; employee: string; from: Date | null; to: Date | null; method: string; kind: string; status: string; receipt: string; bill: string; direction: "asc" | "desc"; sort: string }, params: PageInput) {
   const order: Prisma.PaymentOrderByWithRelationInput = filters.sort === "amount" ? { amount: filters.direction } :
     filters.sort === "bill" ? { sale: { billNumber: filters.direction } } : { paymentDate: filters.direction };
-  return prisma.payment.findMany({
-    where: {
+  const where: Prisma.PaymentWhereInput = {
       AND: [
         ...(filters.query ? [{ OR: [{ id: { contains: filters.query } }, { sale: collectionSearch(filters.query) }] }] : []),
         ...(filters.bill ? [{ saleId: filters.bill }] : []),
@@ -100,24 +104,29 @@ export function paymentHistory(filters: { query: string; employee: string; from:
       ...(filters.method === "CASH" || filters.method === "BANK_TRANSFER" ? { method: filters.method } : {}),
       ...(filters.status === "POSTED" || filters.status === "VOIDED" ? { status: filters.status } : {}),
       ...(filters.kind === "INDIVIDUAL" || filters.kind === "BATCH" ? { collectionBatch: { kind: filters.kind } } : {}),
-    },
-    select: historyFields, orderBy: [order, { id: "asc" }], skip: (page - 1) * collectionPageSize, take: collectionPageSize + 1,
+  };
+  const window = directoryWindow(params, await prisma.payment.count({ where }));
+  const rows = await prisma.payment.findMany({
+    where, select: historyFields, orderBy: [order, { id: "asc" }], skip: window.skip, take: window.take,
   });
+  return { rows, window };
 }
 
-export function batchHistory(query: string, employee: string, page: number) {
-  return prisma.collectionBatch.findMany({
-    where: {
+export async function batchHistory(query: string, employee: string, params: PageInput) {
+  const where: Prisma.CollectionBatchWhereInput = {
       AND: [
         { OR: [{ kind: "BATCH" }, { kind: null }] },
         ...(query ? [{ OR: [{ id: { contains: query } }, { payments: { some: { sale: collectionSearch(query) } } }] }] : []),
       ],
       ...(employee ? { payments: { some: { collectedById: employee } } } : {}),
-    },
-    orderBy: [{ collectionDate: "desc" }, { id: "asc" }], skip: (page - 1) * collectionPageSize, take: collectionPageSize + 1,
+  };
+  const window = directoryWindow(params, await prisma.collectionBatch.count({ where }));
+  const rows = await prisma.collectionBatch.findMany({
+    where, orderBy: [{ collectionDate: "desc" }, { id: "asc" }], skip: window.skip, take: window.take,
     select: {
       id: true, collectionDate: true, createdAt: true, kind: true, enteredBy: { select: { username: true } },
       payments: { select: { amount: true, method: true, status: true, collectedBy: { select: { fullName: true } } } },
     },
   });
+  return { rows, window };
 }

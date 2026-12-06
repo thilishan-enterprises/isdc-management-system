@@ -56,7 +56,7 @@ test("a suspension invalidates a pending batch without dropping its other entrie
   }
   await page.getByRole("button", { name: "Confirm & Save Batch" }).click();
   await expect(page.getByRole("alert").filter({ hasText: /8803.*suspended/i })).toBeVisible();
-  await expect(page.getByText("2 payments", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Batch summary").getByText("2 payments", { exact: true })).toBeVisible();
   await shot(page, info, "13-stale-batch");
   await page.getByRole("button", { name: "Return to editing" }).click();
   await page.getByRole("row").filter({ hasText: "8803" }).getByRole("button", { name: "Remove", exact: true }).click();

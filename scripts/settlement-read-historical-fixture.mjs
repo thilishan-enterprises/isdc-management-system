@@ -163,7 +163,15 @@ export async function migrateWithHistoricalSettlementFixture(db, verifiedTestUrl
       INSERT INTO "ProductBrand"(id,"productId","brandId",price,"stockQuantity","updatedAt") VALUES
         ('inventory-legacy-variant','inventory-legacy-product','inventory-legacy-brand',300,7,NOW());`);
     const costMigration = "20261203190000_add_inventory_costing";
-    if (names.length !== 32 || names[31] !== costMigration) throw new Error("Expected the 31-migration inventory costing baseline.");
+    const employeeMigration = "20261205100000_add_employee_operations";
+    const deferredMigration = "20261206100000_add_deferred_inventory";
+    const orderMigration = "20261206110000_add_product_registration_order";
+    const commissionMigration = "20261206120000_add_sales_commission_sources";
+    const employmentMigration = "20261206130000_add_employee_employment_periods";
+    const financialMigration = "20261206140000_add_employee_commission_adjustments";
+    if (names.length !== 38 || names[31] !== costMigration || names[32] !== employeeMigration || names[33] !== deferredMigration ||
+      names[34] !== orderMigration || names[35] !== commissionMigration || names[36] !== employmentMigration ||
+      names[37] !== financialMigration) throw new Error("Unexpected migration sequence.");
     for (const name of names.slice(collectionBoundary + 2, 31)) {
       await mkdir(join(stage, "migrations", name));
       await copyFile(join(source, name, "migration.sql"), join(stage, "migrations", name, "migration.sql"));
@@ -185,7 +193,11 @@ export async function migrateWithHistoricalSettlementFixture(db, verifiedTestUrl
       return snapshot;
     };
     const beforeCosting = await inventorySnapshot(false);
-    run("prisma7.config.ts");
+    for (const name of [costMigration]) {
+      await mkdir(join(stage, "migrations", name));
+      await copyFile(join(source, name, "migration.sql"), join(stage, "migrations", name, "migration.sql"));
+    }
+    run(config);
     const afterCosting = await inventorySnapshot(true);
     if (JSON.stringify(beforeCosting) !== JSON.stringify(afterCosting)) throw new Error("The costing migration changed historical records.");
     const fabricatedCost = await db.query(`
@@ -196,6 +208,100 @@ export async function migrateWithHistoricalSettlementFixture(db, verifiedTestUrl
     `);
     if (fabricatedCost.rowCount) throw new Error("The costing migration fabricated legacy cost evidence.");
     console.log("PASS historical upgrade from 31 to 32 migrations with unchanged inventory and financial records");
+    await db.query(`UPDATE "User" SET "employeeId"='collection-legacy-employee' WHERE id='read-legacy-admin';
+      UPDATE "Employee" SET "commissionRate"=7.25 WHERE id='collection-legacy-employee'`);
+    const employeeSnapshot = async (upgraded) => {
+      const snapshot = {};
+      for (const table of ["Employee", "User", "Sale", "Payment"]) {
+        snapshot[table] = (await db.query(`SELECT (to_jsonb(t) - $1::text[])::text AS record FROM "${table}" t ORDER BY id`,
+          [upgraded && table === "Employee" ? ["nic", "additionalMobile", "joiningDate", "resignationDate", "profileVersion"] : []])).rows;
+      }
+      return snapshot;
+    };
+    const beforeEmployees = await employeeSnapshot(false);
+    await mkdir(join(stage, "migrations", employeeMigration));
+    await copyFile(join(source, employeeMigration, "migration.sql"), join(stage, "migrations", employeeMigration, "migration.sql"));
+    run(config);
+    if (JSON.stringify(beforeEmployees) !== JSON.stringify(await employeeSnapshot(true))) throw new Error("The employee migration changed historical records.");
+    const fabricatedEmployees = await db.query(`SELECT 1 FROM "Employee" WHERE "nic" IS NOT NULL OR "joiningDate" IS NOT NULL OR "resignationDate" IS NOT NULL
+      UNION ALL SELECT 1 FROM "EmployeeAssignment" UNION ALL SELECT 1 FROM "EmployeeAttendance" LIMIT 1`);
+    if (fabricatedEmployees.rowCount) throw new Error("The employee migration fabricated employee history.");
+    console.log("PASS upgrade from 32 to 33 with preserved legacy employees, linked users, rates, sales and payments");
+    await db.query(`INSERT INTO "Product"(id,name,price,"stockQuantity","updatedAt")
+      VALUES ('pre-deferred-known-cost','Previously costed stock',1000,7,now())`);
+    await db.query(`BEGIN;
+      INSERT INTO "InventoryCommand"(id,"actorId",key,digest,kind,result)
+      VALUES ('pre-deferred-cost-command','read-legacy-admin',gen_random_uuid(),'fixture','COST_INITIALIZATION',
+        '{"productId":"pre-deferred-known-cost","initialization":{"variantId":null,"stock":7,"previousKnownCost":"0","resultingKnownCost":"3500"}}');
+      UPDATE "Product" SET "knownInventoryCost"=3500,"inventoryCostKnown"=true WHERE id='pre-deferred-known-cost';
+      COMMIT;`);
+    const beforeDeferred = await inventorySnapshot(false);
+    await mkdir(join(stage, "migrations", deferredMigration));
+    await copyFile(join(source, deferredMigration, "migration.sql"), join(stage, "migrations", deferredMigration, "migration.sql"));
+    run(config);
+    const afterDeferred = { ...await inventorySnapshot(false) };
+    for (const [table, key] of [["Product", "stockInitialized"], ["ProductBrand", "stockInitialized"], ["SaleItem", "stockDeducted"]]) {
+      afterDeferred[table] = (await db.query(`SELECT (to_jsonb(t) - $1)::text AS record FROM "${table}" t ORDER BY id`, [key])).rows;
+      if ((await db.query(`SELECT 1 FROM "${table}" WHERE NOT "${key}" LIMIT 1`)).rowCount) {
+        throw new Error("Deferred inventory migration changed legacy stock-handling state.");
+      }
+    }
+    if (JSON.stringify(beforeDeferred) !== JSON.stringify(afterDeferred)) throw new Error("The deferred inventory migration changed historical records.");
+    console.log("PASS 33-to-34 upgrade preserved existing stock, costs, sales and financial evidence");
+    const beforeOrdering = await inventorySnapshot(false);
+    await mkdir(join(stage, "migrations", orderMigration));
+    await copyFile(join(source, orderMigration, "migration.sql"), join(stage, "migrations", orderMigration, "migration.sql"));
+    run(config);
+    const afterOrdering = await inventorySnapshot(false);
+    afterOrdering.Product = (await db.query(`SELECT (to_jsonb(t) - 'registrationOrder')::text AS record FROM "Product" t ORDER BY id`)).rows;
+    if (JSON.stringify(beforeOrdering) !== JSON.stringify(afterOrdering) ||
+      (await db.query('SELECT 1 FROM "Product" WHERE "registrationOrder" IS NOT NULL LIMIT 1')).rowCount) {
+      throw new Error("The ordering migration changed historical inventory or fabricated legacy registration order.");
+    }
+    console.log("PASS 34-to-35 upgrade preserved inventory and financial records without assigning historical sequence numbers");
+    const beforeCommission = await inventorySnapshot(false);
+    await mkdir(join(stage, "migrations", commissionMigration));
+    await copyFile(join(source, commissionMigration, "migration.sql"), join(stage, "migrations", commissionMigration, "migration.sql"));
+    run(config);
+    const afterCommission = await inventorySnapshot(false);
+    for (const table of ["Product", "ProductBrand"]) {
+      afterCommission[table] = (await db.query(`SELECT (to_jsonb(t) - 'salesCommission')::text AS record FROM "${table}" t ORDER BY id`)).rows;
+      if ((await db.query(`SELECT 1 FROM "${table}" WHERE "salesCommission" IS NOT NULL LIMIT 1`)).rowCount) {
+        throw new Error("Migration fabricated historical commission rates.");
+      }
+    }
+    afterCommission.Payment = (await db.query(`SELECT
+      (to_jsonb(t) - 'collectionExpense' - 'expenseDescription')::text AS record FROM "Payment" t ORDER BY id`)).rows;
+    if (JSON.stringify(beforeCommission) !== JSON.stringify(afterCommission) ||
+      (await db.query('SELECT 1 FROM "EmployeeCommissionSource" LIMIT 1')).rowCount) {
+      throw new Error("Commission migration changed historical records or fabricated earnings.");
+    }
+    console.log("PASS 35-to-36 upgrade preserved historical records and left legacy commissions unknown");
+    const beforeEmployment = await employeeSnapshot(false);
+    await mkdir(join(stage, "migrations", employmentMigration));
+    await copyFile(join(source, employmentMigration, "migration.sql"), join(stage, "migrations", employmentMigration, "migration.sql"));
+    run(config);
+    const afterEmployment = await employeeSnapshot(false);
+    afterEmployment.Employee = (await db.query(`SELECT
+      (to_jsonb(e) - 'drivesForSales' - 'drivesForCollections')::text AS record FROM "Employee" e ORDER BY id`)).rows;
+    if (JSON.stringify(beforeEmployment) !== JSON.stringify(afterEmployment) ||
+      (await db.query(`SELECT 1 FROM "Employee" e LEFT JOIN "EmployeeEmploymentPeriod" p ON p."employeeId"=e.id
+        WHERE (e."joiningDate" IS NULL AND p.id IS NOT NULL)
+          OR (e."joiningDate" IS NOT NULL AND (p."startsOn" IS DISTINCT FROM e."joiningDate"
+             OR p."endsOn" IS DISTINCT FROM e."resignationDate")) LIMIT 1`)).rowCount) {
+      throw new Error("Employment upgrade did not preserve existing profiles and known dates.");
+    }
+    console.log("PASS 36-to-37 employment upgrade preserved legacy profiles and dates");
+    const beforeFinance = await inventorySnapshot(false);
+    await mkdir(join(stage, "migrations", financialMigration));
+    await copyFile(join(source, financialMigration, "migration.sql"), join(stage, "migrations", financialMigration, "migration.sql"));
+    run(config);
+    if (JSON.stringify(beforeFinance) !== JSON.stringify(await inventorySnapshot(false)) ||
+      (await db.query(`SELECT 1 FROM "EmployeeCommissionAdjustment" UNION ALL SELECT 1 FROM "EmployeeCommissionPayment"
+        UNION ALL SELECT 1 FROM "EmployeeCommissionDayPolicy" LIMIT 1`)).rowCount) {
+      throw new Error("Commission finance upgrade changed inventory or fabricated financial evidence.");
+    }
+    console.log("PASS 37-to-38 commission finance upgrade preserved records without inventing financial evidence");
     const inventory = await db.query(`SELECT id,"stockQuantity","openingBaseline","lowStockThreshold" FROM "Product"
       WHERE id LIKE 'inventory-legacy-%' UNION ALL SELECT id,"stockQuantity","openingBaseline","lowStockThreshold"
       FROM "ProductBrand" WHERE id='inventory-legacy-variant' ORDER BY id`);

@@ -3,6 +3,15 @@ import { randomUUID } from "node:crypto";
 
 export async function verifySaleRestrictions({ db, admin, staff, adminId, staffId, actions, collections, cancel, fixture }) {
   const id = index => `collection-sale-${index}`;
+  await db.query(`INSERT INTO "Product"(id,name,price,"salesCommission","stockInitialized","updatedAt")
+    VALUES ('restriction-commission-product','Synthetic commission evidence',1000,1000,false,NOW());
+    INSERT INTO "SaleItem"(id,"saleId","productId","productName",quantity,"unitPrice","lineTotal","createdAt")
+      SELECT 'restriction-commission-item',id,'restriction-commission-product','Synthetic commission evidence',2,1000,2000,NOW()
+      FROM "Sale" WHERE id='collection-sale-22';
+    INSERT INTO "EmployeeCommissionSource"(id,"employeeId","saleItemId","businessDate","postedAt","productName",quantity,"unitCommission",amount)
+      SELECT 'restriction-commission-source',"salesEmployeeId",i.id,"saleDate",NOW(),i."productName",i.quantity,1000,2000
+      FROM "SaleItem" i JOIN "Sale" s ON s.id=i."saleId" WHERE i.id='restriction-commission-item'`);
+  const originalCommissionSource = (await db.query(`SELECT * FROM "EmployeeCommissionSource" WHERE id='restriction-commission-source'`)).rows;
   const review = async index => (await actions("getSaleRestrictions", [id(index)], staff)).value.sale;
   async function command(index, action) {
     const sale = await review(index);
@@ -55,6 +64,7 @@ export async function verifySaleRestrictions({ db, admin, staff, adminId, staffI
   assert.equal((await pay([await entry(22)])).value.success, false);
   assert.equal((await pay([unrelated, await entry(22)])).value.saleId, id(22));
   assert.deepEqual(await counts(), afterFinalPayment);
+  assert.deepEqual((await db.query(`SELECT * FROM "EmployeeCommissionSource" WHERE id='restriction-commission-source'`)).rows, originalCommissionSource);
   const audits = (await db.query(`SELECT e.action, e."actorId",e."writtenOffAmount"::text,
     EXISTS(SELECT 1 FROM "AuditLog" a WHERE a."afterData"->>'eventId'=e.id AND a."userId"=e."actorId") AS audited
     FROM "CollectionRestrictionEvent" e WHERE "saleId"=$1 ORDER BY "createdAt", id`, [id(22)])).rows;

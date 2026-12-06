@@ -1,3 +1,4 @@
+import { directoryPageSize, defaultDirectoryPageSize } from "@/lib/directory-pagination";
 import { Suspense } from "react";
 import Link from "next/link";
 import { ArrowLeft, Eye, FileSpreadsheet } from "lucide-react";
@@ -15,8 +16,7 @@ import { requireUser } from "@/lib/auth-guards";
 import { prisma } from "@/lib/prisma";
 import { reconcileStaleCustomerImportJobs } from "@/lib/import/reconcile-jobs";
 
-const DEFAULT_PAGE_SIZE = 20;
-const PAGE_SIZE_OPTIONS = [10, 20, 50, 100];
+const DEFAULT_PAGE_SIZE = defaultDirectoryPageSize;
 
 type CustomerImportHistoryPageProps = {
   searchParams: Promise<{
@@ -103,10 +103,7 @@ async function CustomerImportHistoryContent({
 
   const query = await searchParams;
   const requestedPage = Number.parseInt(query.page ?? "1", 10);
-  const requestedSize = Number.parseInt(query.size ?? String(DEFAULT_PAGE_SIZE), 10);
-  const pageSize = PAGE_SIZE_OPTIONS.includes(requestedSize)
-    ? requestedSize
-    : DEFAULT_PAGE_SIZE;
+  const pageSize = directoryPageSize(query.size);
   const q = typeof query.q === "string" ? query.q.trim().slice(0, 255) : "";
   const status = Object.values(ImportJobStatus).includes(
     query.status as ImportJobStatus,
@@ -234,7 +231,6 @@ async function CustomerImportHistoryContent({
           pageHref={(nextPage) =>
             buildHistoryUrl({ page: nextPage, pageSize, q, status })
           }
-          pageSizeOptions={PAGE_SIZE_OPTIONS}
           pageSizeHref={(size) =>
             buildHistoryUrl({ page: 1, pageSize: size, q, status })
           }

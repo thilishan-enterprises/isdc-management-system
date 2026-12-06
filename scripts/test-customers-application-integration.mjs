@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { createHmac, randomUUID } from "node:crypto";
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { promisify } from "node:util";
 import { readFile, unlink, writeFile } from "node:fs/promises";
 import process from "node:process";
 import { createInterface } from "node:readline";
 import bcrypt from "bcryptjs";
+import ExcelJS from "exceljs";
 import { Client } from "pg";
 import {
   encodeReply,
@@ -14,8 +16,10 @@ import { verifySettlementInitialization } from "./verify-settlement-initializati
 import { migrateWithHistoricalSettlementFixture } from "./settlement-read-historical-fixture.mjs";
 import { prepareFinancialBrowserFixtures, snapshotFinancialBrowserFixtures, verifyFinancialMutationBrowserRows, verifyRefundBrowserRows } from "./financial-settlement-browser-fixture.mjs";
 import { prepareCollections, verifyCollections } from "./verify-collections.mjs";
+import { seedEmployeeCollections, verifyEmployees } from "./verify-employees.mjs";
 import { verifySaleRestrictions } from "./verify-sale-restrictions.mjs";
 import { verifyProductInventory } from "./verify-product-inventory.mjs";
+import { verifyDeferredInventory } from "./verify-deferred-inventory.mjs";
 
 // PostgreSQL timestamp columns are timezone-less. Keep pg and Prisma version
 // comparisons deterministic on Windows as well as Ubuntu CI.
@@ -28,6 +32,12 @@ if (testUrlText === process.env.DATABASE_URL) throw new Error("TEST_DATABASE_URL
 const testUrl = new URL(testUrlText);
 const ciMode = process.env.CI === "true";
 const databaseName = testUrl.pathname.slice(1);
+const cleanupCutover = process.argv.includes("--verified-cleanup-cutover");
+if (cleanupCutover && (ciMode || testUrl.hostname !== "127.0.0.1" || !/^operational_cleanup_test_[a-f0-9]{12}$/.test(databaseName) ||
+  testUrl.username !== "cleanup_test" || !testUrl.port || testUrl.search ||
+  instanceName !== "customers-phase4b-test-cleanup-" + databaseName.slice(-12))) {
+  throw new Error("The cutover check requires the isolated cleanup test container.");
+}
 const validCiDatabase = /^customers_phase4b_[a-z0-9_]*test$/i.test(databaseName);
 if (
   !ciMode &&
@@ -36,7 +46,7 @@ if (
   throw new Error("A verified Phase 4B local instance name is required.");
 }
 if (!["localhost", "127.0.0.1", "::1"].includes(testUrl.hostname)) throw new Error("Phase 4B requires a loopback disposable PostgreSQL host.");
-if (ciMode ? !validCiDatabase : testUrl.pathname !== "/template1") throw new Error("Phase 4B database identity is not an approved disposable target.");
+if (!cleanupCutover && (ciMode ? !validCiDatabase : testUrl.pathname !== "/template1")) throw new Error("Phase 4B database identity is not an approved disposable target.");
 
 const port = Number.parseInt(process.env.PHASE4B_TEST_PORT ?? "3419", 10);
 if (!Number.isInteger(port) || port < 1024 || port > 65535) {
@@ -374,12 +384,16 @@ function importInput(sessionKey, rows) {
 async function main() {
   startStage("database migration and test fixtures");
   await db.connect();
-  assert.equal((await db.query("SELECT current_database() AS name")).rows[0].name, ciMode ? databaseName : "template1");
+  assert.equal((await db.query("SELECT current_database() AS name")).rows[0].name, ciMode || cleanupCutover ? databaseName : "template1");
   const dirty = await db.query(`SELECT 1 FROM pg_tables WHERE schemaname='public' AND tablename IN ('Customer','_prisma_migrations') LIMIT 1`);
-  if (dirty.rowCount) throw new Error("Disposable Phase 4B database is not empty.");
+  if (dirty.rowCount && !cleanupCutover) throw new Error("Disposable Phase 4B database is not empty.");
 
   const freshMigrationCheck = process.argv.includes("--verify-fresh-migrations");
-  if (freshMigrationCheck || process.env.PHASE4B_FOCUSED === "1") {
+  if (cleanupCutover) {
+    for (const table of ["Customer", "Sale", "Installment", "Payment", "Product", "Employee"]) {
+      assert.equal((await db.query(`SELECT count(*) FROM "${table}"`)).rows[0].count, "0");
+    }
+  } else if (freshMigrationCheck || process.env.PHASE4B_FOCUSED === "1") {
     const [program, args] = migrationCommand();
     execFileSync(program, args, {
       cwd: process.cwd(),
@@ -390,15 +404,17 @@ async function main() {
   } else {
     await migrateWithHistoricalSettlementFixture(db, testUrl.toString());
   }
-  assert.equal((await db.query(`SELECT count(*)::int AS count FROM "_prisma_migrations" WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL`)).rows[0].count, 32);
+  assert.equal((await db.query(`SELECT count(*)::int AS count FROM "_prisma_migrations" WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL`)).rows[0].count, 38);
   if (freshMigrationCheck) {
     const { rows: [identity] } = await db.query(`
       SELECT to_regclass('public."RefundMovementAttempt"') IS NOT NULL AS attempts,
         to_regclass('public."RefundRecoveryClearance"') IS NOT NULL AS clearance,
-        to_regclass('public."RefundMovementIncident"') IS NOT NULL AS incidents
+        to_regclass('public."RefundMovementIncident"') IS NOT NULL AS incidents,
+        to_regclass('public."EmployeeAssignment"') IS NOT NULL AS assignments,
+        to_regclass('public."EmployeeAttendance"') IS NOT NULL AS attendance
     `);
-    assert.deepEqual(identity, { attempts: true, clearance: true, incidents: true });
-    console.log("PASS fresh PostgreSQL installation of all 32 migrations");
+    assert.deepEqual(identity, { attempts: true, clearance: true, incidents: true, assignments: true, attendance: true });
+    console.log("PASS fresh PostgreSQL installation of all 38 migrations");
     return;
   }
 
@@ -425,11 +441,15 @@ async function main() {
   const registrationDev = registrationReview && process.argv.includes("--sale-registration-dev");
   const collectionsReview = process.argv.includes("--collections-review");
   const collectionsDev = collectionsReview && process.argv.includes("--collections-dev");
-  const inventoryReview = process.argv.includes("--inventory-review");
+  const deferredInventory = process.argv.includes("--deferred-inventory-review");
+  const tableReview = process.argv.includes("--shared-table-review");
+  const inventoryReview = process.argv.includes("--inventory-review") || deferredInventory || tableReview;
   const inventorySafety = process.argv.includes("--inventory-safety");
   const returnInventorySafety = process.argv.includes("--return-inventory-safety");
   const inventoryDev = inventoryReview && process.argv.includes("--inventory-dev");
-  const devReview = registrationDev || collectionsDev || inventoryDev;
+  const employeeReview = process.argv.includes("--employees-review");
+  const employeeDev = employeeReview && process.argv.includes("--employees-dev");
+  const devReview = registrationDev || collectionsDev || inventoryDev || employeeDev;
   const startProgram = process.execPath;
   function startNext(mode) {
     const args = ["node_modules/next/dist/bin/next", mode, "-H", "127.0.0.1", "-p", String(port)];
@@ -440,9 +460,11 @@ async function main() {
         DATABASE_URL: testUrl.toString(),
         AUTH_SECRET: authSecret,
         IMPORT_SIGNING_SECRET: importSecret,
+        COMMISSION_SETTLEMENT_SECRET: process.argv.includes("--employee-commission-foundation") ? importSecret : "",
         AUTH_TRUST_HOST: "true",
         NODE_ENV: mode === "dev" ? "development" : "production",
-        REFUND_CASH_COMMANDS_ENABLED: registrationReview || collectionsReview || inventoryReview || returnInventorySafety ? "false" : "true",
+        REFUND_CASH_COMMANDS_ENABLED: cleanupCutover || employeeReview || registrationReview || collectionsReview || inventoryReview ||
+          returnInventorySafety || process.argv.includes("--employee-commission-foundation") ? "false" : "true",
         ...(mode === "dev" ? { ISDC_ISOLATED_RETURNS_REVIEW: "1" } : {}),
       },
       stdio: ["ignore", "pipe", "pipe"],
@@ -454,14 +476,19 @@ async function main() {
   let cryptoPrerenderWarnings = 0;
   const pgOverlapWarning = "Calling client.query() when the client is already executing a query";
   let reactKeyWarnings = 0;
+  let employeeRenderingWarnings = 0;
   function captureServerWarnings(child) {
     for (const stream of [child.stdout, child.stderr]) {
       if (!stream) continue;
       createInterface({ input: stream }).on("line", line => {
+        if (employeeReview && /uncached data|blocking route|outside of.*suspense|hydration failed/i.test(line)) {
+          employeeRenderingWarnings++;
+          console.log("Rendering warning in the isolated Employees run:", line);
+        }
         if (line.includes(pgOverlapWarning)) pgOverlapWarnings++;
         if (/unstable value.*crypto\..*while prerendering/i.test(line)) {
           const route = line.match(/Route ["'](\/[a-z/-]+)["']/i)?.[1];
-          if (!route || route === "/sales/new") cryptoPrerenderWarnings++;
+          if (!route || route === "/sales/new" || (employeeReview && route.startsWith("/employees"))) cryptoPrerenderWarnings++;
           console.log(`Next.js reported unstable crypto during prerendering${route ? ` on ${route}` : ""}.`);
         }
         if (/Each child in a list should have a unique .*key.* prop/i.test(line)) {
@@ -508,6 +535,482 @@ async function main() {
   assert.equal((await signIn(disabledEmployeeName, password)).jar.values.has("authjs.session-token"), false);
 
   const manifest = devReview ? null : await actionManifest();
+  if (process.argv.includes("--employee-commission-foundation")) {
+    startStage("Authenticated sales commission sources");
+    await db.query(`INSERT INTO "Product"(id,name,price,"stockInitialized","updatedAt")
+      VALUES ('commission-known','Commission known',1000,false,NOW()),
+        ('commission-zero','Commission zero',1000,false,NOW()),
+        ('commission-unknown','Commission unknown',1000,false,NOW())`);
+    async function configure(id, commission, jar) {
+      const { rows: [product] } = await db.query('SELECT "updatedAt" FROM "Product" WHERE id=$1', [id]);
+      const form = new FormData();
+      for (const [key, value] of Object.entries({
+        productId: id, variantId: "", commission, version: product.updatedAt.toISOString(), reason: "Synthetic commission configuration",
+      })) form.set(key, value);
+      return (await callAction(manifest, "src/app/(app)/employees/commissions/product-actions.ts", "updateProductCommission", [form], jar)).value;
+    }
+    assert.equal((await configure("commission-known", "250.01", staffLogin.jar)).success, true);
+    assert.equal((await configure("commission-zero", "0", adminLogin.jar)).success, true);
+    const fixture = await verifiedSaleForm(manifest, staffLogin.jar, {
+      billNumber: "9245", saleDate: "2026-01-15", firstInstallmentDate: "2026-02-15", monthlyInstallmentAmount: "100",
+      items: ["known", "zero", "unknown"].map(name => ({
+        productId: "commission-" + name, productBrandId: null, quantity: 2, unitPrice: "1000",
+      })),
+    });
+    const saved = await callAction(manifest, "src/app/(app)/sales/actions.ts", "createSaleRegistration", [{}, fixture.form], staffLogin.jar);
+    assert.ok(saved.response.headers.get("x-action-redirect"), saved.value?.error);
+    const sources = async () => (await db.query(`SELECT c."productName", c."unitCommission"::text, c.amount::text,
+      c."businessDate"::text,c."employeeId" FROM "EmployeeCommissionSource" c JOIN "SaleItem" i ON i.id=c."saleItemId"
+      JOIN "Sale" s ON s.id=i."saleId" WHERE s."billNumber"=$1 ORDER BY c."productName"`, [fixture.billNumber])).rows;
+    const expected = [
+      ["Commission known", "250.01", "500.02"], ["Commission unknown", null, null], ["Commission zero", "0.00", "0.00"],
+    ].map(([productName, unitCommission, amount]) => ({
+      productName, unitCommission, amount, businessDate: "2026-01-15", employeeId: registrationEmployees[0],
+    }));
+    assert.deepEqual(await sources(), expected);
+    const settings = new FormData();
+    for (const [key, value] of Object.entries({
+      version: "0", collectionRate: "12.50", driverDailyAmount: "2050.00", settlementActivation: "", reason: "Synthetic configuration review",
+    })) settings.set(key, value);
+    const updateSettings = async jar => (await callAction(manifest,
+      "src/app/(app)/employees/commissions/settings/actions.ts", "saveCommissionSettings", [settings], jar)).value;
+    assert.equal((await updateSettings(staffLogin.jar)).ok, false);
+    assert.equal((await updateSettings(adminLogin.jar)).ok, true);
+    assert.equal((await updateSettings(adminLogin.jar)).ok, false);
+    assert.equal((await db.query(`SELECT count(*)::int AS count FROM "AuditLog"
+      WHERE action='EMPLOYEE_COMMISSION_SETTINGS_UPDATED'`)).rows[0].count, 1);
+    await assert.rejects(db.query(`UPDATE "EmployeeCommissionSource" SET amount=0
+      WHERE "productName"='Commission known'`), { code: "23514" });
+    assert.equal((await configure("commission-unknown", "100", adminLogin.jar)).success, true);
+    assert.deepEqual(await sources(), expected);
+    await callAction(manifest, "src/app/(app)/sales/actions.ts", "createSaleRegistration", [{}, fixture.form], staffLogin.jar);
+    assert.deepEqual(await sources(), expected);
+    assert.equal((await request("/sales/product-commissions", {}, staffLogin.jar)).status, 200);
+    const foundationBrowser = promisify(execFile)(process.execPath, ["node_modules/@playwright/test/cli.js", "test", "employee-commission-foundation.spec.ts",
+      "--output", "test-results/employee-commission-foundation"], {
+      timeout: 65_000,
+      env: { ...process.env, EMPLOYEE_COMMISSION_E2E: "1", RETURNS_E2E_ORIGIN: origin,
+        RETURNS_E2E_ADMIN: adminName, RETURNS_E2E_STAFF: staffName, RETURNS_E2E_PASSWORD: password,
+        PLAYWRIGHT_HTML_OUTPUT_DIR: "playwright-report/employee-commission-foundation" },
+    });
+    foundationBrowser.child.stdout.pipe(process.stdout);
+    foundationBrowser.child.stderr.pipe(process.stderr);
+    await foundationBrowser;
+    assert.equal((await db.query(`SELECT "salesCommission"::text AS amount FROM "Product"
+      WHERE id='commission-unknown'`)).rows[0].amount, "175.25");
+    assert.deepEqual(await sources(), expected);
+    const commissionAction = async (module, action, fields, jar = staffLogin.jar) => {
+      const form = new FormData();
+      for (const [key, value] of Object.entries(fields)) form.set(key, String(value));
+      return (await callAction(manifest, `src/app/(app)/employees/commissions/${module}-actions.ts`, action, [form], jar)).value;
+    };
+    const employeeId = registrationEmployees[0];
+    const { rows: [known] } = await db.query(`SELECT id FROM "EmployeeCommissionSource"
+      WHERE "employeeId"=$1 AND "productName"='Commission known'`, [employeeId]);
+    const { rows: [unknown] } = await db.query(`SELECT id FROM "EmployeeCommissionSource"
+      WHERE "employeeId"=$1 AND "productName"='Commission unknown'`, [employeeId]);
+    const resolution = { sourceId: unknown.id, sourceType: "SALES", revision: 0,
+      amount: "0.00", reason: "Synthetic unknown resolution", requestKey: randomUUID() };
+    const resolved = await commissionAction("adjustment", "correctCommission", resolution);
+    assert.equal(resolved.ok, true, resolved.error);
+    assert.deepEqual(await commissionAction("adjustment", "correctCommission", resolution), resolved);
+    assert.deepEqual((await db.query('SELECT amount::text FROM "EmployeeCommissionSource" WHERE id=$1', [unknown.id])).rows, [{ amount: null }]);
+    const correct = (revision, amount) => commissionAction("adjustment", "correctCommission", {
+      sourceId: known.id, sourceType: "SALES", revision, amount, reason: "Synthetic correction", requestKey: randomUUID(),
+    });
+    assert.equal((await correct(0, "5000.00")).ok, true);
+    const pay = (amount, day) => ({ employeeId, actualDay: day, amount, requestKey: randomUUID() });
+    const payment = pay("5000.00", "2026-01-15");
+    const record = fields => commissionAction("payment", "recordCommissionPayment", fields);
+    const paid = await record(payment);
+    assert.ok(paid.ok, paid.error);
+    assert.deepEqual(await record(payment), paid);
+    assert.equal((await correct(1, "4000.00")).ok, true);
+    await db.query(`INSERT INTO "EmployeeDriverDay"("employeeId",day,assigned,amount,source,"postedAt") VALUES
+      ($1,'2026-01-16',true,3000,'SALES','2026-01-16 12:00:00'),
+      ($2,'2026-01-20',true,5000,'SALES','2026-01-20 12:00:00'),
+      ($2,'2026-01-21',true,2000,'SALES','2026-01-22 12:00:00'),
+      ($3,'2026-01-16',true,1000,'SALES','2026-01-16 12:00:00'),
+      ($3,'2026-01-17',true,2000,'SALES','2026-01-17 12:00:00')`, [employeeId, registrationEmployees[1], registrationEmployees[2]]);
+    const combined = await record({ ...pay("1500.00", "2026-01-17"), employeeId: registrationEmployees[2] });
+    assert.equal(combined.ok, true, combined.error);
+    assert.deepEqual((await db.query(`SELECT "businessDate"::text AS day,amount::text FROM "EmployeeCommissionPaymentAllocation"
+      WHERE "paymentId"=$1 ORDER BY "businessDate"`, [combined.id])).rows,
+      [{ day: "2026-01-16", amount: "1000.00" }, { day: "2026-01-17", amount: "500.00" }]);
+    assert.equal((await record(pay("2000.01", "2026-01-16"))).ok, false);
+    assert.equal((await record(pay("2000.00", "2026-01-16"))).ok, true);
+    assert.deepEqual((await db.query(`SELECT kind,amount::text FROM "EmployeeCommissionPayment"
+      WHERE "employeeId"=$1 ORDER BY "postedAt",kind`, [employeeId])).rows.map(row => [row.kind, row.amount]),
+      [["MANUAL", "5000.00"], ["CREDIT", "0.00"], ["MANUAL", "2000.00"]]);
+    await db.query(`UPDATE "EmployeeCommissionSettings" SET "automaticSettlement"=true,
+      "settlementActivation"='2026-01-17' WHERE id=1`);
+    const scheduler = (authorization) => request("/api/jobs/commission-settlement", { method: "POST", headers: { authorization } });
+    const collectionsAction = async (name, args) => (await callAction(manifest, "src/app/(app)/collections/actions.ts", name, args, staffLogin.jar)).value;
+    const postSale = async ({ billNumber, employee, day, quantity = 1, driverDecision }) => {
+      const saleFixture = await verifiedSaleForm(manifest, staffLogin.jar, { billNumber, saleDate: day,
+        firstInstallmentDate: "2026-02-15", items: [{ productId: "commission-known", productBrandId: null, quantity, unitPrice: "1000" }] });
+      saleFixture.form.set("salesEmployeeId", employee);
+      if (driverDecision) saleFixture.form.set("driverDecision", driverDecision);
+      const result = await callAction(manifest, "src/app/(app)/sales/actions.ts", "createSaleRegistration", [{}, saleFixture.form], staffLogin.jar);
+      assert.ok(result.response.headers.get("x-action-redirect"), result.value?.error);
+      return (await db.query('SELECT id FROM "Sale" WHERE "billNumber"=$1', [billNumber])).rows[0].id;
+    };
+    assert.equal((await scheduler("Bearer incorrect")).status, 401);
+    const concurrent = await Promise.all([scheduler("Bearer " + importSecret), scheduler("Bearer " + importSecret)]);
+    assert.deepEqual(concurrent.map(response => response.status), [200, 200]);
+    assert.equal((await Promise.all(concurrent.map(response => response.json()))).reduce((sum, item) => sum + item.settled, 0), 1);
+    await db.query(`INSERT INTO "EmployeeDriverDay"("employeeId",day,assigned,amount,source,"postedAt")
+      VALUES ($1,'2026-01-27',true,5000,'SALES','2026-01-27 12:00:00')`, [registrationEmployees[2]]);
+    await scheduler("Bearer " + importSecret);
+    assert.deepEqual((await db.query(`SELECT p.amount::text,a.amount::text AS allocation
+      FROM "EmployeeCommissionPayment" p JOIN "EmployeeCommissionPaymentAllocation" a ON a."paymentId"=p.id
+      WHERE p."employeeId"=$1 AND p.kind='AUTOMATIC' AND a."businessDate"='2026-01-27'`,
+      [registrationEmployees[2]])).rows, [{ amount: "5000.00", allocation: "5000.00" }]);
+    const lateSaleAfterSettlement = await postSale({ billNumber: "9258", employee: registrationEmployees[2], day: "2026-01-27", quantity: 8 });
+    assert.deepEqual((await db.query(`SELECT quantity,"unitCommission"::text,amount::text FROM "EmployeeCommissionSource"
+      WHERE "saleItemId" IN (SELECT id FROM "SaleItem" WHERE "saleId"=$1)`, [lateSaleAfterSettlement])).rows,
+      [{ quantity: 8, unitCommission: "250.01", amount: "2000.08" }]);
+    const untouchedSettlementBalance = await db.query(`SELECT
+      (SELECT sum(value) FROM (SELECT amount AS value FROM "EmployeeDriverDay" WHERE "employeeId"=$1 AND day='2026-01-27'
+        UNION ALL SELECT amount FROM "EmployeeCommissionSource" WHERE "employeeId"=$1 AND "businessDate"='2026-01-27') AS sources) AS earned,
+      (SELECT sum(a.amount) FROM "EmployeeCommissionPaymentAllocation" a JOIN "EmployeeCommissionPayment" p ON p.id=a."paymentId"
+        WHERE p."employeeId"=$1 AND a."businessDate"='2026-01-27') paid`, [registrationEmployees[2]]);
+    assert.deepEqual(untouchedSettlementBalance.rows, [{ earned: "7000.08", paid: "5000.00" }]);
+    await scheduler("Bearer " + importSecret);
+    assert.equal((await db.query(`SELECT count(*)::int FROM "EmployeeCommissionPaymentAllocation" a
+      JOIN "EmployeeCommissionPayment" p ON p.id=a."paymentId"
+      WHERE p."employeeId"=$1 AND a."businessDate"='2026-01-27' AND p.kind='AUTOMATIC'`,
+      [registrationEmployees[2]])).rows[0].count, 1);
+    const reduceAssumed = await commissionAction("adjustment", "correctCommission", {
+      sourceType: "DRIVER", sourceId: registrationEmployees[1] + ":2026-01-20", revision: 0,
+      amount: "1500.00", reason: "Synthetic reduction of assumed earnings", requestKey: randomUUID(),
+    });
+    assert.equal(reduceAssumed.ok, true, reduceAssumed.error);
+    const { rows: [assumedAfterReduction] } = await db.query(`SELECT sum(amount)::text AS balance FROM "EmployeeCommissionPayment"
+      WHERE "employeeId"=$1`, [registrationEmployees[1]]);
+    assert.equal(assumedAfterReduction.balance, "1500.00");
+    assert.equal((await db.query(`SELECT count(*)::int FROM "EmployeeCommissionPayment" WHERE "employeeId"=$1 AND kind='CREDIT'`,
+      [registrationEmployees[1]])).rows[0].count, 0);
+    const increased = await commissionAction("adjustment", "correctCommission", {
+      sourceType: "DRIVER", sourceId: registrationEmployees[1] + ":2026-01-20", revision: 1,
+      amount: "2500.00", reason: "Synthetic upward adjustment after settlement", requestKey: randomUUID(),
+    });
+    assert.equal(increased.ok, true, increased.error);
+    const lateBackdatedSale = await postSale({ billNumber: "9256", employee: registrationEmployees[1], day: "2026-01-20", quantity: 8 });
+    assert.deepEqual((await db.query(`SELECT "businessDate"::text,quantity,"unitCommission"::text,amount::text
+      FROM "EmployeeCommissionSource" WHERE "saleItemId" IN (SELECT id FROM "SaleItem" WHERE "saleId"=$1)`, [lateBackdatedSale])).rows,
+      [{ businessDate: "2026-01-20", quantity: 8, unitCommission: "250.01", amount: "2000.08" }]);
+    const lateSaleCatchUp = await (await scheduler("Bearer " + importSecret)).json();
+    assert.equal(lateSaleCatchUp.settled, 0);
+    const lateSaleBalance = await db.query(`WITH earnings AS (
+      SELECT "businessDate",amount AS value FROM "EmployeeCommissionSource" WHERE "employeeId"=$1
+      UNION ALL SELECT "businessDate",amount FROM "EmployeeCollectionCommission" WHERE "employeeId"=$1
+      UNION ALL SELECT day,amount FROM "EmployeeDriverDay" WHERE "employeeId"=$1 AND assigned
+      UNION ALL SELECT "businessDate",difference FROM "EmployeeCommissionAdjustment" WHERE "employeeId"=$1
+    ), payments AS (SELECT a.amount FROM "EmployeeCommissionPaymentAllocation" a JOIN "EmployeeCommissionPayment" p ON p.id=a."paymentId"
+      WHERE p."employeeId"=$1 AND a."businessDate"='2026-01-20')
+      SELECT (SELECT sum(value) FROM earnings WHERE "businessDate"='2026-01-20')::text AS earned,
+        (SELECT sum(amount) FROM payments)::text AS paid`, [registrationEmployees[1]]);
+    assert.deepEqual(lateSaleBalance.rows, [{ earned: "4500.08", paid: "1500.00" }]);
+    assert.equal((await db.query(`SELECT count(*)::int FROM "EmployeeCommissionPaymentAllocation" a JOIN "EmployeeCommissionPayment" p
+      ON p.id=a."paymentId" WHERE p."employeeId"=$1 AND a."businessDate"='2026-01-20' AND p.kind='AUTOMATIC'`,
+      [registrationEmployees[1]])).rows[0].count, 1);
+    assert.deepEqual((await db.query(`SELECT p.amount::text AS amount,a.amount::text AS allocation FROM "EmployeeCommissionPayment" p
+      JOIN "EmployeeCommissionPaymentAllocation" a ON a."paymentId"=p.id
+      WHERE p."employeeId"=$1 AND p.kind='AUTOMATIC' AND a."businessDate"='2026-01-20'`,
+      [registrationEmployees[1]])).rows, [{ amount: "5000.00", allocation: "5000.00" }]);
+    assert.equal((await db.query(`SELECT count(*)::int FROM "EmployeeCommissionPaymentAllocation" a JOIN "EmployeeCommissionPayment" p
+      ON p.id=a."paymentId" WHERE p."employeeId"=$1 AND a."businessDate"='2026-01-16' AND p.kind='AUTOMATIC'`,
+      [registrationEmployees[0]])).rows[0].count, 0);
+    const unwind = await commissionAction("payment", "changeSettlementPolicy", {
+      employeeId: registrationEmployees[1], day: "2026-01-20", reason: "Synthetic unpaid exception",
+    });
+    assert.equal(unwind.ok, true, unwind.error);
+    assert.equal((await (await scheduler("Bearer " + importSecret)).json()).settled, 0);
+    await db.query('UPDATE "Employee" SET "drivesForCollections"=true WHERE id=$1', [registrationEmployees[2]]);
+    const lateCollectionSale = await postSale({ billNumber: "9257", employee: registrationEmployees[2], day: "2026-01-18" });
+    const lateCollectionReview = await collectionsAction("reviewCollectionBill", [lateCollectionSale, "2026-01-18"]);
+    const lateCollection = await collectionsAction("saveCollections", [{ requestKey: randomUUID(), kind: "INDIVIDUAL", day: "2026-01-18",
+      employeeId: registrationEmployees[2], driverDecision: "suggested",
+      entries: [{ saleId: lateCollectionSale, amount: "100.00", method: "CASH", notes: "Synthetic late historical receipt",
+        revision: lateCollectionReview.revision }] }]);
+    assert.equal(lateCollection.success, true, lateCollection.error);
+    const historicalDriver = await db.query(`SELECT assigned,amount::text,"postedAt" FROM "EmployeeDriverDay"
+      WHERE "employeeId"=$1 AND day='2026-01-18'`, [registrationEmployees[2]]);
+    assert.equal(historicalDriver.rows.length, 1);
+    assert.deepEqual(historicalDriver.rows.map(row => [row.assigned, row.amount]), [[true, "2050.00"]]);
+    const lateCollectionCatchUp = await (await scheduler("Bearer " + importSecret)).json();
+    assert.equal(lateCollectionCatchUp.settled, 0);
+    assert.deepEqual((await db.query(`SELECT state FROM "EmployeeCommissionDayPolicy" WHERE "employeeId"=$1 AND "businessDate"='2026-01-18'`,
+      [registrationEmployees[2]])).rows, [{ state: "REVIEWED" }]);
+    assert.equal((await db.query(`SELECT count(*)::int FROM "EmployeeCommissionPaymentAllocation" a JOIN "EmployeeCommissionPayment" p
+      ON p.id=a."paymentId" WHERE p."employeeId"=$1 AND a."businessDate"='2026-01-18' AND p.kind='AUTOMATIC'`,
+      [registrationEmployees[2]])).rows[0].count, 0);
+    assert.equal((await db.query(`SELECT count(*)::int FROM "EmployeeCommissionSource" c JOIN "SaleItem" i ON i.id=c."saleItemId"
+      JOIN "Sale" s ON s.id=i."saleId" WHERE s.id=$1 AND c."businessDate"='2026-01-18' AND c."postedAt">'2026-01-19'`,
+      [lateCollectionSale])).rows[0].count, 1);
+    assert.equal((await db.query(`SELECT count(*)::int FROM "EmployeeCollectionCommission" WHERE "batchId"=$1 AND "postedAt">'2026-01-19'`,
+      [lateCollection.id])).rows[0].count, 1);
+    assert.ok(historicalDriver.rows[0].postedAt > new Date("2026-01-19T00:00:00Z"));
+    console.log("PASS deterministic backdated sale/collection cutoff, upward correction, assumption reversal, activation boundary and catch-up");
+    assert.deepEqual((await db.query(`SELECT kind,amount::text,"actualDay" FROM "EmployeeCommissionPayment" p
+      WHERE "employeeId"=$1 ORDER BY p.amount DESC`, [registrationEmployees[1]])).rows,
+      [{ kind: "AUTOMATIC", amount: "5000.00", actualDay: null }, { kind: "REVERSE_ASSUMPTION", amount: "-1500.00", actualDay: null },
+        { kind: "REVERSE_ASSUMPTION", amount: "-3500.00", actualDay: null }]);
+    const { rows: [commissionSale] } = await db.query('SELECT id FROM "Sale" WHERE "billNumber"=$1', [fixture.billNumber]);
+    const bill = await collectionsAction("reviewCollectionBill", [commissionSale.id, "2026-01-15"]);
+    const combinedEvidence = await collectionsAction("saveCollections", [{
+      requestKey: randomUUID(), kind: "INDIVIDUAL", day: "2026-01-15", employeeId, driverDecision: "assign",
+      entries: [{ saleId: commissionSale.id, amount: "500.00", method: "CASH", notes: "", revision: bill.revision,
+        expense: { amount: "100.00", description: "Synthetic report expense" } }],
+    }]);
+    assert.equal(combinedEvidence.success, true, combinedEvidence.error);
+    await db.query(`UPDATE "Employee" SET "drivesForSales"=true,"drivesForCollections"=true WHERE id=ANY($1::text[])`,
+      [[registrationEmployees[0], registrationEmployees[1]]]);
+    const saleFirstA = await postSale({ billNumber: "9250", employee: registrationEmployees[0], day: "2026-01-25", driverDecision: "suggested" });
+    const saleFirstB = await postSale({ billNumber: "9251", employee: registrationEmployees[0], day: "2026-01-25" });
+    const saleFirstEntries = await Promise.all([saleFirstA, saleFirstB].map(async saleId => {
+      const review = await collectionsAction("reviewCollectionBill", [saleId, "2026-01-25"]);
+      return { saleId, amount: "500.00", method: "CASH", notes: "Synthetic Driver acceptance", revision: review.revision };
+    }));
+    const saleThenBatch = await collectionsAction("saveCollections", [{ requestKey: randomUUID(), kind: "BATCH", day: "2026-01-25",
+      employeeId: registrationEmployees[0], driverDecision: "suggested", entries: saleFirstEntries }]);
+    assert.equal(saleThenBatch.success, true, saleThenBatch.error);
+    const batchFirstA = await postSale({ billNumber: "9252", employee: registrationEmployees[1], day: "2026-01-26" });
+    const batchFirstB = await postSale({ billNumber: "9253", employee: registrationEmployees[1], day: "2026-01-26" });
+    const batchFirstEntries = await Promise.all([batchFirstA, batchFirstB].map(async saleId => {
+      const review = await collectionsAction("reviewCollectionBill", [saleId, "2026-01-26"]);
+      return { saleId, amount: "500.00", method: "CASH", notes: "Synthetic Driver acceptance", revision: review.revision };
+    }));
+    const batchBeforeSale = await collectionsAction("saveCollections", [{ requestKey: randomUUID(), kind: "BATCH", day: "2026-01-26",
+      employeeId: registrationEmployees[1], driverDecision: "suggested", entries: batchFirstEntries }]);
+    assert.equal(batchBeforeSale.success, true, batchBeforeSale.error);
+    await postSale({ billNumber: "9254", employee: registrationEmployees[1], day: "2026-01-26", driverDecision: "suggested" });
+    for (const [driverEmployee, driverDay] of [[registrationEmployees[0], "2026-01-25"], [registrationEmployees[1], "2026-01-26"]]) {
+      assert.deepEqual((await db.query(`SELECT count(*)::int AS count,sum(amount)::text AS amount FROM "EmployeeDriverDay"
+        WHERE "employeeId"=$1 AND day=$2 AND assigned`, [driverEmployee, driverDay])).rows,
+        [{ count: 1, amount: "2050.00" }]);
+    }
+    console.log("PASS Sales/Batch Collections ordering and exactly one Driver earning per employee/day");
+    await db.query(`INSERT INTO "EmployeeDriverDay"("employeeId",day,assigned,amount,source,"postedAt") VALUES
+      ($1,'2026-01-24',true,1000,'ASSIGNMENT','2026-01-25 12:00:00'),
+      ($2,'2026-01-22',true,1000,'ASSIGNMENT','2026-01-22 12:00:00'),
+      ($2,'2026-01-23',true,800,'ASSIGNMENT','2026-01-23 12:00:00')`, [employeeId, registrationEmployees[1]]);
+    assert.equal((await commissionAction("payment", "changeSettlementPolicy", {
+      employeeId: registrationEmployees[1], day: "2026-01-22", reason: "Synthetic confirmed unpaid exception",
+    })).ok, true);
+    assert.equal((await (await scheduler("Bearer " + importSecret)).json()).settled, 1);
+    const settlementBrowser = promisify(execFile)(process.execPath, ["node_modules/@playwright/test/cli.js", "test", "employee-commission-settlement.spec.ts",
+      "--output", "test-results/employee-commission-settlement"], {
+      timeout: 65_000,
+      env: { ...process.env, EMPLOYEE_COMMISSION_E2E: "1", RETURNS_E2E_ORIGIN: origin,
+        RETURNS_E2E_STAFF: staffName, RETURNS_E2E_PASSWORD: password,
+        PLAYWRIGHT_HTML_OUTPUT_DIR: "playwright-report/employee-commission-settlement" },
+    });
+    settlementBrowser.child.stdout.pipe(process.stdout);
+    settlementBrowser.child.stderr.pipe(process.stderr);
+    await settlementBrowser;
+    console.log("PASS audited corrections, LKR 1,000 carry-forward, replay, concurrent settlement and reversal");
+    const workbookFile = "commission-updates.xlsx";
+    const workbookRows = [
+      { row: 2, values: ["Commission unknown", "", ""], formula: false },
+      { row: 3, values: ["Commission known", "", "0"], formula: false },
+    ];
+    const workbook = async (name, args, jar = staffLogin.jar) =>
+      (await callAction(manifest, "src/app/(app)/sales/product-commissions/workbook-actions.ts", name, args, jar)).value;
+    assert.equal((await workbook("previewCommissionWorkbook", [workbookRows, workbookFile], null)).error, "Commission access is required.");
+    const duplicate = await workbook("previewCommissionWorkbook", [[...workbookRows, { ...workbookRows[1], row: 4 }], workbookFile]);
+    assert.match(duplicate.errors[0].message, /already appears/);
+    const preview = await workbook("previewCommissionWorkbook", [workbookRows, workbookFile]);
+    assert.equal(preview.errors.length, 0);
+    assert.deepEqual(preview.previews.map(row => [row.current, row.proposed]), [["175.25", null], ["250.01", "0.00"]]);
+    const args = [workbookRows, workbookFile, preview.token, randomUUID()];
+    assert.match((await workbook("confirmCommissionWorkbook", args, adminLogin.jar)).error, /preview expired or the catalogue changed/);
+    const committed = await workbook("confirmCommissionWorkbook", args);
+    assert.deepEqual(committed, { success: true, changed: 2 });
+    assert.deepEqual(await workbook("confirmCommissionWorkbook", args), committed);
+    assert.equal((await db.query(`SELECT count(*)::int AS count FROM "InventoryCommand"
+      WHERE kind='SALES_COMMISSION_IMPORT'`)).rows[0].count, 1);
+    assert.deepEqual(await sources(), expected);
+    assert.match(await (await request("/sales/product-commissions/workbook/history", {}, staffLogin.jar)).text(), /commission-updates\.xlsx/);
+    console.log("PASS STAFF catalogue corrections, tamper binding, duplicate rejection, replay and historical-rate preservation");
+    const targetEmployee = registrationEmployees[2];
+    const currentBusinessDay = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Colombo",
+      year: "numeric", month: "2-digit", day: "2-digit" }).format();
+    await db.query(`INSERT INTO "EmployeeDriverDay"("employeeId",day,assigned,amount,source,"postedAt") VALUES
+      ($1,'2026-01-25',true,800,'SALES','2026-01-25 12:00:00'),
+      ($1,$2::date,true,20,'SALES',CURRENT_TIMESTAMP)`, [targetEmployee, currentBusinessDay]);
+    const manualRace = { ...pay("800.00", "2026-01-25"), employeeId: targetEmployee, targetDay: "2026-01-25" };
+    const [scheduledRace, manualResult] = await Promise.all([scheduler("Bearer " + importSecret), record(manualRace)]);
+    assert.equal(scheduledRace.status, 200);
+    const { rows: [raced] } = await db.query(`SELECT count(*)::int AS count,sum(a.amount)::text AS amount
+      FROM "EmployeeCommissionPayment" p JOIN "EmployeeCommissionPaymentAllocation" a ON a."paymentId"=p.id
+      WHERE p."employeeId"=$1 AND a."businessDate"='2026-01-25'`, [targetEmployee]);
+    assert.deepEqual(raced, { count: 1, amount: "800.00" });
+    assert.equal((await db.query(`SELECT count(*)::int AS count
+      FROM "EmployeeCommissionDayPolicy" WHERE "businessDate"=$1::date`, [currentBusinessDay])).rows[0].count, 0);
+    assert.equal((await scheduledRace.json()).settled + Number(manualResult.ok), 1);
+    console.log("PASS scheduler versus manual payment concurrency and no settlement before current day ends");
+    console.log("PASS exact posting-time sales commissions, unknown and zero distinction, staff configuration, and replay invariants");
+    finishStages();
+    return;
+  }
+  if (tableReview) {
+    startStage("Shared table and brand regression", 210_000);
+    await prepareCollections(db, adminId);
+    await seedEmployeeCollections({ db, staff: staffLogin.jar, invoke: (name, args, jar) =>
+      callAction(manifest, "src/app/(app)/collections/actions.ts", name, args, jar) });
+    const inventory = async (command, jar = adminLogin.jar) => (await callAction(manifest, "src/app/(app)/products/actions.ts",
+      "saveInventory", [{ key: randomUUID(), ...command }], jar)).value;
+    await db.query(`INSERT INTO "Brand" (id,name,"updatedAt") VALUES ('table-brand-existing','Table Existing',NOW()),
+      ('table-brand-choice','Table Replacement',NOW()),('table-brand-other','Table Stocked',NOW()),
+      ('table-brand-future','Table Future',NOW());
+      INSERT INTO "ProductCategory" (id,name,"updatedAt") VALUES ('table-category','Catalogue fixtures',NOW());
+      INSERT INTO "Product" (id,name,price,"categoryId","updatedAt")
+      SELECT 'table-fixture-'||n,'Fixture catalogue '||lpad(n::text,3,'0'),1200,
+        CASE WHEN n <= 5 THEN 'table-category' END,NOW() FROM generate_series(1,123) n ORDER BY n;`);
+    await db.query(`INSERT INTO "InventoryCommand"(id,"actorId",key,digest,kind,filename,result)
+      VALUES ('table-import',$1,$2,repeat('0',64),'PRODUCT_IMPORT','synthetic-catalogue.xlsx',
+        '{"products":123,"variants":0,"units":0,"rows":123}')`, [adminId, randomUUID()]);
+    const registered = await inventory({ kind:"REGISTER",product:{ name:"Editable variant example", categoryId:"",variants:[
+      {brandId:"table-brand-existing",price:"7500",buyingPrice:"3000",quantity:"0",threshold:"2"},
+      {brandId:"table-brand-other",price:"7000",buyingPrice:"3000",quantity:"5",threshold:"3"},
+    ]}});
+    assert.equal(registered?.success, true, registered?.error);
+    const productId = registered.result.productId;
+    const variants = async () => (await db.query(`SELECT id,"brandId","stockQuantity","knownInventoryCost"::text AS cost,
+      price::text,"updatedAt" FROM "ProductBrand" WHERE "productId"=$1 ORDER BY "stockQuantity"`, [productId])).rows;
+    const [unused, stocked] = await variants();
+    const input = { kind:"ITEM",productId,variantId:unused.id,version:unused.updatedAt.toISOString(),
+      price:"7500",threshold:"2",active:true,reason:"Synthetic verified label correction",brandId:"table-brand-choice" };
+    assert.equal((await inventory(input, staffLogin.jar)).success, false);
+    assert.match((await inventory({ ...input, brandId:"table-brand-other" })).error, /already has/);
+    assert.match((await inventory({ ...input, variantId:stocked.id, version:stocked.updatedAt.toISOString() })).error, /stock or operational history/);
+    const amended = await inventory(input);
+    assert.equal(amended?.success,true,amended?.error);
+    const [corrected, unchanged] = await variants();
+    assert.equal(corrected.brandId, "table-brand-choice");
+    assert.equal(corrected.stockQuantity, unused.stockQuantity);
+    assert.equal(corrected.cost, unused.cost);
+    assert.equal(corrected.price, unused.price);
+    assert.deepEqual(unchanged, stocked);
+    assert.match((await inventory(input)).error,/changed/);
+    assert.equal((await db.query(`SELECT count(*)::int AS n FROM "AuditLog" WHERE "entityId"=$1 AND action='PRODUCT_BRAND_CORRECTED'
+      AND "beforeData"->>'brandId'='table-brand-existing' AND "afterData"->>'brandId'='table-brand-choice'`,[productId])).rows[0].n,1);
+    await db.query(`INSERT INTO "SaleItem"(id,"saleId","productId","productBrandId","productName",quantity,"unitPrice","lineTotal")
+      VALUES ('table-historical-sale-item','collection-sale-1',$1,$2,'Historical synthetic identity',1,7500,7500)`,[productId,corrected.id]);
+    assert.match((await inventory({...input,version:corrected.updatedAt.toISOString(),brandId:"table-brand-future"})).error,/stock or operational history/);
+    assert.equal((await variants())[0].brandId,"table-brand-choice");
+    assert.equal((await db.query('SELECT "productName" FROM "SaleItem" WHERE id=$1',["table-historical-sale-item"])).rows[0].productName,"Historical synthetic identity");
+    const browserFixture = await inventory({ kind:"REGISTER",product:{name:"Browser variant example",categoryId:"",variants:[
+      {brandId:"table-brand-existing",price:"4500",quantity:"0",threshold:"0"},
+      {brandId:"table-brand-other",price:"5000",quantity:"5",threshold:"0"},
+    ]}});
+    assert.equal(browserFixture.success,true);
+    console.log("PASS authorized correction, duplicate/stale/stocked/historical rejection, preserved valuation and sale evidence");
+    const browser = promisify(execFile)(process.execPath, ["node_modules/@playwright/test/cli.js", "test", "shared-table.spec.ts",
+      "--output", "test-results/shared-table-evidence"], {
+      env:{...process.env, RETURNS_E2E_ORIGIN:origin, RETURNS_E2E_ADMIN:adminName, RETURNS_E2E_PASSWORD:password,
+        SHARED_TABLE_E2E:"1", SHARED_TABLE_PRODUCT:browserFixture.result.productId,
+        PLAYWRIGHT_HTML_OUTPUT_DIR:"playwright-report/shared-table" }, timeout:195_000,
+    });
+    browser.child.stdout.pipe(process.stdout);
+    browser.child.stderr.pipe(process.stderr);
+    await browser;
+    finishStages();
+    return;
+  }
+  if (cleanupCutover) {
+    startStage("authenticated post-cleanup operations", 90_000);
+    const preserved = await signIn("synthetic_admin", password);
+    assert.equal((await session(preserved.jar)).user.role, "ADMIN");
+    const dashboard = await request("/dashboard", {}, adminLogin.jar);
+    assert.equal(dashboard.status, 200);
+    assert.match(await dashboard.text(), /No collections yet/);
+    const sales = (name, args, jar = staffLogin.jar) => callAction(manifest, "src/app/(app)/sales/actions.ts", name, args, jar);
+    const products = (name, args) => callAction(manifest, "src/app/(app)/products/actions.ts", name, args, adminLogin.jar);
+    const collections = (name, args) => callAction(manifest, "src/app/(app)/collections/actions.ts", name, args, staffLogin.jar);
+    const template = await request("/products/export?scope=template", {}, adminLogin.jar);
+    assert.equal(template.status, 200);
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(Buffer.from(await template.arrayBuffer()));
+    const sheet = workbook.worksheets[0];
+    sheet.getRow(2).values = ["Cutover product", "", "Cutover category", "500", "1000", "3", "1"];
+    const uploaded = new ExcelJS.Workbook();
+    await uploaded.xlsx.load(await workbook.xlsx.writeBuffer());
+    const values = Array.from({ length: 7 }, (_, i) => uploaded.worksheets[0].getRow(2).getCell(i + 1).text);
+    const day = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Colombo", dateStyle: "short" }).format(new Date());
+    assert.match(day, /^\d{4}-\d{2}-\d{2}$/);
+    const input = { kind: "PRODUCT_IMPORT", filename: "disposable-cutover.xlsx", day, rows: [{ row: 2, values, formula: false }] };
+    const preview = (await products("previewProductImport", [input])).value;
+    assert.equal(preview?.success, true);
+    assert.equal((await products("confirmProductImport", [input, preview.token, randomUUID()])).value?.success, true);
+    const { rows: [product] } = await db.query('SELECT id,"stockQuantity","knownInventoryCost"::text AS cost FROM "Product"');
+    assert.equal(product.stockQuantity, 3);
+    assert.equal(product.cost, "1500.00");
+    const profile = new FormData();
+    profile.set("fullName", "Cutover employee");
+    profile.set("nic", "199956789012");
+    profile.set("mobile", "0715567004");
+    profile.set("address", "Synthetic cutover address");
+    profile.set("joiningDate", "2024-01-01");
+    const employee = (await callAction(manifest, "src/app/(app)/employees/actions.ts", "saveEmployee", [profile], adminLogin.jar)).value;
+    assert.equal(employee?.ok, true);
+    const salePage = await request("/sales/new", {}, staffLogin.jar);
+    assert.match(await salePage.text(), /Cutover employee/);
+    for (const route of ["/collections?mode=record", "/collections/batch"]) {
+      const collectionPage = await request(route, {}, staffLogin.jar);
+      assert.match(await collectionPage.text(), /Cutover employee/);
+    }
+    const fixture = await verifiedSaleForm(manifest, staffLogin.jar, {
+      billNumber: "9201", saleDate: "2026-01-15", firstInstallmentDate: "2026-02-15",
+      monthlyInstallmentAmount: "100", items: [{ productId: product.id, productBrandId: null, quantity: 1, unitPrice: "1000" }],
+    });
+    fixture.form.set("salesEmployeeId", employee.id);
+    const registered = await sales("createSaleRegistration", [{}, fixture.form]);
+    assert.ok(registered.response.headers.get("x-action-redirect"), registered.value?.error);
+    const { rows: [sale] } = await db.query('SELECT id,"salesEmployeeId" FROM "Sale" WHERE "billNumber"=$1', [fixture.billNumber]);
+    assert.equal(sale.salesEmployeeId, employee.id);
+    for (const kind of ["INDIVIDUAL", "BATCH"]) {
+      const review = (await collections("reviewCollectionBill", [sale.id, day])).value;
+      const saved = (await collections("saveCollections", [{ kind, requestKey: randomUUID(), day,
+        employeeId: employee.id, entries: [{ saleId: sale.id, amount: "25.00", notes: "", method: "CASH", revision: review.revision }],
+      }])).value;
+      assert.equal(saved?.success, true);
+    }
+    assert.deepEqual((await db.query('SELECT count(*) AS n, sum(amount)::text AS total FROM "Payment" WHERE "collectedById"=$1', [employee.id])).rows,
+      [{ n: "2", total: "50.00" }]);
+    await assert.rejects(db.query('UPDATE "Product" SET "stockQuantity"=999 WHERE id=$1', [product.id]), { code: "23514" });
+    finishStages();
+    return;
+  }
+  if (employeeReview) {
+    startStage("Authenticated employee management", 210_000);
+    const artifacts = "employees-navigation/" + (employeeDev ? "development" : "production");
+    await prepareCollections(db, adminId);
+    if (!employeeDev) {
+      await seedEmployeeCollections({ db, staff: staffLogin.jar,
+        invoke: (name, args, jar) => callAction(manifest, "src/app/(app)/collections/actions.ts", name, args, jar) });
+      await verifyEmployees({ db, request, admin: adminLogin.jar, adminId, staff: staffLogin.jar,
+        invoke: (name, args, jar) => callAction(manifest, "src/app/(app)/employees/actions.ts", name, args, jar),
+        invokeCommission: (name, args, jar) => callAction(manifest,
+          "src/app/(app)/employees/commissions/adjustment-actions.ts", name, args, jar) });
+    }
+    const browser = promisify(execFile)(process.execPath, ["node_modules/@playwright/test/cli.js", "test", "employees.spec.ts", "--output", "test-results/" + artifacts], {
+      env: { ...process.env, RETURNS_E2E_ORIGIN: origin, RETURNS_E2E_ADMIN: adminName, RETURNS_E2E_STAFF: staffName,
+        RETURNS_E2E_PASSWORD: password, EMPLOYEE_E2E: "1", EMPLOYEE_POSTED_FIXTURE: employeeDev ? "" : "1",
+        PLAYWRIGHT_HTML_OUTPUT_DIR: "playwright-report/" + artifacts }, timeout: 195_000,
+    });
+    browser.child.stdout.pipe(process.stdout);
+    browser.child.stderr.pipe(process.stderr);
+    await browser;
+    assert.equal(employeeRenderingWarnings, 0);
+    assert.equal(cryptoPrerenderWarnings, 0);
+    assert.equal(reactKeyWarnings, 0);
+    assert.equal(pgOverlapWarnings, 0);
+    finishStages();
+    return;
+  }
   async function overlapInventoryWrites({ triggerTable, field, target, first, second }) {
     const blocker = new Client({ connectionString: testUrl.toString() });
     await blocker.connect();
@@ -558,7 +1061,7 @@ async function main() {
       return [results[0], await deactivate()];
     }
     startStage("Authenticated Products and Inventory workflows", 235_000);
-    async function restoreCostExample(bill) {
+    async function restoreCostExample(bill, deferred = false) {
       const action = async (name, input, jar = adminLogin.jar) => {
         const { response, value } = await callAction(manifest, "src/app/(app)/sales/management-actions.ts", name, [input], jar);
         assert.equal(response.status, 200, name);
@@ -584,6 +1087,14 @@ async function main() {
       const inspection = await action("recordSaleReturnInspection",{...state,idempotencyKey:randomUUID(),
         items:[1,2].map(quantity => ({receiptItemId:received.id,quantity,outcome:"RESTOCKABLE",conditionFinding:"Synthetic undamaged goods"}))});
       const { rows: inspected } = await db.query(`SELECT id,quantity FROM "SaleReturnInspectionItem" WHERE "inspectionId"=$1 ORDER BY quantity`,[inspection.inspectionId]);
+      if (deferred) {
+        const args = [{ ...state, inspectionItemId: inspected[0].id, idempotencyKey: randomUUID() }];
+        const result = await callAction(manifest, "src/app/(app)/sales/management-actions.ts", "confirmInspectedSaleReturnDisposition", args, adminLogin.jar);
+        assert.equal(result.value.success, false);
+        assert.equal(result.value.code, "NO_ORIGINAL_STOCK_DEDUCTION");
+        assert.equal((await db.query('SELECT count(*) FROM "InventoryMovement" WHERE "saleItemId"=$1', [sale.saleItemId])).rows[0].count, "0");
+        return;
+      }
       for (const item of inspected) {
         const disposition = await action("confirmInspectedSaleReturnDisposition",{...state,inspectionItemId:item.id,idempotencyKey:randomUUID()});
         const staffApproval = item.quantity === 1;
@@ -598,6 +1109,34 @@ async function main() {
       assert.equal(staffReturns.status, 200);
       assert.equal(/\b(?:movementCost|purchaseUnitCost|knownInventoryCost|originalGrossProfit)\b/.test(await staffReturns.text()), false);
       console.log("PASS authenticated original-cost restoration in two commits (88333.33 and 176666.67)");
+    }
+    if (deferredInventory) {
+      if (!inventoryDev) await verifyDeferredInventory({ db, admin: adminLogin.jar, staff: staffLogin.jar,
+        inventory: (name, args, jar) => callAction(manifest, "src/app/(app)/products/actions.ts", name, args, jar),
+        catalogue: (name, args, jar) => callAction(manifest, "src/app/(app)/sales/catalogue-actions.ts", name, args, jar),
+        prepareSale: async (productId, quantity) => {
+          const fixture = await verifiedSaleForm(manifest, staffLogin.jar, { items: [{ productId, productBrandId: null, quantity, unitPrice: "10500" }], advancePayment: String(10500 * quantity) });
+          return { bill: fixture.billNumber, post: () => callAction(manifest, "src/app/(app)/sales/actions.ts", "createSaleRegistration", [{}, fixture.form], staffLogin.jar) };
+        },
+        readSale: (id, jar) => callAction(manifest, "src/app/(app)/sales/actions.ts", "getRecentSaleDetails", [id], jar),
+        request: (path, jar) => request(path, {}, jar), restoreExample: restoreCostExample, overlapWrites: overlapInventoryWrites,
+      });
+      if (!process.argv.includes("--inventory-backend-only")) {
+        const mode = inventoryDev ? "development" : "production";
+        const browser = promisify(execFile)(process.execPath, ["node_modules/@playwright/test/cli.js", "test", "deferred-inventory.spec.ts",
+          "--output", "test-results/deferred-inventory/" + mode], {
+          env: {...process.env, RETURNS_E2E_ORIGIN: origin, RETURNS_E2E_ADMIN: adminName,
+            RETURNS_E2E_STAFF: staffName, RETURNS_E2E_PASSWORD: password, DEFERRED_INVENTORY_E2E: "1",
+            PLAYWRIGHT_HTML_OUTPUT_DIR: "playwright-report/deferred-inventory/" + mode }, timeout: 195_000,
+        });
+        browser.child.stdout.pipe(process.stdout);
+        browser.child.stderr.pipe(process.stderr);
+        await browser;
+      }
+      assert.equal(pgOverlapWarnings, 0);
+      assert.equal(reactKeyWarnings, 0);
+      finishStages();
+      return;
     }
     if (!inventoryDev) await verifyProductInventory({ db, admin: adminLogin.jar, staff: staffLogin.jar,
       actions: (name, args, jar) => callAction(manifest, "src/app/(app)/products/actions.ts", name, args, jar),
@@ -690,6 +1229,13 @@ async function main() {
     return;
   }
   if (registrationReview) {
+    if (process.argv.includes("--driver-browser-review")) {
+      await db.query(`UPDATE "Employee" SET "drivesForSales"=true WHERE id=$1`, [registrationEmployees[0]]);
+      await db.query(`INSERT INTO "EmployeeDriverDay" ("employeeId",day,assigned,amount,source)
+        VALUES ($1,'2026-01-16',true,2000,'ASSIGNMENT')`, [registrationEmployees[0]]);
+      await db.query(`INSERT INTO "EmployeeAssignment" (id,"employeeId","taskTypeId",day,rate,"createdById","updatedById","updatedAt")
+        VALUES ('driver-browser-existing',$1,'employee-task-driver','2026-01-16',0,$2,$2,NOW())`, [registrationEmployees[0], adminId]);
+    }
     const visibilityReview = process.argv.includes("--sale-visibility-review");
     const selectionReview = visibilityReview || process.argv.includes("--sale-selection-review");
     const selectionBefore = process.argv.includes("--sale-selection-before");
@@ -774,6 +1320,7 @@ async function main() {
       env: { ...process.env, RETURNS_E2E_ORIGIN: origin, RETURNS_E2E_ADMIN: adminName, RETURNS_E2E_STAFF: staffName,
         RETURNS_E2E_PASSWORD: password, SALE_REGISTRATION_E2E: "1", SALE_SELECTION_BEFORE: selectionBefore ? "1" : "",
         SALE_SELECTION_E2E: selectionReview ? "1" : "", SALE_VISIBILITY_E2E: visibilityReview ? "1" : "",
+        SALE_DRIVER_E2E: process.argv.includes("--driver-browser-review") ? "1" : "",
         PLAYWRIGHT_HTML_OUTPUT_DIR: `playwright-report/${artifacts}` },
       stdio: "inherit", timeout: 270_000,
     });
@@ -854,17 +1401,24 @@ async function main() {
       UPDATE "Sale" SET status='PAID' WHERE id='collection-sale-36';
       UPDATE "Sale" SET "collectionSuspendedAt"=NOW() WHERE id='collection-sale-34';`);
     const finalCollectionsPolish = process.argv.includes("--collections-final-polish");
+    const expensesEvidence = process.argv.includes("--collection-expense-evidence");
     const premiumCollections = finalCollectionsPolish || process.argv.includes("--collections-premium-review");
-    const collectionArtifacts = finalCollectionsPolish ? "collections-final-ui-polish/" + (collectionsDev ? "development" : "production")
+    const collectionArtifacts = expensesEvidence ? "employee-commission-collection-expenses"
+      : finalCollectionsPolish ? "collections-final-ui-polish/" + (collectionsDev ? "development" : "production")
       : premiumCollections ? "collections-visual-refinement/current/" + (collectionsDev ? "development" : "production")
       : collectionsDev ? "batch-sales-filter-dev" : process.argv.includes("--batch-sales-filter") ? "batch-sales-filter-production" : process.argv.includes("--restrictions-collections-regression") ? "restrictions-collections-regression" : process.argv.includes("--collections-visual-refinement")
       ? "collections-visual-refinement/after" : "collections-management";
     execFileSync(process.execPath, ["node_modules/@playwright/test/cli.js", "test", "collections.spec.ts", "--output", `test-results/${collectionArtifacts}`,
-      ...(collectionsDev ? ["--grep", "filters eligible batch bills|scrolls from the Collections page body" + (premiumCollections ? "|STAFF can choose collectors|uses Products navigation" : "")] : [])], {
+      ...(expensesEvidence ? ["--grep", "reviews a gross payment|reviews per-entry"] :
+        collectionsDev ? ["--grep", "filters eligible batch bills|scrolls from the Collections page body" + (premiumCollections ? "|STAFF can choose collectors|uses Products navigation" : "")] : [])], {
       env: { ...process.env, RETURNS_E2E_ORIGIN: origin, RETURNS_E2E_ADMIN: adminName, RETURNS_E2E_STAFF: staffName,
         RETURNS_E2E_PASSWORD: password, COLLECTIONS_E2E: JSON.stringify(fixture), PLAYWRIGHT_HTML_OUTPUT_DIR: `playwright-report/${collectionArtifacts}` },
       stdio: "inherit", timeout: 180_000,
     });
+    if (expensesEvidence) {
+      finishStages();
+      return;
+    }
     const attribution = await db.query(`SELECT s."salesEmployeeId", p."collectedById", b."enteredByUserId"
       FROM "Payment" p JOIN "CollectionBatch" b ON b.id=p."collectionBatchId" JOIN "Sale" s ON s.id=p."saleId"
       WHERE s."billNumber"='8801' AND b.kind='BATCH' ORDER BY b."enteredByUserId"`);
@@ -2036,6 +2590,7 @@ async function main() {
       ['SELECT a.* FROM "PaymentAllocation" a JOIN "Payment" p ON p.id=a."paymentId" WHERE p."saleId"=$1 ORDER BY a.id', mixedSale.id],
       ['SELECT * FROM "SaleCancellationSettlement" WHERE "cancellationId"=$1', mixedCancellationId],
       ['SELECT r.* FROM "SaleRefund" r JOIN "SaleCancellationSettlement" s ON s.id=r."settlementId" WHERE s."cancellationId"=$1 ORDER BY r.id', mixedCancellationId],
+      ['SELECT c.* FROM "EmployeeCommissionSource" c JOIN "SaleItem" i ON i.id=c."saleItemId" WHERE i."saleId"=$1 ORDER BY c.id', mixedSale.id],
     ];
     const records = [];
     for (const [sql, id] of queries) records.push((await db.query(sql, [id])).rows);
@@ -2045,6 +2600,7 @@ async function main() {
   const financesBefore = await snapshotReturnFinances();
   assert.equal(financesBefore[1][0].status, "POSTED");
   assert.ok(financesBefore[2].length > 0 && financesBefore[3].length === 1 && financesBefore[4].length === 1);
+  assert.equal(financesBefore[6].length, mixedItems.length);
   mixedCancellation = (await db.query(`SELECT "updatedAt" FROM "SaleCancellation" WHERE id=$1`, [mixedCancellationId])).rows[0];
   for (const item of mixedItems) {
     const draft = await callAction(manifest, returnActionFile, "createDraftSaleReturnPlan", [{ saleId: mixedSale.id, cancellationId: mixedCancellationId, expectedCancellationUpdatedAt: mixedCancellation.updatedAt.toISOString(), saleItemId: item.id, type: "RETURN_EXPECTED", quantity: item.quantity, idempotencyKey: unique("mixed-plan") }], adminLogin.jar);

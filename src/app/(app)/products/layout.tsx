@@ -12,5 +12,5 @@ export default function ProductsLayout({ children }: { children: ReactNode }) {
 async function InventoryWorkspace({ children }: { children: ReactNode }) {
   await connection();
   await requireAdmin();
-  return <PageWorkspace scrollMode="shell" header={<InventoryNavigation />}><CatalogSelectionBoundary><div className="min-w-0 space-y-3">{children}</div></CatalogSelectionBoundary></PageWorkspace>;
+  return <PageWorkspace scrollMode="shell" header={<InventoryNavigation />}><CatalogSelectionBoundary><div className="min-w-0 space-y-3 has-[[data-directory-workspace]]:flex has-[[data-directory-workspace]]:min-h-0 has-[[data-directory-workspace]]:flex-1 has-[[data-directory-workspace]]:flex-col">{children}</div></CatalogSelectionBoundary></PageWorkspace>;
 }

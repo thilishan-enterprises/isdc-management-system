@@ -40,7 +40,7 @@ async function AuthenticatedWorkspace({ children }: AppLayoutProps) {
         <AppHeaderDetailsProvider>
           <AppSidebar role={role} username={username} />
 
-          <SidebarInset className="h-svh min-h-0 min-w-0 overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable]">
+          <SidebarInset tabIndex={0} className="h-svh min-h-0 min-w-0 overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable]">
             <AppHeader username={username} role={role} />
 
             <AppMain>{children}</AppMain>
