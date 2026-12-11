@@ -11,10 +11,12 @@ import { requireUser } from "@/lib/auth-guards";
 import { dateText } from "@/lib/employee-dates";
 import { employedOnSql } from "@/lib/employee-employment";
 import { recordDriverDecision } from "@/lib/employee-driver";
+import { recordVehicleDriverDay } from "@/lib/vehicle-management";
 import { lockEmployeeCommission } from "@/lib/employee-commission-adjustment";
 import { salesCommissionAmount } from "@/lib/employee-commission-money";
 import { lockInventoryProducts } from "@/lib/inventory-lock";
 import { normalizeNic, validateCustomerContact } from "@/lib/customer-contact";
+import { collectionAreaIdentity, normalizeCollectionArea, uniqueCollectionAreas } from "@/lib/collection-area";
 import { customerPhoneOwnershipWhere } from "@/lib/customer-ownership";
 import { authorizeCustomerMutation } from "@/lib/customer-admin-approval";
 import {
@@ -43,6 +45,7 @@ export async function createSaleRegistration(
 ): Promise<SaleRegistrationState> {
   const session = await requireUser();
   const driverDecision = formData.get("driverDecision");
+  const vehicleId = String(formData.get("vehicleId") ?? "").trim();
   const billNumber = String(formData.get("billNumber") ?? "").trim();
   const fullName = String(formData.get("fullName") ?? "").trim();
   const contactValidation = validateCustomerContact({
@@ -52,7 +55,7 @@ export async function createSaleRegistration(
   });
   const { nic, mobile, additionalMobile } = contactValidation.normalized;
   const address = String(formData.get("address") ?? "").trim();
-  const area = String(formData.get("area") ?? "").trim();
+  const area = normalizeCollectionArea(String(formData.get("area") ?? ""));
   const guarantorDetails = String(
     formData.get("guarantorDetails") ?? "",
   ).trim();
@@ -319,6 +322,14 @@ export async function createSaleRegistration(
       }
       // The verified identity is authoritative; do not infer a customer from
       // a changed NIC/mobile. Existing customer master data stays unchanged.
+      if (area) {
+        await tx.collectionArea.upsert({
+          where: { normalizedName: collectionAreaIdentity(area) },
+          create: { name: area, normalizedName: collectionAreaIdentity(area) },
+          update: {},
+        });
+      }
+
       let customerId: string;
       if (selectedCustomerId) {
         const selected = await tx.customer.findUnique({
@@ -505,6 +516,13 @@ export async function createSaleRegistration(
       if (driverDecision === "assign" || driverDecision === "decline" || driverDecision === "suggested") {
         await recordDriverDecision(tx, salesEmployeeId, saleDate, session.user.id, driverDecision, "SALES");
       }
+      if (vehicleId) {
+        if (vehicleId.length > 100 || driverDecision === "decline") throw new Error("VEHICLE_REQUIRES_DRIVER");
+        if (driverDecision !== "assign" && driverDecision !== "suggested") {
+          await recordDriverDecision(tx, salesEmployeeId, saleDate, session.user.id, "assign", "SALES");
+        }
+        await recordVehicleDriverDay(tx, { actorId: session.user.id, employeeId: salesEmployeeId, vehicleId, day: saleDate, sourceType: "SALES", sourceId: createdSale.id });
+      }
       await tx.employeeCommissionSource.createMany({
         data: createdSale.items.map((item) => {
           const unitCommission = item.productBrand
@@ -607,6 +625,7 @@ export async function createSaleRegistration(
   revalidatePath("/customers");
   revalidatePath("/sales");
   revalidatePath("/sales/new");
+  revalidatePath("/vehicles");
   redirect(`/sales/new?created=1&bill=${encodeURIComponent(billNumber)}&reset=${encodeURIComponent(randomUUID())}`);
 }
 export type CustomerRecordCheckInput = {
@@ -619,6 +638,53 @@ export type CustomerRecordCheckInput = {
   area: string;
   guarantorDetails: string;
 };
+
+export async function searchSaleCollectionAreas(rawQuery: string): Promise<Array<{ value: string; label: string }>> {
+  await requireUser();
+  if (typeof rawQuery !== "string" || rawQuery.length > 100) return [];
+  const query = rawQuery.trim().replace(/\s+/g, " ");
+  const areaWhere = query
+    ? { contains: query, mode: "insensitive" as const }
+    : { not: null };
+  const exactAreaWhere = query ? { equals: query, mode: "insensitive" as const } : undefined;
+  const [exactRegisteredAreas, registeredAreas, exactCustomerAreas, customerAreas, exactHistoricalAreas, historicalAreas] = await Promise.all([
+    exactAreaWhere ? prisma.collectionArea.findMany({ where: { name: exactAreaWhere }, select: { name: true }, take: 25 }) : Promise.resolve([]),
+    prisma.collectionArea.findMany({
+      where: query ? { name: { contains: query, mode: "insensitive" } } : {},
+      select: { name: true },
+      orderBy: { name: "asc" },
+      take: 100,
+    }),
+    exactAreaWhere ? prisma.customer.findMany({ where: { area: exactAreaWhere }, select: { area: true }, take: 25 }) : Promise.resolve([]),
+    prisma.customer.findMany({
+      where: { area: areaWhere },
+      select: { area: true },
+      orderBy: { area: "asc" },
+      take: 100,
+    }),
+    exactAreaWhere ? prisma.saleCustomerSnapshot.findMany({ where: { area: exactAreaWhere }, select: { area: true }, take: 25 }) : Promise.resolve([]),
+    prisma.saleCustomerSnapshot.findMany({
+      where: { area: areaWhere },
+      select: { area: true },
+      orderBy: { area: "asc" },
+      take: 100,
+    }),
+  ]);
+  const exact = uniqueCollectionAreas([
+    ...exactRegisteredAreas.map((row) => row.name),
+    ...exactCustomerAreas.map((row) => row.area ?? ""),
+    ...exactHistoricalAreas.map((row) => row.area ?? ""),
+  ]);
+  const areas = uniqueCollectionAreas([
+    ...registeredAreas.map((row) => row.name),
+    ...customerAreas.map((row) => row.area ?? ""),
+    ...historicalAreas.map((row) => row.area ?? ""),
+  ]);
+  const exactKeys = new Set(exact.map(collectionAreaIdentity));
+  return [...exact, ...areas.filter((area) => !exactKeys.has(collectionAreaIdentity(area)))].slice(0, 25)
+    .map((area) => ({ value: area, label: area }));
+}
+
 export type CustomerRecordDetails = {
   fullName: string;
   nic: string;
@@ -628,6 +694,61 @@ export type CustomerRecordDetails = {
   area: string | null;
   guarantorDetails: string | null;
 };
+
+export async function searchSaleCustomers(rawQuery: string): Promise<Array<{ value: string; label: string }>> {
+  await requireUser();
+  if (typeof rawQuery !== "string" || rawQuery.length > 100) return [];
+  const query = rawQuery.trim().replace(/\s+/g, " ");
+  if (query.length < 2) return [];
+  const digits = /^\d+$/.test(query) ? query : "";
+  const matches = await prisma.customer.findMany({
+    where: {
+      OR: [
+        { fullName: { contains: query, mode: "insensitive" } },
+        { address: { contains: query, mode: "insensitive" } },
+        ...(digits.length >= 2 ? [
+          { nic: { contains: digits } },
+          { mobile: { contains: digits } },
+          { additionalMobile: { contains: digits } },
+          { phones: { some: { normalizedPhone: { contains: digits } } } },
+        ] : []),
+        { sales: { some: { billNumber: { contains: query, mode: "insensitive" } } } },
+      ],
+    },
+    select: {
+      id: true, fullName: true, nic: true, mobile: true, additionalMobile: true, address: true,
+      sales: { where: { billNumber: { contains: query, mode: "insensitive" } }, select: { billNumber: true }, take: 3 },
+    },
+    orderBy: [{ fullName: "asc" }, { createdAt: "desc" }],
+    take: 60,
+  });
+  const ranked = matches.map((customer) => {
+    const exactIdentifier = Boolean(digits) &&
+      (customer.nic === digits || customer.mobile === digits || customer.additionalMobile === digits);
+    const exactBillMatch = customer.sales.some((sale) => sale.billNumber.toLocaleLowerCase() === query.toLocaleLowerCase());
+    const name = customer.fullName.toLocaleLowerCase();
+    const exactName = name === query.toLocaleLowerCase();
+    const startsName = name.startsWith(query.toLocaleLowerCase());
+    return { customer, score: exactIdentifier ? 0 : exactBillMatch ? 1 : exactName ? 2 : startsName ? 3 : 4 };
+  }).sort((a, b) => a.score - b.score || a.customer.fullName.localeCompare(b.customer.fullName));
+  return ranked.slice(0, 20).map(({ customer }) => {
+    return {
+      value: customer.id,
+      label: `${customer.fullName} | NIC ending ${customer.nic.slice(-4)} | mobile ending ${customer.mobile.slice(-4)}`,
+    };
+  });
+}
+
+export async function getSaleCustomerForSelection(customerId: string): Promise<CustomerRecordDetails | null> {
+  await requireUser();
+  if (typeof customerId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(customerId)) return null;
+  const customer = await prisma.customer.findUnique({
+    where: { id: customerId },
+    select: { fullName: true, nic: true, mobile: true, additionalMobile: true, address: true, area: true, guarantorDetails: true },
+  });
+  return customer;
+}
+
 export type CustomerRecordMatch = {
   customerId: string;
   currentDetails: CustomerRecordDetails;
@@ -1239,6 +1360,22 @@ export type RecentSaleDetails = {
     reason: string;
     createdAt: string;
   } | null;
+  corrections: Array<{
+    id: string;
+    sequence: number;
+    createdAt: string;
+    reason: string;
+    administrator: string;
+    beforeData: unknown;
+    afterData: unknown;
+    inventoryMovementIds: string[];
+    commissionAdjustmentIds: string[];
+    commissionCreditIds: string[];
+    commissionSourceIds: string[];
+    scheduleRevisionId: string | null;
+    scheduleBefore: unknown;
+    scheduleAfter: unknown;
+  }>;
 };
 
 export async function getRecentSaleDetails(
@@ -1287,6 +1424,7 @@ export async function getRecentSaleDetails(
       },
       salesEmployee: { select: { fullName: true, mobile: true } },
       items: {
+        where: { effective: true },
         orderBy: { createdAt: "asc" },
         select: {
           id: true,
@@ -1300,6 +1438,7 @@ export async function getRecentSaleDetails(
         },
       },
       installments: {
+        where: { scheduleCurrent: true },
         orderBy: { installmentNumber: "asc" },
         select: {
           installmentNumber: true,
@@ -1335,6 +1474,31 @@ export async function getRecentSaleDetails(
   });
 
   if (!sale) return { success: false, error: "Sale details were not found." };
+
+  const correctionRows = includeCost ? await prisma.saleCorrection.findMany({
+    where: { saleId },
+    orderBy: [{ sequence: "desc" }],
+    select: {
+      id: true, sequence: true, createdAt: true, reason: true,
+      actor: { select: { username: true, employee: { select: { fullName: true } } } },
+      beforeData: true, afterData: true,
+      inventoryMovements: { orderBy: { createdAt: "asc" }, select: { id: true } },
+      commissionAdjustments: { orderBy: { postedAt: "asc" }, select: { id: true } },
+      scheduleRevision: { select: { id: true, beforeData: true, afterData: true } },
+    },
+  }) : [];
+  const correctionAudits = correctionRows.length ? await prisma.auditLog.findMany({
+    where: { entityType: "SaleCorrection", entityId: { in: correctionRows.map((row) => row.id) }, action: "SALE_FINANCIAL_CORRECTED" },
+    select: { entityId: true, afterData: true },
+  }) : [];
+  const creditsByCorrection = new Map(correctionAudits.map((row) => {
+    const data = row.afterData && typeof row.afterData === "object" ? row.afterData as Record<string, unknown> : {};
+    return [row.entityId, Array.isArray(data.commissionCreditIds) ? data.commissionCreditIds.filter((id): id is string => typeof id === "string") : []];
+  }));
+  const commissionSourcesByCorrection = new Map(correctionAudits.map((row) => {
+    const data = row.afterData && typeof row.afterData === "object" ? row.afterData as Record<string, unknown> : {};
+    return [row.entityId, Array.isArray(data.addedCommissionSourceIds) ? data.addedCommissionSourceIds.filter((id): id is string => typeof id === "string") : []];
+  }));
 
   const issueCosts = includeCost ? await prisma.inventoryMovement.findMany({
     where: { saleId, type: "SALE_ISSUE", costBasis: { not: null } },
@@ -1389,6 +1553,22 @@ export async function getRecentSaleDetails(
             createdAt: sale.cancellations[0].createdAt.toISOString(),
           }
         : null,
+      corrections: correctionRows.map((correction) => ({
+        id: correction.id,
+        sequence: correction.sequence,
+        createdAt: correction.createdAt.toISOString(),
+        reason: correction.reason,
+        administrator: correction.actor.employee?.fullName ?? correction.actor.username,
+        beforeData: correction.beforeData,
+        afterData: correction.afterData,
+        inventoryMovementIds: correction.inventoryMovements.map((movement) => movement.id),
+        commissionAdjustmentIds: correction.commissionAdjustments.map((adjustment) => adjustment.id),
+        commissionCreditIds: creditsByCorrection.get(correction.id) ?? [],
+        commissionSourceIds: commissionSourcesByCorrection.get(correction.id) ?? [],
+        scheduleRevisionId: correction.scheduleRevision?.id ?? null,
+        scheduleBefore: correction.scheduleRevision?.beforeData ?? null,
+        scheduleAfter: correction.scheduleRevision?.afterData ?? null,
+      })),
     },
   };
 }

@@ -43,8 +43,9 @@ export async function findSalesForExport(where: Prisma.SaleWhereInput) {
       customer: { select: { fullName: true, nic: true, mobile: true, additionalMobile: true, address: true, area: true } },
       customerSnapshot: { select: { fullName: true, nic: true, mobile: true, additionalMobile: true, address: true, area: true } },
       salesEmployee: { select: { fullName: true } },
-      items: { select: { productName: true, quantity: true, productBrand: { select: { brand: { select: { name: true } } } } } },
+      items: { where: { effective: true }, select: { productName: true, quantity: true, productBrand: { select: { brand: { select: { name: true } } } } } },
       installments: {
+        where: { scheduleCurrent: true },
         orderBy: { installmentNumber: "asc" },
         select: {
           dueDate: true,

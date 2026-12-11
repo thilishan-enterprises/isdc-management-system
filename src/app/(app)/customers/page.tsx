@@ -16,6 +16,8 @@ import { RouteToast } from "@/components/common/route-toast";
 import { AppHeaderDetails } from "@/components/layout/app-header-details";
 import { getSriLankaCreatedAtRange } from "@/lib/customer-created-date";
 import { WhatsAppPhone } from "@/components/common/whatsapp-phone";
+import { customerFinancialSummaries } from "@/lib/collection-views";
+import { formatSettlementMoney } from "@/lib/financial-settlement-format";
 
 type CustomersPageProps = {
   searchParams: Promise<{
@@ -91,6 +93,7 @@ const columns: DataTableColumn[] = [
   { key: "mobile", header: "Mobile", sortable: true },
   { key: "address", header: "Address" },
   { key: "area", header: "Collection Area", sortable: true },
+  { key: "outstandingBalance", header: "Outstanding Balance", className: "min-w-[190px]" },
   { key: "registered", header: "Registered", sortable: true },
 ];
 
@@ -262,6 +265,7 @@ async function CustomersContent({ searchParams }: CustomersPageProps) {
       updatedAt: true,
     },
   });
+  const customerBalances = await customerFinancialSummaries(customers.map(customer => customer.id));
 
   const rows: DataTableRow[] = customers.map((customer) => ({
     id: customer.id,
@@ -308,6 +312,13 @@ async function CustomersContent({ searchParams }: CustomersPageProps) {
           {customer.area || "—"}
         </span>
       ),
+
+      outstandingBalance: (() => {
+        const balance = customerBalances.get(customer.id) ?? { totalSales: "0.00", activeSales: "0", activeSalesAmount: "0.00", totalReceived: "0.00", outstanding: "0.00" };
+        return (
+          <span className="whitespace-nowrap font-medium tabular-nums">{formatSettlementMoney(balance.outstanding)}</span>
+        );
+      })(),
 
       registered: (
         <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-muted-foreground">

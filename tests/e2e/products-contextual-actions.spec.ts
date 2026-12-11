@@ -19,7 +19,7 @@ test("directory selection uses the Sales table header and preserves the workspac
   test.skip(!process.env.INVENTORY_E2E || info.project.name !== "desktop", "Uses authenticated inventory fixtures.");
   test.setTimeout(90_000);
   await signIn(page);
-  await page.goto("/products?q=Visual+Item");
+  await page.goto("/products?q=Visual+Item&size=10");
   await expect(row(page,"Visual Item 01")).toBeVisible();
   await shot(page, info, "01-products-directory");
   await row(page,"Visual Item 01").getByRole("checkbox").check();
@@ -33,6 +33,9 @@ test("directory selection uses the Sales table header and preserves the workspac
   await expect(page.getByRole("button",{name:/^Filters/})).toBeVisible();
   await shot(page,info,"02-products-single");
   await page.getByRole("link",{name:"Next page"}).click();
+  await expect(page).toHaveURL(/page=2/);
+  await page.getByRole("link",{name:"Next page"}).click();
+  await expect(page).toHaveURL(/page=3/);
   await row(page,"Visual Item 22").getByRole("checkbox").check();
   await expect(region(page).getByText("2 selected")).toBeVisible();
   await expect(region(page).getByRole("link",{name:"Edit"})).toHaveCount(0);

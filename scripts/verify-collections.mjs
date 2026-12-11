@@ -23,7 +23,7 @@ export async function prepareCollections(db, adminId) {
   return { collector: "collection-collector", browserBill: "8801", batchFirst: 8802, batchLast: 8821, day: "2024-02-01" };
 }
 
-export async function verifyCollections({ db, actions, admin, staff, adminId, staffId, fixture, disabledEmployeeId, cancel }) {
+export async function verifyCollections({ db, actions, admin, staff, adminId, staffId, fixture, disabledEmployeeId, cancel, customerDetails }) {
   const saleId = index => `collection-sale-${index}`;
   const review = async (index, day = fixture.day) => (await actions("reviewCollectionBill", [saleId(index), day], staff)).value;
   const entry = async (index, amount, method = "CASH", day = fixture.day) => ({ saleId: saleId(index), amount, method, notes: "Synthetic collection", revision: (await review(index, day)).revision });
@@ -135,14 +135,50 @@ export async function verifyCollections({ db, actions, admin, staff, adminId, st
     { ...await entry(32, "5000.00"), expense: { amount: "1000.00", description: "Synthetic travel" } },
     await entry(38, "2000.00", "BANK_TRANSFER"),
   ], "BATCH"), sharedExpense: { amount: "500.00", description: "Synthetic shared trip" } };
+  const beforeExpensedBatch = (await review(32)).outstanding;
   const expensedBatch = await post(batchWithExpenses, staff);
   assert.equal(expensedBatch.value.success, true);
   assert.deepEqual(await post(batchWithExpenses, staff).then(result => result.value), expensedBatch.value);
+  assert.equal((await review(32)).outstanding, beforeExpensedBatch - 500000);
   assert.deepEqual(await summaries(expensedBatch.value.id), [
     { gross: "7000.00", entryExpenses: "1000.00", sharedExpense: "500.00", net: "5500.00", amount: "550.00" },
   ]);
   assert.deepEqual((await db.query(`SELECT sum(amount)::text AS gross,sum("commissionAmount")::text AS commission
     FROM "Payment" WHERE "collectionBatchId"=$1`, [expensedBatch.value.id])).rows[0], { gross: "7000.00", commission: "550.00" });
+
+  const beforeMultiplePayments = (await review(32)).outstanding;
+  const multiplePaymentCommand = { ...command([
+    { ...await entry(32, "4000.00", "CASH"), day: fixture.day, employeeId: fixture.collector,
+      expense: { amount: "400.00", description: "First payment travel" } },
+    { ...await entry(32, "3000.00", "BANK_TRANSFER"), day: fixture.day, employeeId: fixture.collector,
+      expense: { amount: "600.00", description: "Second payment travel" } },
+  ], "MULTI_PAYMENT") };
+  const multiplePaymentResult = await post(multiplePaymentCommand, staff);
+  assert.equal(multiplePaymentResult.value.success, true, multiplePaymentResult.value.error);
+  assert.deepEqual(await post(multiplePaymentCommand, staff).then(result => result.value), multiplePaymentResult.value);
+  assert.equal((await review(32)).outstanding, beforeMultiplePayments - 700000);
+  assert.deepEqual((await db.query(`SELECT p.amount::text AS payment_gross,p."collectionExpense"::text AS expense,
+      p."commissionAmount"::text AS commission, c.gross::text AS commission_gross,c."entryExpenses"::text,c."sharedExpense"::text,c.net::text,c.amount::text AS commission_summary
+    FROM "Payment" p JOIN "CollectionBatch" b ON b.id=p."collectionBatchId"
+    JOIN "EmployeeCollectionCommission" c ON c."batchId"=b.id
+    WHERE b."submissionId"=$1 ORDER BY p.amount DESC`, [multiplePaymentResult.value.id])).rows,
+  [
+    { payment_gross: "4000.00", expense: "400.00", commission: "360.00", commission_gross: "4000.00", entryExpenses: "400.00", sharedExpense: "0.00", net: "3600.00", commission_summary: "360.00" },
+    { payment_gross: "3000.00", expense: "600.00", commission: "240.00", commission_gross: "3000.00", entryExpenses: "600.00", sharedExpense: "0.00", net: "2400.00", commission_summary: "240.00" },
+  ]);
+  if (customerDetails) {
+    const response = await customerDetails("collection-customer");
+    const summary = response.value;
+    const { rows: [persisted] } = await db.query(`SELECT
+      coalesce(sum(s."advancePayment"+coalesce(p.amount,0)),0)::text AS received,
+      coalesce(sum(s."totalAmount"-s."advancePayment"-coalesce(p.amount,0)) FILTER (WHERE s.status='ACTIVE'),0)::text AS outstanding
+      FROM "Sale" s LEFT JOIN (SELECT "saleId",sum(amount) amount FROM "Payment" WHERE status='POSTED' GROUP BY "saleId") p ON p."saleId"=s.id
+      WHERE s."customerId"='collection-customer'`);
+    assert.equal(summary.totalReceived, persisted.received);
+    assert.equal(summary.outstandingBalance, persisted.outstanding);
+    assert.ok(BigInt(summary.totalReceived.replace('.', '')) > 0n);
+  }
+  console.log("PASS multiple payments for one bill: LKR 7,000.00 gross debt reduction, LKR 1,000.00 expenses, LKR 6,000.00 net and LKR 600.00 commission");
   const staleRate = { ...command([await entry(32, "1.00")]), reviewedSettingsVersion: 999 };
   assert.match((await post(staleRate, staff)).value.error, /Commission settings changed/);
   await db.query(`UPDATE "Employee" SET "drivesForCollections"=true WHERE id=$1`, [fixture.collector]);

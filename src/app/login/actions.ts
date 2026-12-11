@@ -1,7 +1,7 @@
 "use server";
 
-import { AuthError } from "next-auth";
 import { signIn } from "@/auth";
+import { loginErrorCode } from "@/lib/login-error";
 import { redirect } from "next/navigation";
 
 export async function login(formData: FormData) {
@@ -12,8 +12,9 @@ export async function login(formData: FormData) {
       redirectTo: "/dashboard",
     });
   } catch (error) {
-    if (error instanceof AuthError) {
-      redirect("/login?error=CredentialsSignin");
+    const errorCode = loginErrorCode(error);
+    if (errorCode) {
+      redirect(`/login?error=${errorCode}`);
     }
 
     throw error;

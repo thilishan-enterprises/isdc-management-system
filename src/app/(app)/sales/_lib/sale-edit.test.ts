@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   MAX_SALE_NOTES_LENGTH,
   hasSaleMetadataChanged,
+  hasSaleMetadataCorrection,
   validateSaleMetadataEdit,
 } from "./sale-edit";
 
@@ -62,4 +63,29 @@ test("detects changes and treats equal metadata as a no-op", () => {
     }),
     true,
   );
+});
+
+test("normalizes and validates sale-specific metadata without accepting financial fields", () => {
+  const result = validateSaleMetadataEdit({
+    ...validInput,
+    billNumber: " 0042 ",
+    collectionArea: "  South   Route ",
+    guarantorDetails: "  Call before delivery  ",
+    correctionReason: "Corrected from the signed sale form",
+    totalAmount: "1.00",
+  });
+  assert.equal(result.success, true);
+  if (!result.success) return;
+  assert.equal(result.data.billNumber, "0042");
+  assert.equal(result.data.collectionArea, "South Route");
+  assert.equal(result.data.guarantorDetails, "Call before delivery");
+  assert.equal("totalAmount" in result.data, false);
+});
+
+test("requires four-digit bill numbers and reports sale metadata corrections separately", () => {
+  assert.equal(validateSaleMetadataEdit({ ...validInput, billNumber: "42" }).success, false);
+  const current = { ...validInput, billNumber: "0042", collectionArea: "South", guarantorDetails: null };
+  assert.equal(hasSaleMetadataCorrection(current, { ...current }), false);
+  assert.equal(hasSaleMetadataCorrection(current, { ...current, billNumber: "0043" }), true);
+  assert.equal(hasSaleMetadataCorrection(current, { ...current, guarantorDetails: "New contact" }), true);
 });

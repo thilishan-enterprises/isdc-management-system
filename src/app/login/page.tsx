@@ -5,7 +5,7 @@ type LoginPageProps = {
   searchParams: Promise<{ error?: string }>;
 };
 
-function LoginForm({ hasError }: { hasError: boolean }) {
+function LoginForm({ error }: { error: "CredentialsSignin" | "SignInUnavailable" | null }) {
   return (
     <main className="flex min-h-screen items-center justify-center bg-slate-950 px-4 py-10 text-white">
       <div className="w-full max-w-md rounded-2xl border border-white/10 bg-slate-900 p-8 shadow-2xl">
@@ -23,12 +23,21 @@ function LoginForm({ hasError }: { hasError: boolean }) {
           </p>
         </div>
 
-        {hasError && (
+        {error === "CredentialsSignin" && (
           <div
             role="alert"
             className="mb-5 rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300"
           >
             Invalid username or password. Please try again.
+          </div>
+        )}
+
+        {error === "SignInUnavailable" && (
+          <div
+            role="alert"
+            className="mb-5 rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300"
+          >
+            Sign-in is temporarily unavailable. Please try again later or contact your administrator.
           </div>
         )}
 
@@ -105,5 +114,11 @@ export default function LoginPage({ searchParams }: LoginPageProps) {
 async function LoginContent({ searchParams }: LoginPageProps) {
   const params = await searchParams;
 
-  return <LoginForm hasError={params.error === "CredentialsSignin"} />;
+  const error = params.error === "CredentialsSignin"
+    ? "CredentialsSignin"
+    : params.error === "SignInUnavailable"
+      ? "SignInUnavailable"
+      : null;
+
+  return <LoginForm error={error} />;
 }

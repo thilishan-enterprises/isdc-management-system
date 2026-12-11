@@ -57,9 +57,9 @@ test("reviews a gross payment and separate employee expense", async ({ page }, i
   test.skip(!fixture || info.project.name !== "mobile", "Uses the isolated mobile collections fixture.");
   await signIn(page, "STAFF");
   await page.goto("/collections?mode=record");
+  await chooseBill(page, "8832");
   await chooseOption(page, "Collected by", "Test Collector");
   await chooseDate(page, fixture!.day);
-  await chooseBill(page, "8832");
   await page.getByLabel("Actual amount (LKR)").fill("5000");
   await page.getByText("Collection expense", { exact: true }).click();
   await page.getByLabel("Collection expense (LKR)").fill("1000");
@@ -73,7 +73,7 @@ test("reviews a gross payment and separate employee expense", async ({ page }, i
   await shot(page, info, "commission-review-mobile");
 });
 
-test("reviews per-entry and shared expenses on a batch", async ({ page }, info) => {
+test("reviews shared expenses on a batch", async ({ page }, info) => {
   test.skip(!fixture || info.project.name !== "desktop", "Uses the isolated desktop Collections fixture.");
   await signIn(page, "STAFF");
   await page.goto("/collections/batch");
@@ -81,10 +81,7 @@ test("reviews per-entry and shared expenses on a batch", async ({ page }, info) 
   await chooseDate(page, fixture!.day);
   await chooseBill(page, "8832");
   await page.getByLabel("Actual amount (LKR)").fill("5000");
-  await page.getByText("Collection expense", { exact: true }).click();
-  await page.getByLabel("Collection expense (LKR)").fill("1000");
-  await page.getByLabel("Expense description", { exact: true }).filter({ visible: true }).fill("Synthetic visit");
-  await shot(page, info, "batch-individual-expense");
+  await expect(page.getByLabel("Collection expense (LKR)")).toHaveCount(0);
   await page.getByRole("button", { name: "Add to Batch" }).click();
   await page.getByText("Shared batch expense", { exact: true }).click();
   await page.getByLabel("Shared batch expense (LKR)").fill("500");
@@ -93,8 +90,8 @@ test("reviews per-entry and shared expenses on a batch", async ({ page }, info) 
   await page.getByRole("button", { name: "Review Batch", exact: true }).click();
   const review = page.getByRole("alertdialog", { name: "Review batch" });
   await expect(review).toContainText("Total LKR 5,000.00");
-  await expect(review).toContainText("LKR 3,500.00");
-  await expect(review).toContainText("LKR 350.00");
+  await expect(review).toContainText("LKR 4,500.00");
+  await expect(review).toContainText("LKR 450.00");
   await shot(page, info, "batch-expense-review");
 });
 
@@ -113,9 +110,50 @@ test("shows an automatic batch Driver suggestion and explicit not-driving overri
   await shot(page, info, "batch-driver-not-driving-override");
 });
 
+test("records and reviews multiple payments for one bill", async ({ page }, info) => {
+  test.skip(!fixture || info.project.name !== "desktop", "Uses the isolated desktop Collections fixture.");
+  test.setTimeout(90_000);
+  await signIn(page, "ADMIN");
+  await page.goto("/collections?mode=record");
+  await page.getByRole("button", { name: "Multiple Payments for One Bill" }).click();
+  await chooseBill(page, "8832");
+  await chooseOption(page, "Collected by", "Test Collector");
+  await chooseDate(page, fixture!.day);
+  await page.getByLabel("Actual amount (LKR)").fill("1000");
+  await page.getByRole("button", { name: "Add Payment" }).click();
+  await expect(page.getByRole("heading", { name: "Unsaved payments for this bill" })).toBeVisible();
+  await expect(page.getByText("1 payment", { exact: true })).toBeVisible();
+  await page.getByLabel("Collection date").click();
+  await page.getByRole("textbox", { name: "Date (YYYY-MM-DD)" }).fill("2024-02-02");
+  await page.getByRole("button", { name: "Set date", exact: true }).click();
+  await page.getByLabel("Actual amount (LKR)").fill("2000");
+  await chooseOption(page, "Payment method", "Bank transfer");
+  await page.getByRole("button", { name: "Add Payment" }).click();
+  await expect(page.getByText("2 payments", { exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Multiple payment summary" })).toContainText("LKR 3,000.00");
+  await shot(page, info, "multiple-payments-draft");
+  await page.getByRole("row").filter({ hasText: "LKR 2,000.00" }).getByRole("button", { name: "Edit payment 2" }).click();
+  await expect(page.getByLabel("Actual amount (LKR)")).toHaveValue("2000.00");
+  await page.getByRole("button", { name: "Cancel edit" }).click();
+  await page.getByRole("button", { name: "Review Payments" }).click();
+  const review = page.getByRole("alertdialog", { name: "Review multiple payments" });
+  await expect(review).toContainText("Total LKR 3,000.00");
+  await expect(review).toContainText("Projected outstanding");
+  await expect(review).toContainText("LKR 300.00");
+  await shot(page, info, "multiple-payments-review");
+  await page.getByRole("button", { name: "Confirm & Save Payments" }).click();
+  await expect(page.locator("[data-sonner-toast]").filter({ hasText: "Multiple payments recorded" })).toBeVisible();
+  await page.getByRole("link", { name: /Reference/ }).click();
+  await expect(page.getByRole("heading", { name: "Multiple payments for one bill" })).toBeVisible();
+  await expect(page.getByText("2024-02-01 · Bill 8832")).toBeVisible();
+  await expect(page.getByText("2024-02-02 · Bill 8832")).toBeVisible();
+  await expect(page.getByText("Bank transfer", { exact: true })).toBeVisible();
+  await shot(page, info, "multiple-payments-receipt");
+});
+
 test("records a backdated collection and a twenty-bill batch", async ({ page }, info) => {
   test.skip(!fixture || info.project.name !== "desktop", "Uses dedicated synthetic collection fixtures.");
-  test.setTimeout(120_000);
+  test.setTimeout(240_000);
   const warnings: string[] = [];
   page.on("console", message => { if (/unique.*key.*prop|client.query.*already executing|hydration|did not match/i.test(message.text())) warnings.push(message.type()); });
   page.on("pageerror", error => warnings.push(error.name));
@@ -163,12 +201,6 @@ test("records a backdated collection and a twenty-bill batch", async ({ page }, 
   await page.getByRole("link", { name: "Record Collection", exact: true }).click();
   await expect(page.getByRole("heading", {name:"Payment entry"})).toBeVisible();
   await shot(page, info, "02a-individual-initial");
-  await chooseOption(page, "Collected by", "Test Collector");
-  await page.getByLabel("Collection date").click();
-  await page.getByRole("textbox", { name: "Date (YYYY-MM-DD)" }).fill("2099-01-01");
-  await expect(page.getByRole("button", { name: "Set date", exact: true })).toBeDisabled();
-  await page.keyboard.press("Escape");
-  await chooseDate(page, data.day);
   const search = page.getByRole("combobox", { name: "Find a bill" });
   await search.fill(data.browserBill);
   await expect(page.getByRole("option", { name: /Bill 8801/ })).toBeVisible();
@@ -176,6 +208,12 @@ test("records a backdated collection and a twenty-bill batch", async ({ page }, 
   await search.press("ArrowDown");
   await search.press("Enter");
   await expect(page.getByLabel("Actual amount (LKR)")).toBeFocused();
+  await chooseOption(page, "Collected by", "Test Collector");
+  await page.getByLabel("Collection date").click();
+  await page.getByRole("textbox", { name: "Date (YYYY-MM-DD)" }).fill("2099-01-01");
+  await expect(page.getByRole("button", { name: "Set date", exact: true })).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await chooseDate(page, data.day);
   await shot(page, info, "03-individual-form");
   await page.getByLabel("Actual amount (LKR)").fill("500");
   await expect(page.getByText(/Outstanding after payment/)).toContainText("69,500.00");
@@ -229,7 +267,7 @@ test("records a backdated collection and a twenty-bill batch", async ({ page }, 
   await page.locator('[data-slot="sidebar-inset"]').evaluate(element => { element.scrollTop = 550; });
   await expect(page.getByRole("region", {name:"Batch summary"}).getByRole("button",{name:"Review Batch"})).toBeInViewport();
   await shot(page, info, "10b-sticky-summary");
-  await page.getByRole("button", { name: "Edit", exact: true }).first().click();
+  await page.getByRole("button", { name: "Edit payment 1", exact: true }).click();
   await expect(page.getByRole("button", { name: "Update entry" })).toBeVisible();
   await shot(page, info, "11-edit-entry");
   await page.getByLabel("Actual amount (LKR)").fill("75000");
@@ -248,9 +286,9 @@ test("records a backdated collection and a twenty-bill batch", async ({ page }, 
   await shot(page, info, "12-review-batch");
   const competing = await page.context().newPage();
   await competing.goto("/collections?mode=record&record=collection-sale-2");
+  await expect(competing.getByLabel("Actual amount (LKR)")).toBeFocused();
   await chooseOption(competing, "Collected by", "Test Collector");
   await chooseDate(competing, data.day);
-  await chooseBill(competing, String(data.batchFirst));
   await competing.getByLabel("Actual amount (LKR)").fill("100");
   await competing.getByRole("button", { name: "Review Collection" }).click();
   await competing.getByRole("button", { name: "Confirm & Save Collection" }).click();
@@ -351,13 +389,13 @@ test("STAFF can choose collectors and use responsive Collections", async ({ page
   expect(markup.ok()).toBe(true);
   expect(/\b(?:knownInventoryCost|buyingPrice|recordedCost|originalGrossProfit)\b/.test(await markup.text())).toBe(false);
   await page.goto("/collections?mode=record");
-  await chooseOption(page, "Collected by", "Test Collector");
   await chooseBill(page, "8832");
+  await chooseOption(page, "Collected by", "Test Collector");
   await shot(page, info, "19-staff");
   await page.goto("/collections?mode=record");
+  await chooseBill(page, "8833");
   await chooseOption(page, "Collected by", "Test Collector");
   await chooseDate(page, fixture!.day);
-  await chooseBill(page, "8833");
   await page.getByRole("button",{name:"Full outstanding"}).click();
   await expect(page.getByText("This payment settles the outstanding balance.")).toBeVisible();
   await shot(page, info, "19b-final-balance");

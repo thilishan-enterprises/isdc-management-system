@@ -13,6 +13,7 @@ import {
   normalizeCancellationReason,
 } from "@/lib/sale-cancellation";
 import {
+  hasSaleMetadataCorrection,
   hasSaleMetadataChanged,
   validateSaleMetadataEdit,
   type SaleMetadataEditInput,
@@ -28,6 +29,8 @@ import {
   updateDraftSaleReturnPlan as updateDraftSaleReturnPlanAction,
   voidSaleReturnPlan as voidSaleReturnPlanAction,
 } from "./return-actions";
+import { applySaleCorrection as applySaleCorrectionService, reviewSaleCorrection as reviewSaleCorrectionService } from "@/lib/sale-correction-management";
+import { collectionAreaIdentity, normalizeCollectionArea } from "@/lib/collection-area";
 
 export async function createDraftSaleReturnPlan(input: Parameters<typeof createDraftSaleReturnPlanAction>[0]) { return createDraftSaleReturnPlanAction(input); }
 export async function updateDraftSaleReturnPlan(input: Parameters<typeof updateDraftSaleReturnPlanAction>[0]) { return updateDraftSaleReturnPlanAction(input); }
@@ -66,15 +69,21 @@ export async function updateSaleMetadata(
         return await prisma.$transaction(
           async (tx) => {
             await acquireSaleLifecycleLock(tx, validated.data.id);
+            if (validated.data.billNumber) {
+              await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtext('sale-normalized-bill'), hashtext(${validated.data.billNumber.trim()}))`;
+            }
             const existing = await tx.sale.findUnique({
               where: { id: validated.data.id },
               select: {
                 id: true,
                 status: true,
+                billNumber: true,
                 notes: true,
                 salesEmployeeId: true,
                 updatedAt: true,
                 salesEmployee: { select: { fullName: true } },
+                customer: { select: { area: true, guarantorDetails: true } },
+                customerSnapshot: { select: { id: true, area: true, guarantorDetails: true } },
               },
             });
             if (!existing) {
@@ -108,6 +117,13 @@ export async function updateSaleMetadata(
               };
             }
 
+            if ((validated.data.salesEmployeeId || null) !== existing.salesEmployeeId) {
+              return {
+                success: false,
+                error: "Salesperson changes require a financial correction that reconciles commission entitlement. This change was not applied.",
+              };
+            }
+
             let nextEmployee: { id: string; fullName: string } | null = null;
             if (validated.data.salesEmployeeId) {
               nextEmployee =
@@ -134,11 +150,56 @@ export async function updateSaleMetadata(
 
             const nextNotes = validated.data.notes || null;
             const nextEmployeeId = nextEmployee?.id ?? null;
-            if (!hasSaleMetadataChanged(existing, {
+            const nextBillNumber = validated.data.billNumber ?? existing.billNumber;
+            const storedArea = existing.customerSnapshot
+              ? existing.customerSnapshot.area
+              : existing.customer.area;
+            const requestedArea = validated.data.collectionArea !== undefined
+              ? normalizeCollectionArea(validated.data.collectionArea) || null
+              : storedArea;
+            const nextArea = storedArea && requestedArea &&
+                collectionAreaIdentity(storedArea) === collectionAreaIdentity(requestedArea)
+              ? storedArea
+              : requestedArea;
+            const nextGuarantor = validated.data.guarantorDetails !== undefined
+              ? validated.data.guarantorDetails || null
+              : existing.customerSnapshot
+                ? existing.customerSnapshot.guarantorDetails
+                : existing.customer.guarantorDetails;
+            const currentMetadata = {
+              billNumber: existing.billNumber,
+              collectionArea: storedArea,
+              guarantorDetails: existing.customerSnapshot
+                ? existing.customerSnapshot.guarantorDetails
+                : existing.customer.guarantorDetails,
+              notes: existing.notes,
+              salesEmployeeId: existing.salesEmployeeId,
+            };
+            const nextMetadata = {
+              billNumber: nextBillNumber,
+              collectionArea: nextArea,
+              guarantorDetails: nextGuarantor,
               notes: nextNotes,
               salesEmployeeId: nextEmployeeId,
-            })) {
+            };
+            const correctionChanged = hasSaleMetadataCorrection(currentMetadata, nextMetadata);
+            if (correctionChanged && (validated.data.correctionReason?.trim().length ?? 0) < 5) {
+              return { success: false, error: "Enter a correction reason of at least 5 characters." };
+            }
+            if (correctionChanged && !existing.customerSnapshot &&
+                (currentMetadata.collectionArea !== nextArea || currentMetadata.guarantorDetails !== nextGuarantor)) {
+              return { success: false, error: "Sale-time customer details are unavailable for safe editing. Do not overwrite the current customer profile." };
+            }
+            if (!hasSaleMetadataChanged(currentMetadata, nextMetadata)) {
               return { success: true, changed: false };
+            }
+
+            if (nextBillNumber !== existing.billNumber) {
+              const duplicate = await tx.sale.findFirst({
+                where: { id: { not: existing.id }, billNumber: nextBillNumber },
+                select: { id: true },
+              });
+              if (duplicate) return { success: false, error: "That bill number is already registered." };
             }
 
             const updated = await tx.sale.updateMany({
@@ -148,6 +209,7 @@ export async function updateSaleMetadata(
                 status: { in: ["ACTIVE", "PAID"] },
               },
               data: {
+                billNumber: nextBillNumber,
                 notes: nextNotes,
                 salesEmployeeId: nextEmployeeId,
               },
@@ -160,25 +222,47 @@ export async function updateSaleMetadata(
               };
             }
 
+            if (existing.customerSnapshot &&
+                (currentMetadata.collectionArea !== nextArea || currentMetadata.guarantorDetails !== nextGuarantor)) {
+              await tx.saleCustomerSnapshot.update({
+                where: { id: existing.customerSnapshot.id },
+                data: { area: nextArea, guarantorDetails: nextGuarantor },
+              });
+            }
+            if (nextArea && currentMetadata.collectionArea !== nextArea) {
+              const normalizedArea = collectionAreaIdentity(nextArea);
+              await tx.collectionArea.upsert({
+                where: { normalizedName: normalizedArea },
+                create: { name: nextArea, normalizedName: normalizedArea },
+                update: {},
+              });
+            }
+
             await tx.auditLog.create({
               data: {
                 userId: authorization.actorId,
                 action: "SALE_UPDATED",
                 entityType: "Sale",
                 entityId: existing.id,
-                reason:
-                  authorization.actorId === authorization.approvedById
-                    ? "Sale metadata updated by administrator"
-                    : "Sale metadata updated with administrator authorization",
+                reason: validated.data.correctionReason || (authorization.actorId === authorization.approvedById
+                  ? "Sale metadata updated by administrator"
+                  : "Sale metadata updated with administrator authorization"),
                 beforeData: {
+                  billNumber: existing.billNumber,
                   notes: existing.notes,
                   salesEmployeeId: existing.salesEmployeeId,
                   salesEmployeeName: existing.salesEmployee?.fullName ?? null,
+                  collectionArea: currentMetadata.collectionArea,
+                  guarantorDetails: currentMetadata.guarantorDetails,
                 },
                 afterData: {
+                  billNumber: nextBillNumber,
                   notes: nextNotes,
                   salesEmployeeId: nextEmployeeId,
                   salesEmployeeName: nextEmployee?.fullName ?? null,
+                  collectionArea: nextArea,
+                  guarantorDetails: nextGuarantor,
+                  correctionReason: validated.data.correctionReason || null,
                   approvedByUserId: authorization.approvedById,
                 },
               },
@@ -187,7 +271,7 @@ export async function updateSaleMetadata(
             return { success: true, changed: true };
           },
           {
-            isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+            isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
             maxWait: 5000,
             timeout: 15000,
           },
@@ -202,6 +286,9 @@ export async function updateSaleMetadata(
         ) {
           continue;
         }
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+          return { success: false, error: "That bill number is already registered." };
+        }
         throw error;
       }
     }
@@ -213,6 +300,25 @@ export async function updateSaleMetadata(
     success: false,
     error: "Unable to update the sale. Please try again.",
   };
+}
+
+export async function reviewSaleFinancialCorrection(input: unknown) {
+  const session = await requireUser();
+  if (session.user.role !== "ADMIN") return { success: false as const, error: "Active administrator access is required." };
+  return reviewSaleCorrectionService(session.user.id, input);
+}
+
+export async function applySaleFinancialCorrection(input: unknown, stateDigest: unknown, payloadDigest: unknown) {
+  const session = await requireUser();
+  if (session.user.role !== "ADMIN") return { success: false as const, error: "Active administrator access is required." };
+  const result = await applySaleCorrectionService(session.user.id, input, stateDigest, payloadDigest);
+  if (result.success) {
+    const { revalidatePath } = await import("next/cache");
+    revalidatePath(`/sales/${(input as { saleId?: string })?.saleId ?? ""}`);
+    revalidatePath("/sales");
+    revalidatePath("/collections");
+  }
+  return result;
 }
 
 type CancellationActionResult = {

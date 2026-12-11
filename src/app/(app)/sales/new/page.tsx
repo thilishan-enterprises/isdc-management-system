@@ -101,6 +101,7 @@ async function RegisterSaleContent({ searchParams }: PageProps) {
         },
 
         installments: {
+          where: { scheduleCurrent: true },
           orderBy: {
             installmentNumber: "asc",
           },

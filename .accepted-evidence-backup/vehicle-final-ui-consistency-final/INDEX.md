@@ -1,0 +1,101 @@
+﻿# Vehicle Final UI Consistency Evidence
+
+Contains 89 actual authenticated Chromium screenshots from the accepted production-browser run against disposable PostgreSQL 16. Files were copied from the persistent evidence backup; the Playwright output directory was not used or cleared.
+
+## Screenshot index
+
+- **batch-collection-vehicle-review-desktop.png** — Production browser capture: batch collection vehicle review desktop.
+- **batch-collection-vehicle-success-desktop.png** — Production browser capture: batch collection vehicle success desktop.
+- **details-1440x600-desktop.png** — Production browser capture: details 1440x600 desktop.
+- **details-320-mobile.png** — Production browser capture: details 320 mobile.
+- **details-dark-desktop.png** — Production browser capture: details dark desktop.
+- **details-dark-mobile.png** — Production browser capture: details dark mobile.
+- **directory-deactivate-confirmation-desktop.png** — Production browser capture: directory deactivate confirmation desktop.
+- **directory-deactivate-confirmation-mobile.png** — Production browser capture: directory deactivate confirmation mobile.
+- **directory-desktop.png** — Production browser capture: directory desktop.
+- **directory-filtered-desktop.png** — Production browser capture: directory filtered desktop.
+- **directory-filters-while-selected-desktop.png** — Production browser capture: directory filters while selected desktop.
+- **directory-filters-while-selected-mobile.png** — Production browser capture: directory filters while selected mobile.
+- **directory-mobile.png** — Production browser capture: directory mobile.
+- **directory-multiple-selection-desktop.png** — Production browser capture: directory multiple selection desktop.
+- **directory-multiple-selection-mobile.png** — Production browser capture: directory multiple selection mobile.
+- **directory-page-1-desktop.png** — Production browser capture: directory page 1 desktop.
+- **directory-page-2-desktop.png** — Production browser capture: directory page 2 desktop.
+- **directory-reactivate-context-desktop.png** — Production browser capture: directory reactivate context desktop.
+- **directory-reactivate-context-mobile.png** — Production browser capture: directory reactivate context mobile.
+- **directory-search-desktop.png** — Production browser capture: directory search desktop.
+- **directory-selection-edit-desktop.png** — Production browser capture: directory selection edit desktop.
+- **directory-selection-edit-mobile.png** — Production browser capture: directory selection edit mobile.
+- **directory-selection-page-2-desktop.png** — Production browser capture: directory selection page 2 desktop.
+- **directory-selection-page-2-mobile.png** — Production browser capture: directory selection page 2 mobile.
+- **directory-selection-restored-desktop.png** — Production browser capture: directory selection restored desktop.
+- **directory-selection-restored-mobile.png** — Production browser capture: directory selection restored mobile.
+- **directory-selection-view-desktop.png** — Production browser capture: directory selection view desktop.
+- **directory-selection-view-mobile.png** — Production browser capture: directory selection view mobile.
+- **directory-single-selection-desktop.png** — Production browser capture: directory single selection desktop.
+- **directory-single-selection-mobile.png** — Production browser capture: directory single selection mobile.
+- **driver-assignment-desktop.png** — Production browser capture: driver assignment desktop.
+- **driver-assignment-mobile.png** — Production browser capture: driver assignment mobile.
+- **driver-history-desktop.png** — Production browser capture: driver history desktop.
+- **driver-history-mobile.png** — Production browser capture: driver history mobile.
+- **driver-history-section-desktop.png** — Production browser capture: driver history section desktop.
+- **driver-history-section-mobile.png** — Production browser capture: driver history section mobile.
+- **employee-assignment-multiple-vehicles-desktop.png** — Production browser capture: employee assignment multiple vehicles desktop.
+- **employee-assignment-removal-desktop.png** — Production browser capture: employee assignment removal desktop.
+- **expense-form-desktop.png** — Production browser capture: expense form desktop.
+- **expense-form-mobile.png** — Production browser capture: expense form mobile.
+- **expense-history-desktop.png** — Production browser capture: expense history desktop.
+- **expense-history-mobile.png** — Production browser capture: expense history mobile.
+- **expenses-section-desktop.png** — Production browser capture: expenses section desktop.
+- **expenses-section-mobile.png** — Production browser capture: expenses section mobile.
+- **individual-collection-vehicle-success-desktop.png** — Production browser capture: individual collection vehicle success desktop.
+- **maintenance-calculation-desktop.png** — Production browser capture: maintenance calculation desktop.
+- **maintenance-calculation-mobile.png** — Production browser capture: maintenance calculation mobile.
+- **maintenance-calendar-open-desktop.png** — Production browser capture: maintenance calendar open desktop.
+- **maintenance-calendar-open-mobile.png** — Production browser capture: maintenance calendar open mobile.
+- **maintenance-dialog-short-desktop.png** — Production browser capture: maintenance dialog short desktop.
+- **maintenance-dialog-short-mobile.png** — Production browser capture: maintenance dialog short mobile.
+- **maintenance-history-desktop.png** — Production browser capture: maintenance history desktop.
+- **maintenance-history-mobile.png** — Production browser capture: maintenance history mobile.
+- **maintenance-rescheduled-desktop.png** — Production browser capture: maintenance rescheduled desktop.
+- **maintenance-rescheduled-mobile.png** — Production browser capture: maintenance rescheduled mobile.
+- **maintenance-reschedule-form-desktop.png** — Production browser capture: maintenance reschedule form desktop.
+- **maintenance-reschedule-form-mobile.png** — Production browser capture: maintenance reschedule form mobile.
+- **maintenance-section-desktop.png** — Production browser capture: maintenance section desktop.
+- **maintenance-section-mobile.png** — Production browser capture: maintenance section mobile.
+- **overview-desktop.png** — Production browser capture: overview desktop.
+- **overview-filter-popover-desktop.png** — Production browser capture: overview filter popover desktop.
+- **overview-filter-popover-mobile.png** — Production browser capture: overview filter popover mobile.
+- **overview-horizontal-desktop.png** — Production browser capture: overview horizontal desktop.
+- **overview-horizontal-mobile.png** — Production browser capture: overview horizontal mobile.
+- **overview-inactive-filter-desktop.png** — Production browser capture: overview inactive filter desktop.
+- **overview-inactive-filter-mobile.png** — Production browser capture: overview inactive filter mobile.
+- **overview-mobile.png** — Production browser capture: overview mobile.
+- **overview-month-picker-open-desktop.png** — Production browser capture: overview month picker open desktop.
+- **overview-month-picker-open-mobile.png** — Production browser capture: overview month picker open mobile.
+- **overview-previous-month-desktop.png** — Production browser capture: overview previous month desktop.
+- **overview-previous-month-mobile.png** — Production browser capture: overview previous month mobile.
+- **overview-statistics-hidden-desktop.png** — Production browser capture: overview statistics hidden desktop.
+- **overview-statistics-hidden-mobile.png** — Production browser capture: overview statistics hidden mobile.
+- **reconciled-financial-details-desktop.png** — Production browser capture: reconciled financial details desktop.
+- **reconciled-financial-details-mobile.png** — Production browser capture: reconciled financial details mobile.
+- **reconciled-overview-desktop.png** — Production browser capture: reconciled overview desktop.
+- **reconciled-overview-mobile.png** — Production browser capture: reconciled overview mobile.
+- **register-form-desktop.png** — Production browser capture: register form desktop.
+- **register-form-mobile.png** — Production browser capture: register form mobile.
+- **sale-vehicle-submission-desktop.png** — Production browser capture: sale vehicle submission desktop.
+- **sale-vehicle-submitted-desktop.png** — Production browser capture: sale vehicle submitted desktop.
+- **staff-details-desktop.png** — Production browser capture: staff details desktop.
+- **staff-details-mobile.png** — Production browser capture: staff details mobile.
+- **staff-directory-selection-desktop.png** — Production browser capture: staff directory selection desktop.
+- **staff-directory-selection-mobile.png** — Production browser capture: staff directory selection mobile.
+- **vehicle-details-desktop.png** — Production browser capture: vehicle details desktop.
+- **vehicle-details-mobile.png** — Production browser capture: vehicle details mobile.
+- **vehicle-information-desktop.png** — Production browser capture: vehicle information desktop.
+- **vehicle-information-mobile.png** — Production browser capture: vehicle information mobile.
+
+## Evidence notes
+
+- Screenshots are genuine authenticated browser captures; no mockups or generated images are included.
+- The source run passed its production Chromium suite; its accepted summary is recorded in `docs/vehicle-management.md`.
+- Some popover/dialog screenshots show their captured interaction state. The screenshot helper now disables finite animations for future captures; the unavailable Docker Desktop engine prevented refreshing the evidence in this session.

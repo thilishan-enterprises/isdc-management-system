@@ -88,7 +88,7 @@ test("authorized financial reports show credits and completed settlement evidenc
   await expect(page.getByText(/500\.00/).first()).toBeVisible();
   await expect(page.getByText(/1,500\.00/).first()).toBeVisible();
   await shot("partial-commission-payment");
-  await page.getByText("Record daily payment", { exact: true }).click();
+  await page.getByText("Record daily payment", { exact: true }).filter({ visible: true }).click();
   await page.getByRole("textbox", { name: /^Amount \(LKR\)/ }).fill("750");
   await page.getByRole("button", { name: "Review payment", exact: true }).click();
   await expect(page.getByRole("alertdialog")).toContainText("2026-01-17 · LKR 750.00");

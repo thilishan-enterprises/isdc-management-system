@@ -1,6 +1,6 @@
-import assert from "node:assert/strict";
+﻿import assert from "node:assert/strict";
 import { createHmac, randomUUID } from "node:crypto";
-import { execFile, execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
 import { readFile, unlink, writeFile } from "node:fs/promises";
 import process from "node:process";
@@ -306,6 +306,7 @@ async function verifiedSaleForm(
     monthlyInstallmentAmount = "1000",
     saleDate = "2026-01-15",
     firstInstallmentDate = "2026-02-15",
+    salesEmployeeId = registrationEmployees[0],
   },
 ) {
   saleIdentitySequence += 1;
@@ -348,7 +349,7 @@ async function verifiedSaleForm(
   form.set("additionalMobile", "");
   form.set("area", entered.area);
   form.set("guarantorDetails", entered.guarantorDetails);
-  form.set("salesEmployeeId", registrationEmployees[0]);
+  form.set("salesEmployeeId", salesEmployeeId);
   form.set("notes", "Sales integration test");
   form.set("items", JSON.stringify(items));
   form.set("advancePayment", advancePayment);
@@ -389,11 +390,18 @@ async function main() {
   if (dirty.rowCount && !cleanupCutover) throw new Error("Disposable Phase 4B database is not empty.");
 
   const freshMigrationCheck = process.argv.includes("--verify-fresh-migrations");
+  const currentMigrationSuite = process.argv.includes("--current-migrations");
+  const saleMetadataReview = process.argv.includes("--sale-metadata-review");
+  const registrationReview = process.argv.includes("--sale-registration-review");
+  const employeeReview = process.argv.includes("--employees-review");
+  const usesCurrentMigrations = freshMigrationCheck || currentMigrationSuite || saleMetadataReview || registrationReview || employeeReview || process.argv.includes("--vehicle-review") ||
+    process.argv.includes("--vehicle-dev") || process.env.PHASE4B_FOCUSED === "1";
   if (cleanupCutover) {
     for (const table of ["Customer", "Sale", "Installment", "Payment", "Product", "Employee"]) {
       assert.equal((await db.query(`SELECT count(*) FROM "${table}"`)).rows[0].count, "0");
     }
-  } else if (freshMigrationCheck || process.env.PHASE4B_FOCUSED === "1") {
+  } else if (usesCurrentMigrations) {
+    if (currentMigrationSuite) await migrateWithHistoricalSettlementFixture(db, testUrl.toString());
     const [program, args] = migrationCommand();
     execFileSync(program, args, {
       cwd: process.cwd(),
@@ -404,7 +412,8 @@ async function main() {
   } else {
     await migrateWithHistoricalSettlementFixture(db, testUrl.toString());
   }
-  assert.equal((await db.query(`SELECT count(*)::int AS count FROM "_prisma_migrations" WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL`)).rows[0].count, 38);
+  const expectedMigrationCount = usesCurrentMigrations ? 45 : 42;
+  assert.equal((await db.query(`SELECT count(*)::int AS count FROM "_prisma_migrations" WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL`)).rows[0].count, expectedMigrationCount);
   if (freshMigrationCheck) {
     const { rows: [identity] } = await db.query(`
       SELECT to_regclass('public."RefundMovementAttempt"') IS NOT NULL AS attempts,
@@ -414,7 +423,7 @@ async function main() {
         to_regclass('public."EmployeeAttendance"') IS NOT NULL AS attendance
     `);
     assert.deepEqual(identity, { attempts: true, clearance: true, incidents: true, assignments: true, attendance: true });
-    console.log("PASS fresh PostgreSQL installation of all 38 migrations");
+    console.log(`PASS fresh PostgreSQL installation of all ${expectedMigrationCount} migrations`);
     return;
   }
 
@@ -437,8 +446,8 @@ async function main() {
   await db.query(`INSERT INTO "User" (id,username,"passwordHash",role,"isActive","employeeId","updatedAt") VALUES ($1,$2,$3,'ADMIN',true,NULL,NOW()),($4,$5,$3,'STAFF',true,NULL,NOW()),($6,$7,$3,'STAFF',false,NULL,NOW()),($8,$9,$3,'STAFF',true,$10,NOW())`, [adminId,adminName,passwordHash,staffId,staffName,disabledId,disabledName,disabledEmployeeUserId,disabledEmployeeName,disabledEmployeeId]);
 
   startStage("Next.js test server startup", 90_000);
-  const registrationReview = process.argv.includes("--sale-registration-review");
   const registrationDev = registrationReview && process.argv.includes("--sale-registration-dev");
+  const saleCorrectionDev = saleMetadataReview && process.argv.includes("--sale-correction-dev");
   const collectionsReview = process.argv.includes("--collections-review");
   const collectionsDev = collectionsReview && process.argv.includes("--collections-dev");
   const deferredInventory = process.argv.includes("--deferred-inventory-review");
@@ -447,9 +456,9 @@ async function main() {
   const inventorySafety = process.argv.includes("--inventory-safety");
   const returnInventorySafety = process.argv.includes("--return-inventory-safety");
   const inventoryDev = inventoryReview && process.argv.includes("--inventory-dev");
-  const employeeReview = process.argv.includes("--employees-review");
   const employeeDev = employeeReview && process.argv.includes("--employees-dev");
-  const devReview = registrationDev || collectionsDev || inventoryDev || employeeDev;
+  const vehicleDevReview = process.argv.includes("--vehicle-dev");
+  const devReview = registrationDev || collectionsDev || inventoryDev || employeeDev || vehicleDevReview || saleCorrectionDev;
   const startProgram = process.execPath;
   function startNext(mode) {
     const args = ["node_modules/next/dist/bin/next", mode, "-H", "127.0.0.1", "-p", String(port)];
@@ -502,7 +511,7 @@ async function main() {
     }
   }
   if (devReview) {
-    const configPath = "tsconfig.isolated-returns-review.json";
+    const configPath = `tsconfig.isolated-returns-review-${randomUUID()}.json`;
     await writeFile(configPath, await readFile("tsconfig.json"), { flag: "wx" });
     testTsconfig = configPath;
   }
@@ -526,6 +535,7 @@ async function main() {
   const adminLogin = await signIn(adminName, password);
   assert.ok([302, 303].includes(adminLogin.response.status));
   const adminSession = await session(adminLogin.jar);
+  const manifest = devReview ? null : await actionManifest();
   assert.equal(adminSession.user.id, adminId);
   assert.equal(adminSession.user.role, "ADMIN");
   const staffLogin = await signIn(staffName, password);
@@ -534,7 +544,891 @@ async function main() {
   assert.equal((await signIn(disabledName, password)).jar.values.has("authjs.session-token"), false);
   assert.equal((await signIn(disabledEmployeeName, password)).jar.values.has("authjs.session-token"), false);
 
-  const manifest = devReview ? null : await actionManifest();
+  if (saleMetadataReview) {
+    startStage("Sale metadata correction, audit evidence, authorization, stale state and concurrent bill uniqueness", 240_000);
+    const fixtureProduct = unique("metadata-product");
+    const replacementFixtureProduct = unique("metadata-replacement-product");
+    await db.query(`INSERT INTO "Product" (id,name,price,"salesCommission","stockQuantity","stockInitialized","knownInventoryCost","inventoryCostKnown","isActive","createdAt","updatedAt")
+      VALUES ($1,'Metadata fixture product',100,5,0,true,0,true,true,NOW(),NOW())`, [fixtureProduct]);
+    await db.query(`INSERT INTO "Product" (id,name,price,"salesCommission","stockQuantity","stockInitialized","knownInventoryCost","inventoryCostKnown","isActive","createdAt","updatedAt")
+      VALUES ($1,'Metadata replacement product',110,5,0,false,0,false,true,NOW(),NOW())`, [replacementFixtureProduct]);
+    if (saleCorrectionDev) {
+      const commandId = unique("replacement-opening-command");
+      const eventKey = unique("replacement-opening-event");
+      await db.query("SET session_replication_role=replica");
+      try {
+        await db.query(`INSERT INTO "InventoryCommand"(id,"actorId",key,digest,kind,result)
+          VALUES ($1,$2,$3,repeat('a',64),'STOCK_INITIALIZATION',$4::jsonb)`,
+        [commandId, adminId, randomUUID(), JSON.stringify({ fixture: "attested opening stock for browser acceptance" })]);
+        await db.query(`UPDATE "Product" SET "stockQuantity"=5,"stockInitialized"=true,"knownInventoryCost"=500,
+          "inventoryCostKnown"=true,"updatedAt"=NOW() WHERE id=$1`, [replacementFixtureProduct]);
+        await db.query(`INSERT INTO "InventoryMovement"(id,"productId","productNameSnapshot",type,direction,quantity,
+          "previousStock","resultingStock","businessDate","inventoryCommandId","costBasis","movementCost",
+          "previousKnownCost","resultingKnownCost","previousCostKnown","resultingCostKnown","actorUserId",reason,"originatingEventKey")
+          VALUES ($1,$2,'Metadata replacement product','OPENING_STOCK','IN',5,0,5,'2026-10-15',$3,'OPENING',500,0,500,true,true,$4,
+          'Attested fixture opening stock for browser acceptance',$5)`, [unique("replacement-opening-movement"), replacementFixtureProduct,
+          commandId, adminId, eventKey]);
+      } finally {
+        await db.query("SET session_replication_role=origin");
+      }
+    } else {
+      const replacementVersion = (await db.query(`SELECT "updatedAt" FROM "Product" WHERE id=$1`, [replacementFixtureProduct])).rows[0].updatedAt;
+      const replacementStock = await callAction(manifest, "src/app/(app)/products/actions.ts", "saveInventory", [{
+        kind: "STOCK_INITIALIZATION", key: randomUUID(), productId: replacementFixtureProduct, variantId: null,
+        quantity: "5", unitCost: "100.00", version: replacementVersion.toISOString(), day: "2026-10-15",
+        reason: "Attested opening stock and cost for replacement browser acceptance",
+      }], adminLogin.jar);
+      assert.equal(replacementStock.value.success, true, replacementStock.value.error);
+    }
+    async function createMetadataSale(billNumber, withPayment = false, options = {}) {
+      const quantity = options.quantity ?? 2;
+      const unitPrice = options.unitPrice ?? 100;
+      const amount = options.amount ?? quantity * unitPrice;
+      const saleId = unique("metadata-sale");
+      const customerId = unique("metadata-customer");
+      const itemId = unique("metadata-item");
+      const snapshotId = unique("metadata-snapshot");
+      const installmentId = unique("metadata-installment");
+      const mobile = `077${String(process.pid).slice(-3)}${String(sequence).padStart(4, "0")}`;
+      const customerName = `Metadata Test Customer ${billNumber}`;
+      await db.query(`INSERT INTO "Customer" (id,"fullName",nic,mobile,address,area,"guarantorDetails","createdAt","updatedAt")
+        VALUES ($1,$2,$3,$4,'Current customer address','Current profile area','Current profile guarantor',NOW(),NOW())`,
+        [customerId, customerName, unique("metadata-nic"), mobile]);
+      await db.query("BEGIN");
+      await db.query(`INSERT INTO "Sale" (id,"billNumber","customerId","salesEmployeeId","totalAmount","advancePayment",notes,status,"createdAt","updatedAt")
+        VALUES ($1,$2,$3,$4,$5,0,'Original sale note','ACTIVE','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`,
+        [saleId, billNumber, customerId, registrationEmployees[0], amount]);
+      await db.query(`INSERT INTO "SaleItem" (id,"saleId","productId","productName",quantity,"unitPrice","lineTotal","stockDeducted")
+        VALUES ($1,$2,$3,'Metadata fixture product',$4,$5,$6,false)`, [itemId, saleId, fixtureProduct, quantity, unitPrice, amount]);
+      await db.query(`INSERT INTO "EmployeeCommissionSource" (id,"employeeId","saleItemId","businessDate","productName",quantity,"unitCommission",amount)
+        VALUES ($1,$2,$3,CURRENT_DATE,'Metadata fixture product',$4,5,$5)`, [`${saleId}-commission`, registrationEmployees[0], itemId, quantity, quantity * 5]);
+      await db.query(`INSERT INTO "SaleCustomerSnapshot" (id,"saleId","fullName",nic,mobile,address,area,"guarantorDetails")
+        VALUES ($1,$2,'Sale-time customer','META-SNAPSHOT-NIC','0771111000','Sale-time address','Original sale area','Original sale guarantor')`, [snapshotId, saleId]);
+      await db.query(`INSERT INTO "Installment" (id,"saleId","installmentNumber","dueDate","scheduledAmount","createdAt","updatedAt")
+        VALUES ($1,$2,1,'2026-02-01',$3,NOW(),NOW())`, [installmentId, saleId, amount]);
+      await db.query("COMMIT");
+      let paymentId = null;
+      let allocationId = null;
+      if (withPayment) {
+        const batchId = unique("metadata-batch");
+        paymentId = unique("metadata-payment");
+        allocationId = unique("metadata-allocation");
+        await db.query(`INSERT INTO "CollectionBatch" (id,"collectionDate","enteredByUserId",kind,"requestKey","requestDigest")
+          VALUES ($1,'2026-01-15',$2,'INDIVIDUAL',$3,repeat('0',64))`, [batchId, adminId, randomUUID()]);
+        await db.query(`INSERT INTO "Payment" (id,"saleId","collectionBatchId","collectedById",amount,"paymentDate","commissionAmount","createdAt","updatedAt")
+          VALUES ($1,$2,$3,$4,5,'2026-01-15',0.50,NOW(),NOW())`, [paymentId, saleId, batchId, registrationEmployees[0]]);
+        await db.query(`INSERT INTO "PaymentAllocation" (id,"paymentId","installmentId",amount) VALUES ($1,$2,$3,5)`, [allocationId, paymentId, installmentId]);
+      }
+      if (saleCorrectionDev) await db.query(`UPDATE "SaleCustomerSnapshot" SET area='South route',"guarantorDetails"='Updated sale-time guarantor' WHERE "saleId"=$1`, [saleId]);
+      return { saleId, customerId, customerName, itemId, installmentId, paymentId, allocationId };
+    }
+    const primary = await createMetadataSale(saleCorrectionDev ? "7123" : "7101", true);
+    const customerSummarySales = [
+      { status: "ACTIVE", total: "500.00", advance: "50.00" },
+      { status: "PAID", total: "400.00", advance: "100.00" },
+      { status: "CANCELLED", total: "300.00", advance: "50.00" },
+      { status: "WRITTEN_OFF", total: "200.00", advance: "25.00" },
+    ];
+    const protectedSales = {};
+    for (const summarySale of customerSummarySales) {
+      const protectedSaleId = unique("customer-summary-sale");
+      await db.query(`INSERT INTO "Sale" (id,"billNumber","customerId","totalAmount","advancePayment",status,"createdAt","updatedAt")
+        VALUES ($1,$2,$3,$4,$5,$6,NOW(),NOW())`, [protectedSaleId, unique("customer-summary-bill"),
+        primary.customerId, summarySale.total, summarySale.advance, summarySale.status]);
+      protectedSales[summarySale.status] = protectedSaleId;
+    }
+    const exportSaleId = unique("replacement-export-sale");
+    const exportSaleBill = unique("replacement-export-bill");
+    const exportReplacementProduct = unique("replacement-export-product");
+    const exportBrandProduct = unique("replacement-export-brand-product");
+    const exportAddedProduct = unique("replacement-export-added-product");
+    const exportOldBrand = unique("replacement-export-old-brand");
+    const exportNewBrand = unique("replacement-export-new-brand");
+    const exportNewBrandName = unique("CSV Corrected Brand");
+    const exportOldVariant = unique("replacement-export-old-variant");
+    const exportNewVariant = unique("replacement-export-new-variant");
+    await db.query(`INSERT INTO "Brand" (id,name,"updatedAt") VALUES ($1,$2,NOW()),($3,$4,NOW())`,
+      [exportOldBrand, unique("CSV Previous Brand"), exportNewBrand, exportNewBrandName]);
+    await db.query(`INSERT INTO "Product" (id,name,price,"stockQuantity","updatedAt") VALUES
+      ($1,'CSV Replacement Product',110,0,NOW()),($2,'CSV Brand Replacement Product',100,0,NOW()),($3,'CSV Added Product',100,0,NOW())`,
+    [exportReplacementProduct, exportBrandProduct, exportAddedProduct]);
+    await db.query(`INSERT INTO "ProductBrand" (id,"productId","brandId",price,"stockQuantity","updatedAt") VALUES
+      ($1,$3,$2,50,0,NOW()),($4,$3,$5,100,0,NOW())`,
+    [exportOldVariant, exportOldBrand, exportBrandProduct, exportNewVariant, exportNewBrand]);
+    await db.query(`INSERT INTO "Sale" (id,"billNumber","customerId","saleDate","totalAmount","advancePayment",status,"createdAt","updatedAt")
+      VALUES ($1,$2,$3,'2026-10-15',420,50,'ACTIVE',NOW(),NOW())`, [exportSaleId, exportSaleBill, primary.customerId]);
+    await db.query("SET session_replication_role=replica");
+    try {
+      await db.query(`INSERT INTO "SaleItem" (id,"saleId","productId","productBrandId","productName",quantity,"unitPrice","lineTotal",effective)
+        VALUES ($1,$2,$3,NULL,'Original Product',1,50,50,false),($4,$2,$5,$6,'CSV Brand Replacement Product',2,50,100,false),
+          ($7,$2,$3,NULL,'Removed Product',3,100,300,false),($8,$2,$9,NULL,'CSV Replacement Product',2,110,220,true),
+          ($10,$2,$5,$11,'CSV Brand Replacement Product',1,100,100,true),($12,$2,$13,NULL,'CSV Added Product',1,100,100,true)`,
+      [unique("replacement-export-inactive-original"), exportSaleId, fixtureProduct, unique("replacement-export-inactive-brand"),
+        exportBrandProduct, exportOldVariant, unique("replacement-export-inactive-removed"), unique("replacement-export-effective-replacement"),
+        exportReplacementProduct, unique("replacement-export-effective-brand"), exportNewVariant, unique("replacement-export-effective-added"),
+        exportAddedProduct]);
+      await db.query(`INSERT INTO "Installment" (id,"saleId","installmentNumber","dueDate","scheduledAmount","createdAt","updatedAt")
+        VALUES ($1,$2,1,'2027-01-15',370,NOW(),NOW())`, [unique("replacement-export-installment"), exportSaleId]);
+    } finally {
+      await db.query("SET session_replication_role=origin");
+    }
+    let mobileSale;
+    let mobileBill;
+    let mobileProductId;
+    if (saleCorrectionDev) {
+      mobileSale = await createMetadataSale("7125", false, { quantity: 1, unitPrice: 1000 });
+      mobileBill = "7125";
+    } else {
+      mobileProductId = unique("metadata-mobile-product");
+      await db.query(`INSERT INTO "Product" (id,name,price,"salesCommission","stockQuantity","stockInitialized","knownInventoryCost","inventoryCostKnown","isActive","createdAt","updatedAt")
+        VALUES ($1,'Mobile correction fixture product',1000,5,0,false,0,false,true,NOW(),NOW())`, [mobileProductId]);
+      const { rows: [mobileProductVersion] } = await db.query(`SELECT "updatedAt" FROM "Product" WHERE id=$1`, [mobileProductId]);
+      const mobileStock = await callAction(manifest, "src/app/(app)/products/actions.ts", "saveInventory", [{
+        kind: "STOCK_INITIALIZATION", key: randomUUID(), productId: mobileProductId, variantId: null, quantity: "2", unitCost: "100.00",
+        version: mobileProductVersion.updatedAt.toISOString(), day: "2026-10-15", reason: "Attested opening stock and cost for mobile correction acceptance",
+      }], adminLogin.jar);
+      assert.equal(mobileStock.value.success, true, mobileStock.value.error);
+      const mobileSaleForm = await verifiedSaleForm(manifest, staffLogin.jar, {
+        saleDate: "2026-10-15", firstInstallmentDate: "2027-01-15", monthlyInstallmentAmount: "1000.00",
+        salesEmployeeId: registrationEmployees[0], items: [{ productId: mobileProductId, productBrandId: null, quantity: 1, unitPrice: "1000.00" }],
+      });
+      const mobileSaleRegistration = await callAction(manifest, "src/app/(app)/sales/actions.ts", "createSaleRegistration",
+        [{}, mobileSaleForm.form], staffLogin.jar);
+      assert.ok(mobileSaleRegistration.response.headers.get("x-action-redirect"), mobileSaleRegistration.value?.error);
+      const { rows: [registeredMobileSale] } = await db.query(`SELECT id FROM "Sale" WHERE "billNumber"=$1`, [mobileSaleForm.billNumber]);
+      assert.ok(registeredMobileSale);
+      mobileSale = registeredMobileSale;
+      mobileBill = mobileSaleForm.billNumber;
+    }
+    if (!saleCorrectionDev) {
+      const denialDraft = { saleId: primary.saleId, requestKey: randomUUID(), reason: "STAFF authorization denial test",
+        expectedUpdatedAt: (await db.query(`SELECT "updatedAt" FROM "Sale" WHERE id=$1`, [primary.saleId])).rows[0].updatedAt.toISOString(),
+        salesEmployeeId: registrationEmployees[1], inventoryRecordingErrorConfirmed: false,
+        lines: [{ saleItemId: primary.itemId, productId: fixtureProduct, productBrandId: null, quantity: 2, unitPrice: "100.00" }],
+        monthlyAmount: "100.00", firstDueDate: "2026-02-01" };
+      const reviewDenied = await callAction(manifest, "src/app/(app)/sales/management-actions.ts", "reviewSaleFinancialCorrection", [denialDraft], staffLogin.jar);
+      const applyDenied = await callAction(manifest, "src/app/(app)/sales/management-actions.ts", "applySaleFinancialCorrection", [denialDraft, "0".repeat(64), "1".repeat(64)], staffLogin.jar);
+      assert.deepEqual(reviewDenied.value, { success: false, error: "Active administrator access is required." });
+      assert.deepEqual(applyDenied.value, { success: false, error: "Active administrator access is required." });
+      assert.equal((await db.query(`SELECT count(*)::int AS n FROM "SaleCorrection" WHERE "saleId"=$1`, [primary.saleId])).rows[0].n, 0);
+      process.stdout.write("PASS direct STAFF financial correction review/apply requests denied; no correction persisted\n");
+    }
+    if (!saleCorrectionDev) {
+    await createMetadataSale("7102");
+    const concurrentA = await createMetadataSale("7103");
+    const concurrentB = await createMetadataSale("7104");
+    const readVersion = async saleId => (await db.query(`SELECT "updatedAt" FROM "Sale" WHERE id=$1`, [saleId])).rows[0].updatedAt.toISOString();
+    const updateMetadata = async (saleId, data, jar = adminLogin.jar) => callAction(manifest,
+      "src/app/(app)/sales/management-actions.ts", "updateSaleMetadata", [{
+        id: saleId, originalUpdatedAt: await readVersion(saleId), notes: "Original sale note",
+        salesEmployeeId: registrationEmployees[0], ...data,
+      }], jar);
+    const initialVersion = await readVersion(primary.saleId);
+    const corrected = await callAction(manifest, "src/app/(app)/sales/management-actions.ts", "updateSaleMetadata", [{
+      id: primary.saleId, originalUpdatedAt: initialVersion, notes: "Updated sale note", salesEmployeeId: registrationEmployees[0],
+      billNumber: "7123", collectionArea: "  South   route  ", guarantorDetails: "  Updated sale-time guarantor  ",
+      correctionReason: "Corrected from the signed sale document",
+    }], adminLogin.jar);
+    assert.deepEqual(corrected.value, { success: true, changed: true });
+    const persisted = await db.query(`SELECT s.id,s."billNumber",s."customerId",s.notes,cs.area,cs."guarantorDetails",
+      c.area AS "profileArea",c."guarantorDetails" AS "profileGuarantor",
+      (SELECT count(*)::int FROM "Payment" p WHERE p."saleId"=s.id) AS "paymentCount",
+      (SELECT count(*)::int FROM "PaymentAllocation" a JOIN "Payment" p ON p.id=a."paymentId" WHERE p."saleId"=s.id) AS "allocationCount",
+      (SELECT count(*)::int FROM "SaleItem" i WHERE i."saleId"=s.id) AS "itemCount",
+      (SELECT count(*)::int FROM "Installment" i WHERE i."saleId"=s.id) AS "installmentCount"
+      FROM "Sale" s JOIN "SaleCustomerSnapshot" cs ON cs."saleId"=s.id JOIN "Customer" c ON c.id=s."customerId" WHERE s.id=$1`, [primary.saleId]);
+    assert.deepEqual(persisted.rows[0], { id: primary.saleId, billNumber: "7123", customerId: primary.customerId,
+      notes: "Updated sale note", area: "South route", guarantorDetails: "Updated sale-time guarantor",
+      profileArea: "Current profile area", profileGuarantor: "Current profile guarantor",
+      paymentCount: 1, allocationCount: 1, itemCount: 1, installmentCount: 1 });
+    assert.equal((await db.query(`SELECT count(*)::int AS n FROM "CollectionArea" WHERE "normalizedName"='south route'`)).rows[0].n, 1);
+    const beforeAfter = (await db.query(`SELECT reason,"beforeData","afterData" FROM "AuditLog" WHERE action='SALE_UPDATED' AND "entityId"=$1 ORDER BY "createdAt" DESC LIMIT 1`, [primary.saleId])).rows[0];
+    assert.equal(beforeAfter.reason, "Corrected from the signed sale document");
+    assert.equal(beforeAfter.beforeData.billNumber, "7101");
+    assert.equal(beforeAfter.afterData.billNumber, "7123");
+    assert.equal(beforeAfter.beforeData.collectionArea, "Original sale area");
+    assert.equal(beforeAfter.afterData.collectionArea, "South route");
+
+    const missingReason = await updateMetadata(primary.saleId, { billNumber: "7124", collectionArea: "South route", guarantorDetails: "Updated sale-time guarantor" });
+    assert.equal(missingReason.value.success, false);
+    assert.match(missingReason.value.error, /reason/i);
+    const duplicateBill = await updateMetadata(primary.saleId, { billNumber: "7102", collectionArea: "South route", guarantorDetails: "Updated sale-time guarantor", correctionReason: "Duplicate test correction" });
+    assert.equal(duplicateBill.value.success, false);
+    assert.match(duplicateBill.value.error, /already registered/i);
+    const unauthorizedStaff = await updateMetadata(primary.saleId, { billNumber: "7124", collectionArea: "South route", guarantorDetails: "Updated sale-time guarantor", correctionReason: "STAFF must not change this" }, staffLogin.jar);
+    assert.equal(unauthorizedStaff.value.success, false);
+    assert.match(unauthorizedStaff.value.error, /administrator authorization/i);
+    const stale = await callAction(manifest, "src/app/(app)/sales/management-actions.ts", "updateSaleMetadata", [{
+      id: primary.saleId, originalUpdatedAt: initialVersion, notes: "Stale note", salesEmployeeId: registrationEmployees[0],
+      billNumber: "7124", collectionArea: "South route", guarantorDetails: "Updated sale-time guarantor", correctionReason: "Stale bill correction",
+    }], adminLogin.jar);
+    assert.equal(stale.value.success, false);
+    assert.match(stale.value.error, /modified by another user/i);
+    const concurrentResults = await Promise.all([
+      updateMetadata(concurrentA.saleId, { billNumber: "7299", collectionArea: "Original sale area", guarantorDetails: "Original sale guarantor", correctionReason: "Concurrent bill test A" }),
+      updateMetadata(concurrentB.saleId, { billNumber: "7299", collectionArea: "Original sale area", guarantorDetails: "Original sale guarantor", correctionReason: "Concurrent bill test B" }),
+    ]);
+    assert.equal(concurrentResults.filter(result => result.value.success).length, 1);
+    assert.equal(concurrentResults.filter(result => !result.value.success && /already registered/i.test(result.value.error ?? "")).length, 1);
+    assert.equal((await db.query(`SELECT count(*)::int AS n FROM "Sale" WHERE "billNumber"='7299'`)).rows[0].n, 1);
+    assert.equal((await db.query(`SELECT id,"customerId" FROM "Sale" WHERE id=$1`, [primary.saleId])).rows[0].customerId, primary.customerId);
+    process.stdout.write("PASS audited Sale bill/area/guarantor metadata, snapshot isolation, payment/allocation preservation, duplicate/stale/authorization and concurrent uniqueness checks\n");
+    }
+
+    const { rows: [dashboardBase] } = await db.query(`SELECT COALESCE(sum(s."totalAmount"-s."advancePayment"-COALESCE(p.total,0)),0)::text AS outstanding
+      FROM "Sale" s LEFT JOIN (SELECT "saleId",sum(amount) AS total FROM "Payment" WHERE status='POSTED' GROUP BY "saleId") p ON p."saleId"=s.id
+      WHERE s.status='ACTIVE'`);
+    const dashboardCurrency = value => `LKR ${new Intl.NumberFormat("en-LK", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)}`;
+    const browserFixture = { saleId: primary.saleId, mobileSaleId: mobileSale.saleId ?? mobileSale.id, mobileBill,
+      customerFinancialSummary: { customerId: primary.customerId, customerName: primary.customerName,
+        totalSales: "1850.00", activeSales: "1250.00", totalReceived: "280.00", outstanding: "1145.00",
+        exportBill: exportSaleBill, exportedBrand: exportNewBrandName },
+      currentBill: "7124", correctedSalesperson: "Registration Employee B", mobileSalesperson: "Registration Employee A",
+      replacementProduct: "Metadata replacement product",
+      protectedSales,
+      evidenceEnvironment: saleCorrectionDev ? "development" : "production",
+      dashboardOutstanding: {
+        desktop: dashboardCurrency(Number(dashboardBase.outstanding) + 130),
+        // Playwright reuses the same disposable database for both projects, so mobile follows the desktop correction.
+        mobile: dashboardCurrency(Number(dashboardBase.outstanding) + 230),
+      }, mobileProductId };
+    execFileSync(process.execPath, ["node_modules/@playwright/test/cli.js", "test", "sale-metadata.spec.ts", "--output", `test-results/sale-correction-acceptance/${saleCorrectionDev ? "development" : "production"}`], {
+      env: { ...process.env, RETURNS_E2E_ORIGIN: origin, RETURNS_E2E_ADMIN: adminName, RETURNS_E2E_STAFF: staffName,
+        RETURNS_E2E_PASSWORD: password, SALE_METADATA_E2E: JSON.stringify(browserFixture),
+        PLAYWRIGHT_HTML_OUTPUT_DIR: `playwright-report/sale-correction-acceptance/${saleCorrectionDev ? "development" : "production"}` },
+      stdio: "inherit", timeout: 175_000,
+    });
+    const customerSummaryPersisted = (await db.query(`WITH posted AS (
+        SELECT "saleId",sum(amount) AS amount FROM "Payment" WHERE status='POSTED' GROUP BY "saleId"
+      ) SELECT count(*)::int AS "totalSalesCount",
+        coalesce(sum(s."totalAmount") FILTER (WHERE s.status<>'CANCELLED'),0)::text AS "totalSales",
+        count(*) FILTER (WHERE s.status='ACTIVE')::int AS "activeSalesCount",
+        coalesce(sum(s."totalAmount") FILTER (WHERE s.status='ACTIVE'),0)::text AS "activeSales",
+        coalesce(sum(s."advancePayment"+coalesce(p.amount,0)),0)::text AS "totalReceived",
+        coalesce(sum(s."totalAmount"-s."advancePayment"-coalesce(p.amount,0)) FILTER (WHERE s.status='ACTIVE'),0)::text AS outstanding
+      FROM "Sale" s LEFT JOIN posted p ON p."saleId"=s.id WHERE s."customerId"=$1`, [primary.customerId])).rows[0];
+    assert.deepEqual(customerSummaryPersisted, { totalSalesCount: 6, totalSales: "1850.00", activeSalesCount: 3,
+      activeSales: "1250.00", totalReceived: "280.00", outstanding: "1145.00" });
+    const browserAfter = (await db.query(`SELECT s."billNumber",cs.area,cs."guarantorDetails" FROM "Sale" s JOIN "SaleCustomerSnapshot" cs ON cs."saleId"=s.id WHERE s.id=$1`, [primary.saleId])).rows[0];
+    assert.deepEqual(browserAfter, { billNumber: "7124", area: "Browser route", guarantorDetails: "Updated sale-time guarantor" });
+    const browserCorrection = (await db.query(`SELECT s."salesEmployeeId",s."totalAmount"::text AS total,s.status,
+      (SELECT sum("scheduledAmount")::text FROM "Installment" WHERE "saleId"=s.id AND "scheduleCurrent") AS schedule_total,
+      (SELECT min("dueDate")::date::text FROM "Installment" WHERE "saleId"=s.id AND "scheduleCurrent") AS first_due,
+      (SELECT count(*)::int FROM "EmployeeCommissionSource" WHERE "saleItemId"=$2) AS sources,
+      (SELECT amount::text FROM "EmployeeCommissionSource" WHERE "saleItemId"=$2 AND "employeeId"=$3) AS corrected_entitlement,
+      (SELECT count(*)::int FROM "SaleCorrection" WHERE "saleId"=s.id) AS corrections FROM "Sale" s WHERE s.id=$1`,
+    [primary.saleId, primary.itemId, registrationEmployees[1]])).rows[0];
+    assert.deepEqual(browserCorrection, { salesEmployeeId: registrationEmployees[1], total: "330.00", status: "ACTIVE",
+      schedule_total: "325.00", first_due: "2027-01-15", sources: 2, corrected_entitlement: "10.00", corrections: 2 });
+    const replacementPersisted = (await db.query(`SELECT i."productId",i."productName",i.quantity,i."unitPrice"::text AS "unitPrice",
+      i."lineTotal"::text AS "lineTotal",i.effective,i."stockDeducted",p."stockQuantity",
+      (SELECT count(*)::int FROM "InventoryMovement" m WHERE m."saleId"=i."saleId" AND m."saleItemId"=i.id
+        AND m."correctionId" IS NOT NULL AND m.type='SALE_CORRECTION' AND m.direction='OUT') AS correction_issues,
+      (SELECT count(*)::int FROM "SaleItem" old WHERE old."saleId"=i."saleId" AND NOT old.effective) AS inactive_lines
+      FROM "SaleItem" i JOIN "Product" p ON p.id=i."productId"
+      WHERE i."saleId"=$1 AND i.effective`, [primary.saleId])).rows;
+    assert.deepEqual(replacementPersisted, [{ productId: replacementFixtureProduct, productName: "Metadata replacement product",
+      quantity: 3, unitPrice: "110.00", lineTotal: "330.00", effective: true, stockDeducted: true,
+      stockQuantity: 2, correction_issues: 1, inactive_lines: 1 }]);
+    const mobileSaleCorrection = (await db.query(`SELECT s."totalAmount"::text AS total,s.status,s."salesEmployeeId",
+      (SELECT sum("scheduledAmount")::text FROM "Installment" WHERE "saleId"=s.id AND "scheduleCurrent") AS schedule_total,
+      (SELECT min("dueDate")::date::text FROM "Installment" WHERE "saleId"=s.id AND "scheduleCurrent") AS first_due,
+      (SELECT count(*)::int FROM "SaleCorrection" WHERE "saleId"=s.id) AS corrections,
+      (SELECT count(*)::int FROM "InventoryMovement" WHERE "saleId"=s.id) AS movements,
+      (SELECT count(*)::int FROM "EmployeeCommissionSource" WHERE "saleItemId" IN (SELECT id FROM "SaleItem" WHERE "saleId"=s.id)) AS sources,
+      (SELECT sum(amount)::text FROM "EmployeeCommissionSource" WHERE "saleItemId" IN (SELECT id FROM "SaleItem" WHERE "saleId"=s.id)) AS entitlement
+      FROM "Sale" s WHERE s.id=$1`, [mobileSale.saleId ?? mobileSale.id])).rows[0];
+    assert.deepEqual(mobileSaleCorrection, { total: "1100.00", status: "ACTIVE", salesEmployeeId: registrationEmployees[0],
+      schedule_total: "1100.00", first_due: "2027-01-15", corrections: 1,
+      movements: saleCorrectionDev ? 0 : 1, sources: 1, entitlement: "5.00" });
+    process.stdout.write("PASS mobile browser correction posted price and schedule changes with persisted total and unchanged inventory history\n");
+    if (!saleCorrectionDev) {
+      const staffSaleDetails = await callAction(manifest, "src/app/(app)/sales/actions.ts", "getRecentSaleDetails", [primary.saleId], staffLogin.jar);
+      assert.equal(staffSaleDetails.value.success, true);
+      assert.equal(staffSaleDetails.value.sale.corrections.length, 0);
+      assert.equal(staffSaleDetails.value.sale.items.some(item => Object.hasOwn(item, "recordedCost") || Object.hasOwn(item, "originalGrossProfit")), false);
+      process.stdout.write("PASS direct STAFF sale-details request omits correction history and restricted cost evidence\n");
+    }
+    process.stdout.write("PASS authenticated browser Financial Sale Correction changed salesperson with persisted source history and entitlement\n");
+    assert.equal(pgOverlapWarnings, 0);
+    assert.equal(reactKeyWarnings, 0);
+    finishStages();
+    return;
+  }
+
+  if (vehicleDevReview) {
+    const vehicleId = unique("vehicle-dev-ui");
+    const registration = `DEV-${unique("plate")}`;
+    await db.query('INSERT INTO "Vehicle" (id,name,"registrationNumber","registrationNormalized","vehicleType","isActive",version,"createdAt","updatedAt") VALUES ($1,$2,$3,$4,\'Van\',true,0,NOW(),NOW())', [vehicleId, "Vehicle Development Review", registration, registration.replace(/\s/g, "").toUpperCase()]);
+    const secondVehicleId = unique("vehicle-dev-selection");
+    const secondRegistration = `DEV-${unique("plate")}`;
+    await db.query('INSERT INTO "Vehicle" (id,name,"registrationNumber","registrationNormalized","vehicleType","isActive",version,"createdAt","updatedAt") VALUES ($1,$2,$3,$4,\'Car\',true,0,NOW(),NOW())', [secondVehicleId, "Vehicle Development Selection", secondRegistration, secondRegistration.replace(/\s/g, "").toUpperCase()]);
+    const browserEnv = {
+      ...process.env,
+      RETURNS_E2E_ORIGIN: origin,
+      VEHICLE_EVIDENCE_DIR: ".accepted-evidence-backup/vehicle-final-ui-consistency/development-build-verified",
+      PLAYWRIGHT_HTML_OUTPUT_DIR: "playwright-report/vehicle-final-ui-consistency/development-build-verified",
+      RETURNS_E2E_VEHICLE_ADMIN: adminName,
+      RETURNS_E2E_VEHICLE_STAFF: staffName,
+      RETURNS_E2E_VEHICLE_PASSWORD: password,
+      RETURNS_E2E_VEHICLE_DEV_ID: vehicleId,
+      TEST_DATABASE_URL: testUrl.toString(),
+    };
+    const browser = spawnSync(process.execPath, ["node_modules/@playwright/test/cli.js", "test", "tests/e2e/vehicle-management-dev.spec.ts", "--output", ".vehicle-final-ui-consistency-test-output/development-build-verified"], {
+      cwd: process.cwd(), env: browserEnv, stdio: "inherit", timeout: 240_000, windowsHide: true,
+    });
+    if (browser.error) throw browser.error;
+    assert.equal(browser.status, 0, "Vehicle Turbopack development browser workflows failed.");
+    console.log("PASS isolated Turbopack Vehicle browser workflows against disposable PostgreSQL");
+    finishStages();
+    return;
+  }
+
+  if (process.argv.includes("--vehicle-review")) {
+    startStage("Vehicle authenticated database integration and concurrency acceptance");
+    assert.ok(manifest, "Vehicle action acceptance requires the production server action manifest.");
+    const vehicleAction = async (name, form, jar = adminLogin.jar) =>
+      (await callAction(manifest, "src/app/(app)/vehicles/actions.ts", name, [form], jar)).value;
+    const vehicleForm = (values) => {
+      const form = new FormData();
+      for (const [key, value] of Object.entries(values)) form.set(key, String(value));
+      return form;
+    };
+    const registration = (name, registrationNumber, extras = {}) => vehicleForm({
+      name, registrationNumber, vehicleType: "", notes: "", lastMaintenanceDate: "", nextMaintenanceDate: "", ...extras,
+    });
+    const created = await vehicleAction("registerVehicle", registration("Vehicle Acceptance A", `VHA-${unique("plate")}`));
+    assert.equal(created.success, true, JSON.stringify(created));
+    const vehicleId = created.id;
+    const initial = (await db.query('SELECT id,name,"registrationNumber","registrationNormalized","lastMaintenanceDate","nextMaintenanceDate",version FROM "Vehicle" WHERE id=$1', [vehicleId])).rows[0];
+    assert.equal(initial.id, vehicleId);
+    assert.equal(initial.lastMaintenanceDate, null);
+    assert.equal(initial.nextMaintenanceDate, null);
+    const registrationCollision = await vehicleAction("registerVehicle", registration("Collision", initial.registrationNumber.toLowerCase().replace(/-/g, " - ")), staffLogin.jar);
+    assert.equal(registrationCollision.success, false);
+    assert.match(registrationCollision.error, /registration number is already in use/i);
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM "Vehicle" WHERE "registrationNormalized"=$1', [initial.registrationNormalized])).rows[0].n, 1);
+    const racingRegistration = `VHR-${unique("race")}`;
+    const registrationRace = await Promise.all([
+      vehicleAction("registerVehicle", registration("Concurrent Vehicle A", racingRegistration)),
+      vehicleAction("registerVehicle", registration("Concurrent Vehicle B", racingRegistration), staffLogin.jar),
+    ]);
+    assert.equal(registrationRace.filter(result => result.success).length, 1, JSON.stringify(registrationRace.map(({ success, error }) => ({ success, error }))));
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM "Vehicle" WHERE "registrationNormalized"=$1', [racingRegistration.toUpperCase().replace(/\s/g, "")])).rows[0].n, 1);
+
+    const opening = await vehicleAction("registerVehicle", registration("Vehicle Acceptance Opening", `VHB-${unique("plate")}`, {
+      lastMaintenanceDate: "2026-10-15", nextMaintenanceDate: "2027-01-15",
+    }), staffLogin.jar);
+    assert.equal(opening.success, true, JSON.stringify(opening));
+    const openingRow = (await db.query('SELECT "lastMaintenanceDate","nextMaintenanceDate" FROM "Vehicle" WHERE id=$1', [opening.id])).rows[0];
+    assert.equal(openingRow.lastMaintenanceDate.toISOString().slice(0, 10), "2026-10-15");
+    assert.equal(openingRow.nextMaintenanceDate.toISOString().slice(0, 10), "2027-01-15");
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM "VehicleMaintenance" WHERE "vehicleId"=$1', [opening.id])).rows[0].n, 0);
+
+    const edited = await vehicleAction("updateVehicle", vehicleForm({ id: vehicleId, name: "Vehicle Acceptance A Edited", registrationNumber: initial.registrationNumber, vehicleType: "Van", notes: "identity test", version: initial.version }));
+    assert.equal(edited.success, true, JSON.stringify(edited));
+    assert.equal((await db.query('SELECT id,name,"registrationNumber",version FROM "Vehicle" WHERE id=$1', [vehicleId])).rows[0].id, vehicleId);
+    const afterEdit = (await db.query('SELECT version FROM "Vehicle" WHERE id=$1', [vehicleId])).rows[0].version;
+
+    const driverEmployeeId = registrationEmployees[0];
+    await db.query('INSERT INTO "EmployeeEmploymentPeriod" (id,"employeeId","startsOn") VALUES ($1,$2,\'2020-01-01\') ON CONFLICT ("employeeId","startsOn") DO NOTHING', [unique("employment"), driverEmployeeId]);
+    await db.query(`INSERT INTO "EmployeeCommissionSettings" (id,"collectionRate","driverDailyAmount","automaticSettlement",version,"updatedAt")
+      VALUES (1,10.00,2050.00,false,0,NOW()) ON CONFLICT (id) DO UPDATE SET "driverDailyAmount"=EXCLUDED."driverDailyAmount"`);
+
+    const maintenanceKey = randomUUID();
+    const maintenance = vehicleForm({ vehicleId: opening.id, maintenanceDate: "2026-11-15", description: "Three month service", cost: "18500.00", scheduleMode: "interval", intervalMonths: "3", manualNextDate: "", requestKey: maintenanceKey });
+    const maintenanceResult = await vehicleAction("recordMaintenance", maintenance);
+    assert.equal(maintenanceResult.success, true, JSON.stringify(maintenanceResult));
+    assert.equal((await vehicleAction("recordMaintenance", maintenance)).replayed, true);
+    const changedReplay = vehicleForm({ vehicleId: opening.id, maintenanceDate: "2026-11-15", description: "Three month service", cost: "18501.00", scheduleMode: "interval", intervalMonths: "3", manualNextDate: "", requestKey: maintenanceKey });
+    assert.equal((await vehicleAction("recordMaintenance", changedReplay)).success, false);
+    const maintenanceRows = await db.query('SELECT id,cost::text,"scheduledNextDate"::text FROM "VehicleMaintenance" WHERE "vehicleId"=$1', [opening.id]);
+    assert.equal(maintenanceRows.rows.length, 1);
+    assert.deepEqual(maintenanceRows.rows[0], { id: maintenanceRows.rows[0].id, cost: "18500.00", scheduledNextDate: "2027-02-15" });
+    assert.equal((await db.query('SELECT "nextMaintenanceDate"::text FROM "Vehicle" WHERE id=$1', [opening.id])).rows[0].nextMaintenanceDate, "2027-02-15");
+
+    const unknownKey = randomUUID();
+    assert.equal((await vehicleAction("recordMaintenance", vehicleForm({ vehicleId: opening.id, maintenanceDate: "2026-11-20", description: "Unknown invoice", cost: "", scheduleMode: "none", intervalMonths: "", manualNextDate: "", requestKey: unknownKey }))).success, true);
+    const zeroKey = randomUUID();
+    assert.equal((await vehicleAction("recordMaintenance", vehicleForm({ vehicleId: opening.id, maintenanceDate: "2026-11-21", description: "Known zero", cost: "0.00", scheduleMode: "manual", intervalMonths: "", manualNextDate: "2027-04-30", requestKey: zeroKey }))).success, true);
+    for (const [key, cost, date] of [[randomUUID(), "-1.00", "2026-11-22"], [randomUUID(), "20.00", "2027-01-01"]]) {
+      const rejected = await vehicleAction("recordMaintenance", vehicleForm({ vehicleId: opening.id, maintenanceDate: date, description: "Rejected", cost, scheduleMode: "none", intervalMonths: "", manualNextDate: "", requestKey: key }));
+      assert.equal(rejected.success, false);
+    }
+    const olderKey = randomUUID();
+    assert.equal((await vehicleAction("recordMaintenance", vehicleForm({ vehicleId: opening.id, maintenanceDate: "2026-10-31", description: "Older correction", cost: "", scheduleMode: "none", intervalMonths: "", manualNextDate: "", requestKey: olderKey }))).success, true);
+    assert.equal((await db.query(`SELECT to_char("lastMaintenanceDate",'YYYY-MM-DD') AS "lastMaintenanceDate", "nextMaintenanceDate"::text FROM "Vehicle" WHERE id=$1`, [opening.id])).rows[0].lastMaintenanceDate, "2026-11-21");
+    const scheduleCountBefore = (await db.query('SELECT count(*)::int AS n FROM "VehicleMaintenanceSchedule" WHERE "vehicleId"=$1', [opening.id])).rows[0].n;
+    const currentVersion = (await db.query('SELECT version FROM "Vehicle" WHERE id=$1', [opening.id])).rows[0].version;
+    assert.equal((await vehicleAction("rescheduleMaintenance", vehicleForm({ vehicleId: opening.id, nextDate: "2027-05-31", reason: "Reviewed manual schedule", version: currentVersion }))).success, true);
+    const staleSchedule = await vehicleAction("rescheduleMaintenance", vehicleForm({ vehicleId: opening.id, nextDate: "2027-06-30", reason: "Stale schedule attempt", version: currentVersion }));
+    assert.equal(staleSchedule.success, false);
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM "VehicleMaintenanceSchedule" WHERE "vehicleId"=$1', [opening.id])).rows[0].n, scheduleCountBefore + 1);
+    const racedVersion = (await db.query('SELECT version FROM "Vehicle" WHERE id=$1', [opening.id])).rows[0].version;
+    const raceScheduleCount = (await db.query('SELECT count(*)::int AS n FROM "VehicleMaintenanceSchedule" WHERE "vehicleId"=$1', [opening.id])).rows[0].n;
+    const scheduleRace = await Promise.all([
+      vehicleAction("rescheduleMaintenance", vehicleForm({ vehicleId: opening.id, nextDate: "2027-06-30", reason: "Concurrent schedule A", version: racedVersion })),
+      vehicleAction("rescheduleMaintenance", vehicleForm({ vehicleId: opening.id, nextDate: "2027-07-31", reason: "Concurrent schedule B", version: racedVersion }), staffLogin.jar),
+    ]);
+    assert.equal(scheduleRace.filter(result => result.success).length, 1);
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM "VehicleMaintenanceSchedule" WHERE "vehicleId"=$1', [opening.id])).rows[0].n, raceScheduleCount + 1);
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM "VehicleMaintenance" WHERE "vehicleId"=$1', [opening.id])).rows[0].n, 4);
+
+    const openingStateBeforeInjectedFailure = (await db.query(`SELECT "lastMaintenanceDate"::text,"nextMaintenanceDate"::text,version FROM "Vehicle" WHERE id=$1`, [opening.id])).rows[0];
+    const openingMaintenanceBeforeInjectedFailure = (await db.query('SELECT count(*)::int AS n FROM "VehicleMaintenance" WHERE "vehicleId"=$1', [opening.id])).rows[0].n;
+    await db.query(`CREATE FUNCTION vehicle_acceptance_reject_schedule() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'Vehicle acceptance injected schedule failure'; END $$;
+      CREATE TRIGGER vehicle_acceptance_reject_schedule BEFORE INSERT ON "VehicleMaintenanceSchedule"
+      FOR EACH ROW EXECUTE FUNCTION vehicle_acceptance_reject_schedule()`);
+    const failedMaintenanceKey = randomUUID();
+    try {
+      const failedMaintenance = await vehicleAction("recordMaintenance", vehicleForm({ vehicleId: opening.id, maintenanceDate: "2026-11-23", description: "Injected rollback service",
+        cost: "900.00", scheduleMode: "interval", intervalMonths: "3", manualNextDate: "", requestKey: failedMaintenanceKey }));
+      assert.equal(failedMaintenance.success, false);
+      assert.equal((await db.query('SELECT count(*)::int AS n FROM "VehicleMaintenance" WHERE "vehicleId"=$1', [opening.id])).rows[0].n, openingMaintenanceBeforeInjectedFailure);
+      assert.deepEqual((await db.query(`SELECT "lastMaintenanceDate"::text,"nextMaintenanceDate"::text,version FROM "Vehicle" WHERE id=$1`, [opening.id])).rows[0], openingStateBeforeInjectedFailure);
+    } finally {
+      await db.query('DROP TRIGGER vehicle_acceptance_reject_schedule ON "VehicleMaintenanceSchedule"; DROP FUNCTION vehicle_acceptance_reject_schedule()');
+    }
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM "VehicleMaintenance" WHERE "vehicleId"=$1 AND cost IS NULL', [opening.id])).rows[0].n, 2);
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM "VehicleMaintenance" WHERE "vehicleId"=$1 AND cost=0', [opening.id])).rows[0].n, 1);
+
+    const fuelKey = randomUUID();
+    const fuelForm = vehicleForm({ vehicleId, expenseDate: "2026-11-30", type: "FUEL", amount: "5000.00", description: "Integration fuel", notes: "", requestKey: fuelKey });
+    assert.equal((await vehicleAction("recordVehicleExpense", fuelForm)).success, true);
+    const expenseCountBeforeInjectedFailure = (await db.query('SELECT count(*)::int AS n FROM "VehicleExpense" WHERE "vehicleId"=$1', [vehicleId])).rows[0].n;
+    await db.query(`CREATE FUNCTION vehicle_acceptance_reject_expense() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'Vehicle acceptance injected expense failure'; END $$;
+      CREATE TRIGGER vehicle_acceptance_reject_expense BEFORE INSERT ON "VehicleExpense"
+      FOR EACH ROW EXECUTE FUNCTION vehicle_acceptance_reject_expense()`);
+    try {
+      const failedExpense = await vehicleAction("recordVehicleExpense", vehicleForm({ vehicleId, expenseDate: "2026-11-30", type: "OTHER", amount: "75.00",
+        description: "Injected rollback expense", notes: "", requestKey: randomUUID() }));
+      assert.equal(failedExpense.success, false);
+      assert.equal((await db.query('SELECT count(*)::int AS n FROM "VehicleExpense" WHERE "vehicleId"=$1', [vehicleId])).rows[0].n, expenseCountBeforeInjectedFailure);
+    } finally {
+      await db.query('DROP TRIGGER vehicle_acceptance_reject_expense ON "VehicleExpense"; DROP FUNCTION vehicle_acceptance_reject_expense()');
+    }
+    const duplicateExpense = await vehicleAction("recordVehicleExpense", fuelForm);
+    assert.equal(duplicateExpense.success, false);
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM "VehicleExpense" WHERE "vehicleId"=$1', [vehicleId])).rows[0].n, 1);
+
+    const associationDate = "2026-11-15";
+    const assignments = await Promise.all([
+      vehicleAction("assignVehicleDriver", { vehicleId, employeeId: driverEmployeeId, day: associationDate }),
+      vehicleAction("assignVehicleDriver", { vehicleId, employeeId: driverEmployeeId, day: associationDate }, staffLogin.jar),
+    ]);
+    assert.ok(assignments.some(result => result.success), JSON.stringify(assignments));
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM "VehicleDriverDay" WHERE "vehicleId"=$1 AND "employeeId"=$2 AND day=$3', [vehicleId, driverEmployeeId, associationDate])).rows[0].n, 1);
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM "EmployeeDriverDay" WHERE "employeeId"=$1 AND day=$2 AND assigned', [driverEmployeeId, associationDate])).rows[0].n, 1);
+    const inactive = await vehicleAction("changeVehicleStatus", vehicleForm({ id: vehicleId, version: afterEdit, active: false, reason: "Vehicle acceptance deactivation" }));
+    assert.equal(inactive.success, true, JSON.stringify(inactive));
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM "VehicleDriverDay" WHERE "vehicleId"=$1 AND "employeeId"=$2 AND day=$3 AND "isActive"', [vehicleId, driverEmployeeId, associationDate])).rows[0].n, 1, "Deactivation must retain committed historical assignment evidence");
+    const deactivationDayEligible = await callAction(manifest, "src/app/(app)/vehicles/actions.ts", "searchVehicleOptions", ["", "2026-12-08", driverEmployeeId], staffLogin.jar);
+    assert.equal(deactivationDayEligible.value.some(option => option.value === vehicleId), true, "Historical records through the deactivation date remain eligible");
+    const excluded = await callAction(manifest, "src/app/(app)/vehicles/actions.ts", "searchVehicleOptions", ["", "2026-12-09", driverEmployeeId], staffLogin.jar);
+    assert.equal(excluded.value.some(option => option.value === vehicleId), false);
+    const historyEligible = await callAction(manifest, "src/app/(app)/vehicles/actions.ts", "searchVehicleOptions", ["", "2026-11-30", driverEmployeeId], staffLogin.jar);
+    assert.equal(historyEligible.value.some(option => option.value === vehicleId), true);
+    const reactivated = await vehicleAction("changeVehicleStatus", vehicleForm({ id: vehicleId, version: afterEdit + 1, active: true, reason: "Vehicle acceptance reactivation" }), staffLogin.jar);
+    assert.equal(reactivated.success, true, JSON.stringify(reactivated));
+    const inactiveVehicle = await vehicleAction("registerVehicle", registration("Vehicle Acceptance Inactive", `VHI-${unique("plate")}`));
+    assert.equal(inactiveVehicle.success, true, JSON.stringify(inactiveVehicle));
+    const inactiveState = (await db.query('SELECT version FROM "Vehicle" WHERE id=$1', [inactiveVehicle.id])).rows[0];
+    assert.equal((await vehicleAction("changeVehicleStatus", vehicleForm({ id: inactiveVehicle.id, version: inactiveState.version, active: false, reason: "Inactive assignment ordering" }))).success, true);
+    const inactiveAssignment = await vehicleAction("assignVehicleDriver", { vehicleId: inactiveVehicle.id, employeeId: driverEmployeeId, day: "2026-12-09" });
+    assert.equal(inactiveAssignment.success, false, "A new assignment after deactivation must be rejected");
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM "VehicleDriverDay" WHERE "vehicleId"=$1 AND day=\'2026-12-09\'', [inactiveVehicle.id])).rows[0].n, 0);
+    const raceVehicle = await vehicleAction("registerVehicle", registration("Vehicle Acceptance Deactivation Race", `VHR-${unique("plate")}`));
+    assert.equal(raceVehicle.success, true, JSON.stringify(raceVehicle));
+    const todayForRace = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Colombo" }).format(new Date());
+    const nextRaceDayDate = new Date(`${todayForRace}T00:00:00.000Z`); nextRaceDayDate.setUTCDate(nextRaceDayDate.getUTCDate() + 1);
+    const nextRaceDay = nextRaceDayDate.toISOString().slice(0, 10);
+    const raceVersion = (await db.query('SELECT version FROM "Vehicle" WHERE id=$1', [raceVehicle.id])).rows[0].version;
+    const [raceAssignment, raceDeactivation] = await Promise.all([
+      vehicleAction("assignVehicleDriver", { vehicleId: raceVehicle.id, employeeId: driverEmployeeId, day: nextRaceDay }),
+      vehicleAction("changeVehicleStatus", vehicleForm({ id: raceVehicle.id, version: raceVersion, active: false, reason: "Concurrent deactivation ordering" })),
+    ]);
+    if (!raceDeactivation.success) {
+      const retryVersion = (await db.query('SELECT version FROM "Vehicle" WHERE id=$1', [raceVehicle.id])).rows[0].version;
+      const retried = await vehicleAction("changeVehicleStatus", vehicleForm({ id: raceVehicle.id, version: retryVersion, active: false, reason: "Complete concurrent deactivation ordering" }));
+      assert.equal(retried.success, true, JSON.stringify(retried));
+    }
+    const racePersisted = await db.query('SELECT v."isActive",(SELECT count(*)::int FROM "VehicleDriverDay" d WHERE d."vehicleId"=v.id AND d."employeeId"=$2 AND d.day=$3 AND d."isActive") AS associations FROM "Vehicle" v WHERE v.id=$1', [raceVehicle.id, driverEmployeeId, nextRaceDay]);
+    assert.equal(racePersisted.rows[0].isActive, false);
+    assert.equal(racePersisted.rows[0].associations, raceAssignment.success ? 1 : 0, "Concurrent ordering must commit the assignment entirely before deactivation or reject it without partial evidence");
+    console.log(`PASS concurrent Vehicle deactivation versus new assignment resolved as ${raceAssignment.success ? "assignment-first with preserved evidence" : "deactivation-first with assignment rejected"}`);
+    const anonymousVehicle = await callAction(manifest, "src/app/(app)/vehicles/actions.ts", "registerVehicle", [registration("Anonymous", `VH-${unique("anon")}`)], new CookieJar());
+    assert.notEqual(anonymousVehicle.value?.success, true);
+
+    await db.query('INSERT INTO "EmployeeEmploymentPeriod" (id,"employeeId","startsOn") VALUES ($1,$2,\'2020-01-01\') ON CONFLICT ("employeeId","startsOn") DO NOTHING', [unique("employment"), registrationEmployees[1]]);
+    const secondVehicle = await vehicleAction("registerVehicle", registration("Vehicle Acceptance B", `VHC-${unique("plate")}`));
+    assert.equal(secondVehicle.success, true, JSON.stringify(secondVehicle));
+    const otherVehicles = [];
+    for (let index = 0; index < 4; index += 1) {
+      const result = await vehicleAction("registerVehicle", registration(`Vehicle Acceptance Extra ${index + 1}`, `VHX-${unique("plate")}`), staffLogin.jar);
+      assert.equal(result.success, true, JSON.stringify(result));
+      otherVehicles.push(result.id);
+    }
+    const manualAndPosting = await Promise.all([
+      vehicleAction("assignVehicleDriver", { vehicleId: secondVehicle.id, employeeId: driverEmployeeId, day: associationDate }),
+      vehicleAction("assignVehicleDriver", { vehicleId, employeeId: registrationEmployees[1], day: associationDate }, staffLogin.jar),
+    ]);
+    assert.ok(manualAndPosting.every(result => result.success), JSON.stringify(manualAndPosting));
+    const driverEvidence = await db.query(`SELECT count(*)::int AS associations,
+      count(DISTINCT "employeeId")::int AS employees, count(DISTINCT "vehicleId")::int AS vehicles
+      FROM "VehicleDriverDay" WHERE day=$1 AND "isActive"`, [associationDate]);
+    assert.deepEqual(driverEvidence.rows[0], { associations: 3, employees: 2, vehicles: 2 });
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM "EmployeeDriverDay" WHERE day=$1 AND assigned', [associationDate])).rows[0].n, 2);
+    assert.deepEqual((await db.query('SELECT "employeeId",amount::text FROM "EmployeeDriverDay" WHERE day=$1 AND assigned ORDER BY "employeeId"', [associationDate])).rows,
+      [{ employeeId: registrationEmployees[0], amount: "2050.00" }, { employeeId: registrationEmployees[1], amount: "2050.00" }]);
+
+    const financeProductId = unique("vehicle-finance-product");
+    const financeProductName = "Vehicle Acceptance Financial Product";
+    await db.query(`INSERT INTO "Product" (id,name,price,"stockQuantity","stockInitialized","salesCommission","updatedAt")
+      VALUES ($1,$2,1000,100,true,20,NOW())`, [financeProductId, financeProductName]);
+    const priorStock = (await db.query('SELECT "stockQuantity" FROM "Product" WHERE id=$1', [financeProductId])).rows[0].stockQuantity;
+    const saleIds = [];
+    async function postVehicleSale(billNumber, quantity, saleDay = associationDate) {
+      const fixture = await verifiedSaleForm(manifest, staffLogin.jar, {
+        billNumber, saleDate: saleDay, firstInstallmentDate: "2026-12-15",
+        monthlyInstallmentAmount: String(quantity * 1000),
+        items: [{ productId: financeProductId, productBrandId: null, quantity, unitPrice: "1000" }],
+      });
+      fixture.form.set("driverDecision", "assign");
+      fixture.form.set("vehicleId", vehicleId);
+      const posted = await callAction(manifest, "src/app/(app)/sales/actions.ts", "createSaleRegistration", [{}, fixture.form], staffLogin.jar);
+      assert.ok(posted.response.headers.get("x-action-redirect"), posted.value?.error);
+      const { rows: [sale] } = await db.query('SELECT id,"totalAmount"::text FROM "Sale" WHERE "billNumber"=$1', [billNumber]);
+      assert.ok(sale, `Sale ${billNumber} was not persisted.`);
+      saleIds.push(sale.id);
+      return sale.id;
+    }
+    for (let index = 0; index < 5; index += 1) await postVehicleSale(String(9700 + index), index === 0 ? 20 : 1);
+    const fiveSaleEvidence = await db.query(`SELECT count(DISTINCT s.id)::int AS sales,
+      count(DISTINCT vdd.id)::int AS "vehicleDays", count(DISTINCT edd."employeeId")::int AS "driverDuties",
+      count(DISTINCT ecs.id)::int AS "salesCommissionSources", sum(ecs.amount)::text AS "salesCommission"
+      FROM "Sale" s JOIN "VehicleDriverSource" vds ON vds."sourceType"='SALES' AND vds."sourceId"=s.id
+      JOIN "VehicleDriverDay" vdd ON vdd.id=vds."vehicleDayId"
+      JOIN "EmployeeDriverDay" edd ON edd."employeeId"=vdd."employeeId" AND edd.day=vdd.day
+      LEFT JOIN "SaleItem" si ON si."saleId"=s.id LEFT JOIN "EmployeeCommissionSource" ecs ON ecs."saleItemId"=si.id
+      WHERE s.id=ANY($1::text[]) AND vdd."vehicleId"=$2 AND vdd.day=$3 AND edd.assigned`, [saleIds, vehicleId, associationDate]);
+    assert.deepEqual(fiveSaleEvidence.rows[0], { sales: 5, vehicleDays: 1, driverDuties: 1, salesCommissionSources: 5, salesCommission: "480.00" });
+    assert.equal((await db.query('SELECT "stockQuantity" FROM "Product" WHERE id=$1', [financeProductId])).rows[0].stockQuantity, priorStock - 24);
+
+    const collectionsAction = async (name, args, jar = staffLogin.jar) => (await callAction(manifest, "src/app/(app)/collections/actions.ts", name, args, jar)).value;
+    await db.query('INSERT INTO "EmployeeEmploymentPeriod" (id,"employeeId","startsOn") VALUES ($1,$2,\'2020-01-01\') ON CONFLICT ("employeeId","startsOn") DO NOTHING', [unique("employment"), registrationEmployees[2]]);
+    async function collectionRollback(kind, saleId, day, marker) {
+      const requestKey = randomUUID();
+      const review = await collectionsAction("reviewCollectionBill", [saleId, day]);
+      const command = { requestKey, kind, day, employeeId: registrationEmployees[2], vehicleId,
+        driverDecision: "assign", reviewedSettingsVersion: 0,
+        entries: [{ saleId, amount: "500.00", method: "CASH", notes: marker, revision: review.revision,
+          expense: { amount: "100.00", description: `${marker} fuel`, type: "FUEL", vehicleId } }],
+        ...(kind === "BATCH" ? { sharedExpense: { amount: "50.00", description: `${marker} shared fuel`, type: "FUEL", vehicleId } } : {}) };
+      const before = await db.query(`SELECT s.status,
+        (SELECT count(*)::int FROM "Payment" WHERE "saleId"=$1) AS payments,
+        (SELECT count(*)::int FROM "PaymentAllocation" pa JOIN "Payment" p ON p.id=pa."paymentId" WHERE p."saleId"=$1) AS allocations,
+        (SELECT count(*)::int FROM "CollectionBatch" WHERE "requestKey"=$2) AS batches,
+        (SELECT count(*)::int FROM "EmployeeDriverDay" WHERE "employeeId"=$3 AND day=$4) AS driverDays,
+        (SELECT count(*)::int FROM "VehicleDriverDay" WHERE "employeeId"=$3 AND day=$4) AS vehicleDays
+        FROM "Sale" s WHERE s.id=$1`, [saleId, requestKey, registrationEmployees[2], day]);
+      await db.query(`CREATE FUNCTION vehicle_acceptance_reject_payment() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN IF NEW.notes=${"'"}${marker}${"'"} THEN RAISE EXCEPTION 'Vehicle collection rollback acceptance'; END IF; RETURN NEW; END $$;
+        CREATE TRIGGER vehicle_acceptance_reject_payment BEFORE INSERT ON "Payment"
+        FOR EACH ROW EXECUTE FUNCTION vehicle_acceptance_reject_payment()`);
+      try {
+        const result = await collectionsAction("saveCollections", [command]);
+        assert.equal(result.success, false, JSON.stringify(result));
+      } finally {
+        await db.query('DROP TRIGGER vehicle_acceptance_reject_payment ON "Payment"; DROP FUNCTION vehicle_acceptance_reject_payment()');
+      }
+      const after = await db.query(`SELECT s.status,
+        (SELECT count(*)::int FROM "Payment" WHERE "saleId"=$1) AS payments,
+        (SELECT count(*)::int FROM "PaymentAllocation" pa JOIN "Payment" p ON p.id=pa."paymentId" WHERE p."saleId"=$1) AS allocations,
+        (SELECT count(*)::int FROM "CollectionBatch" WHERE "requestKey"=$2) AS batches,
+        (SELECT count(*)::int FROM "EmployeeDriverDay" WHERE "employeeId"=$3 AND day=$4) AS driverDays,
+        (SELECT count(*)::int FROM "VehicleDriverDay" WHERE "employeeId"=$3 AND day=$4) AS vehicleDays
+        FROM "Sale" s WHERE s.id=$1`, [saleId, requestKey, registrationEmployees[2], day]);
+      assert.deepEqual(after.rows, before.rows, `${kind} Collection rollback left partial posting state`);
+      assert.equal((await db.query('SELECT count(*)::int AS n FROM "EmployeeAssignment" WHERE "employeeId"=$1 AND day=$2 AND "taskTypeId"=\'employee-task-driver\' AND "cancelledAt" IS NULL', [registrationEmployees[2], day])).rows[0].n, 0);
+      assert.equal((await db.query('SELECT count(*)::int AS n FROM "VehicleDriverSource" vds JOIN "VehicleDriverDay" vdd ON vdd.id=vds."vehicleDayId" WHERE vdd."employeeId"=$1 AND vdd.day=$2', [registrationEmployees[2], day])).rows[0].n, 0);
+    }
+    await collectionRollback("INDIVIDUAL", saleIds[2], "2026-11-20", "vehicle-rollback-individual");
+    await collectionRollback("BATCH", saleIds[3], "2026-11-21", "vehicle-rollback-batch");
+    console.log("PASS Individual and Batch Collection injected payment failures rolled back all financial, Driver and Vehicle writes");
+
+    const crossReview = await collectionsAction("reviewCollectionBill", [saleIds[1], associationDate]);
+    const crossCollectionCommand = { requestKey: randomUUID(), kind: "INDIVIDUAL", day: associationDate, employeeId: driverEmployeeId,
+      vehicleId, driverDecision: "assign", reviewedSettingsVersion: 0,
+      entries: [{ saleId: saleIds[1], amount: "500.00", method: "CASH", notes: "Concurrent Sale Collection acceptance", revision: crossReview.revision }] };
+    const crossSaleFixture = await verifiedSaleForm(manifest, staffLogin.jar, { billNumber: "9785", saleDate: associationDate,
+      firstInstallmentDate: "2026-12-15", monthlyInstallmentAmount: "1000", items: [{ productId: financeProductId, productBrandId: null, quantity: 1, unitPrice: "1000" }] });
+    crossSaleFixture.form.set("driverDecision", "assign"); crossSaleFixture.form.set("vehicleId", vehicleId);
+    const [crossSalePost, crossCollectionPost] = await Promise.all([
+      callAction(manifest, "src/app/(app)/sales/actions.ts", "createSaleRegistration", [{}, crossSaleFixture.form], staffLogin.jar),
+      collectionsAction("saveCollections", [crossCollectionCommand]),
+    ]);
+    assert.ok(crossSalePost.response.headers.get("x-action-redirect"), crossSalePost.value?.error);
+    assert.equal(crossCollectionPost.success, true, crossCollectionPost.error);
+    const crossSource = await db.query(`SELECT count(DISTINCT vdd.id)::int AS associations,
+      count(*) FILTER (WHERE vds."sourceType"='SALES')::int AS sales,
+      count(*) FILTER (WHERE vds."sourceType"='COLLECTION')::int AS collections
+      FROM "VehicleDriverDay" vdd LEFT JOIN "VehicleDriverSource" vds ON vds."vehicleDayId"=vdd.id AND vds."isActive"
+      WHERE vdd."employeeId"=$1 AND vdd."vehicleId"=$2 AND vdd.day=$3 AND vdd."isActive"`, [driverEmployeeId, vehicleId, associationDate]);
+    assert.deepEqual(crossSource.rows[0], { associations: 1, sales: 6, collections: 1 });
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM "EmployeeDriverDay" WHERE "employeeId"=$1 AND day=$2 AND assigned AND amount=2050', [driverEmployeeId, associationDate])).rows[0].n, 1);
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM "PaymentAllocation" pa JOIN "Payment" p ON p.id=pa."paymentId" WHERE p."saleId"=$1', [saleIds[1]])).rows[0].n, 1);
+    console.log("PASS concurrent Sale versus Individual Collection posting shared one Driver duty and canonical vehicle association");
+
+    const manualRaceDate = "2026-11-16";
+    const manualRaceFixture = await verifiedSaleForm(manifest, staffLogin.jar, { billNumber: "9786", saleDate: manualRaceDate,
+      firstInstallmentDate: "2026-12-16", salesEmployeeId: registrationEmployees[1], monthlyInstallmentAmount: "1000",
+      items: [{ productId: financeProductId, productBrandId: null, quantity: 1, unitPrice: "1000" }] });
+    manualRaceFixture.form.set("driverDecision", "assign"); manualRaceFixture.form.set("vehicleId", vehicleId);
+    const [manualRaceSale, manualRaceAssignment] = await Promise.all([
+      callAction(manifest, "src/app/(app)/sales/actions.ts", "createSaleRegistration", [{}, manualRaceFixture.form], staffLogin.jar),
+      vehicleAction("assignVehicleDriver", { vehicleId, employeeId: registrationEmployees[1], day: manualRaceDate }, adminLogin.jar),
+    ]);
+    assert.ok(manualRaceSale.response.headers.get("x-action-redirect"), manualRaceSale.value?.error);
+    assert.equal(manualRaceAssignment.success, true, manualRaceAssignment.error);
+    const manualRaceEvidence = await db.query(`SELECT count(DISTINCT vdd.id)::int AS associations,
+      count(*) FILTER (WHERE vds."sourceType"='SALES')::int AS sales,
+      count(*) FILTER (WHERE vds."sourceType"='MANUAL')::int AS manual
+      FROM "VehicleDriverDay" vdd LEFT JOIN "VehicleDriverSource" vds ON vds."vehicleDayId"=vdd.id AND vds."isActive"
+      WHERE vdd."employeeId"=$1 AND vdd."vehicleId"=$2 AND vdd.day=$3 AND vdd."isActive"`, [registrationEmployees[1], vehicleId, manualRaceDate]);
+    assert.deepEqual(manualRaceEvidence.rows[0], { associations: 1, sales: 1, manual: 1 });
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM "EmployeeDriverDay" WHERE "employeeId"=$1 AND day=$2 AND assigned AND amount=2050', [registrationEmployees[1], manualRaceDate])).rows[0].n, 1);
+    console.log("PASS concurrent manual Driver assignment versus Sale posting shared one commission and association");
+
+    const declineDate = "2026-11-17";
+    const declineFixture = await verifiedSaleForm(manifest, staffLogin.jar, { billNumber: "9787", saleDate: declineDate,
+      firstInstallmentDate: "2026-12-17", salesEmployeeId: registrationEmployees[2], monthlyInstallmentAmount: "1000",
+      items: [{ productId: financeProductId, productBrandId: null, quantity: 1, unitPrice: "1000" }] });
+    declineFixture.form.set("driverDecision", "decline"); declineFixture.form.set("vehicleId", vehicleId);
+    const declinedSale = await callAction(manifest, "src/app/(app)/sales/actions.ts", "createSaleRegistration", [{}, declineFixture.form], staffLogin.jar);
+    assert.equal(declinedSale.response.headers.get("x-action-redirect"), null);
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM "Sale" WHERE "billNumber"=\'9787\'')).rows[0].n, 0);
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM "VehicleDriverDay" WHERE "employeeId"=$1 AND "vehicleId"=$2 AND day=$3 AND "isActive"', [registrationEmployees[2], vehicleId, declineDate])).rows[0].n, 0);
+
+    const beforeFailedSaleSources = (await db.query('SELECT count(*)::int AS n FROM "VehicleDriverSource" WHERE "vehicleDayId" IN (SELECT id FROM "VehicleDriverDay" WHERE "vehicleId"=$1 AND "employeeId"=$2 AND day=$3)', [vehicleId, driverEmployeeId, associationDate])).rows[0].n;
+    const failedFixture = await verifiedSaleForm(manifest, staffLogin.jar, { billNumber: "9799", saleDate: associationDate, firstInstallmentDate: "2026-12-15", items: [{ productId: "missing-vehicle-product", productBrandId: null, quantity: 1, unitPrice: "1000" }] });
+    failedFixture.form.set("driverDecision", "assign"); failedFixture.form.set("vehicleId", vehicleId);
+    const failedSale = await callAction(manifest, "src/app/(app)/sales/actions.ts", "createSaleRegistration", [{}, failedFixture.form], staffLogin.jar);
+    assert.equal(failedSale.response.headers.get("x-action-redirect"), null);
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM "Sale" WHERE "billNumber"=\'9799\'')).rows[0].n, 0);
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM "VehicleDriverSource" WHERE "vehicleDayId" IN (SELECT id FROM "VehicleDriverDay" WHERE "vehicleId"=$1 AND "employeeId"=$2 AND day=$3)', [vehicleId, driverEmployeeId, associationDate])).rows[0].n, beforeFailedSaleSources);
+
+    const individualSale = saleIds[0];
+    const individualReview = await collectionsAction("reviewCollectionBill", [individualSale, associationDate]);
+    const individualCommand = { requestKey: randomUUID(), kind: "INDIVIDUAL", day: associationDate, employeeId: driverEmployeeId,
+      vehicleId, driverDecision: "assign", reviewedSettingsVersion: 0,
+      entries: [{ saleId: individualSale, amount: "5000.00", method: "CASH", notes: "Vehicle finance acceptance", revision: individualReview.revision,
+        expense: { amount: "1000.00", description: "Individual fuel expense", type: "FUEL" } }] };
+    const individualResult = await collectionsAction("saveCollections", [individualCommand]);
+    assert.equal(individualResult.success, true, individualResult.error);
+    assert.deepEqual(await collectionsAction("saveCollections", [individualCommand]), individualResult);
+    const individualRows = await db.query(`SELECT p.id AS "paymentId",p.amount::text,p."collectionExpense"::text,p."collectionExpenseVehicleId",
+      p."commissionAmount"::text,p."commissionRate"::text,b.id AS "batchId"
+      FROM "Payment" p JOIN "CollectionBatch" b ON b.id=p."collectionBatchId" WHERE p."saleId"=$1`, [individualSale]);
+    assert.equal(individualRows.rows.length, 1);
+    assert.deepEqual(Object.fromEntries(Object.entries(individualRows.rows[0]).filter(([key]) => key !== "paymentId")), {
+      amount: "5000.00", collectionExpense: "1000.00", collectionExpenseVehicleId: null,
+      commissionAmount: "400.00", commissionRate: "10.00", batchId: individualResult.id,
+    });
+    assert.equal((await collectionsAction("reviewCollectionBill", [individualSale, associationDate])).outstanding, 1500000);
+
+    const attribution = (source, id, version, type, attributedVehicleId, reason, jar = adminLogin.jar) => {
+      const form = vehicleForm({ source, id, version, type, vehicleId: attributedVehicleId, reason });
+      return collectionsAction("correctCollectionExpenseAttribution", [form], jar);
+    };
+    assert.ok(individualRows.rows[0].paymentId);
+    assert.equal((await attribution("PAYMENT", individualRows.rows[0].paymentId, 0, "FUEL", vehicleId, "" )).success, false);
+    assert.equal((await attribution("PAYMENT", individualRows.rows[0].paymentId, 0, "FUEL", vehicleId, "Historical fuel attribution", new CookieJar())).success, false);
+    assert.equal((await attribution("PAYMENT", individualRows.rows[0].paymentId, 0, "FUEL", vehicleId, "Historical fuel attribution", staffLogin.jar)).success, true);
+    assert.equal((await attribution("PAYMENT", individualRows.rows[0].paymentId, 0, "FUEL", vehicleId, "Stale correction")).success, false);
+    assert.equal((await attribution("PAYMENT", individualRows.rows[0].paymentId, 1, "FUEL", "", "Remove erroneous vehicle link")).success, true);
+    const reattached = await attribution("PAYMENT", individualRows.rows[0].paymentId, 2, "FUEL", vehicleId, "Reconcile original fuel source");
+    assert.equal(reattached.success, true);
+    const concurrentAttributions = await Promise.all([
+      attribution("PAYMENT", individualRows.rows[0].paymentId, 3, "FUEL", vehicleId, "Concurrent correction A"),
+      attribution("PAYMENT", individualRows.rows[0].paymentId, 3, "FUEL", vehicleId, "Concurrent correction B", staffLogin.jar),
+    ]);
+    assert.equal(concurrentAttributions.filter(result => result.success).length, 1);
+    const unchangedPayment = await db.query(`SELECT p.amount::text,p."collectionExpense"::text,p."commissionAmount"::text,
+      p."collectionExpenseVehicleId",p."expenseAttributionVersion" FROM "Payment" p WHERE p."collectionBatchId"=$1`, [individualRows.rows[0].batchId]);
+    assert.deepEqual(unchangedPayment.rows, [{ amount: "5000.00", collectionExpense: "1000.00", commissionAmount: "400.00",
+      collectionExpenseVehicleId: vehicleId, expenseAttributionVersion: 4 }]);
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM "AuditLog" WHERE "entityId"=$1 AND action=\'COLLECTION_EXPENSE_ATTRIBUTION_CORRECTED\'', [individualRows.rows[0].paymentId])).rows[0].n, 4);
+
+    const multiPaymentSale = await postVehicleSale("9783", 40, "2026-11-14");
+    const multiPaymentReview = await collectionsAction("reviewCollectionBill", [multiPaymentSale, associationDate]);
+    const multiPaymentCommand = { requestKey: randomUUID(), kind: "MULTI_PAYMENT", day: associationDate,
+      employeeId: driverEmployeeId, reviewedSettingsVersion: 0, entries: [
+        { saleId: multiPaymentSale, amount: "12000.00", method: "CASH", notes: "First grouped payment", revision: multiPaymentReview.revision,
+          day: "2026-11-14", employeeId: driverEmployeeId, driverDecision: "assign", vehicleId,
+          expense: { amount: "1000.00", description: "First payment fuel", type: "FUEL" } },
+        { saleId: multiPaymentSale, amount: "18000.00", method: "BANK_TRANSFER", notes: "Second grouped payment", revision: multiPaymentReview.revision,
+          day: associationDate, employeeId: registrationEmployees[1], driverDecision: "assign", vehicleId: secondVehicle.id,
+          expense: { amount: "2000.00", description: "Second payment fuel", type: "FUEL" } },
+      ] };
+    const multiPaymentResult = await collectionsAction("saveCollections", [multiPaymentCommand]);
+    assert.equal(multiPaymentResult.success, true, multiPaymentResult.error);
+    assert.deepEqual(await collectionsAction("saveCollections", [multiPaymentCommand]), multiPaymentResult);
+    const changedMultiPayment = structuredClone(multiPaymentCommand);
+    changedMultiPayment.entries[0].amount = "12001.00";
+    assert.equal((await collectionsAction("saveCollections", [changedMultiPayment])).success, false);
+    const multiPaymentRows = await db.query(`SELECT p.amount::text,to_char(b."collectionDate" + interval '5 hours 30 minutes','YYYY-MM-DD') AS day,p.method,p."collectedById",p."collectionExpense"::text,
+      p."commissionAmount"::text,p."collectionExpenseType",p."collectionExpenseVehicleId",b."submissionId",b.id AS "batchId"
+      FROM "Payment" p JOIN "CollectionBatch" b ON b.id=p."collectionBatchId" WHERE b."submissionId"=$1 ORDER BY p."amount"`, [multiPaymentResult.id]);
+    assert.deepEqual(multiPaymentRows.rows.map(({ batchId, ...row }) => { assert.ok(batchId); return row; }), [
+      { amount: "12000.00", day: "2026-11-14", method: "CASH", collectedById: driverEmployeeId, collectionExpense: "1000.00",
+        commissionAmount: "1100.00", collectionExpenseType: "FUEL", collectionExpenseVehicleId: null, submissionId: multiPaymentResult.id },
+      { amount: "18000.00", day: associationDate, method: "BANK_TRANSFER", collectedById: registrationEmployees[1], collectionExpense: "2000.00",
+        commissionAmount: "1600.00", collectionExpenseType: "FUEL", collectionExpenseVehicleId: null, submissionId: multiPaymentResult.id },
+    ]);
+    assert.equal(new Set(multiPaymentRows.rows.map(row => row.batchId)).size, 2);
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM "EmployeeCollectionCommission" cc JOIN "CollectionBatch" b ON b.id=cc."batchId" WHERE b."submissionId"=$1', [multiPaymentResult.id])).rows[0].n, 2);
+    assert.deepEqual((await db.query(`SELECT count(*)::int AS payments, sum("collectionExpense")::text AS expenses,
+      (SELECT "status" FROM "Sale" WHERE id=$2) AS status FROM "Payment" WHERE "saleId"=$2 AND "collectionBatchId" IN
+      (SELECT id FROM "CollectionBatch" WHERE "submissionId"=$1)`, [multiPaymentResult.id, multiPaymentSale])).rows[0],
+      { payments: 2, expenses: "3000.00", status: "ACTIVE" });
+    const multiAllocations = await db.query(`SELECT i."installmentNumber",sum(a.amount)::text AS applied FROM "PaymentAllocation" a
+      JOIN "Installment" i ON i.id=a."installmentId" JOIN "Payment" p ON p.id=a."paymentId"
+      WHERE p."collectionBatchId" IN (SELECT id FROM "CollectionBatch" WHERE "submissionId"=$1)
+      GROUP BY i."installmentNumber" ORDER BY i."installmentNumber"`, [multiPaymentResult.id]);
+    assert.deepEqual(multiAllocations.rows, [{ installmentNumber: 1, applied: "30000.00" }]);
+    console.log("PASS multiple payments for one bill: independent dates, collectors, methods, expenses, commissions, sequential allocation, immutable replay, and grouped receipt");
+
+    const batchSaleA = await postVehicleSale("9781", 20);
+    const batchSaleB = await postVehicleSale("9782", 10);
+    const batchReviewA = await collectionsAction("reviewCollectionBill", [batchSaleA, associationDate]);
+    const batchReviewB = await collectionsAction("reviewCollectionBill", [batchSaleB, associationDate]);
+    const batchCommand = { requestKey: randomUUID(), kind: "BATCH", day: associationDate, employeeId: driverEmployeeId,
+      vehicleId: secondVehicle.id, driverDecision: "assign", reviewedSettingsVersion: 0,
+      entries: [
+        { saleId: batchSaleA, amount: "20000.00", method: "CASH", notes: "Batch vehicle finance", revision: batchReviewA.revision,
+          expense: { amount: "1000.00", description: "Individual batch fuel", type: "FUEL", vehicleId: secondVehicle.id } },
+        { saleId: batchSaleB, amount: "10000.00", method: "CASH", notes: "Batch vehicle finance", revision: batchReviewB.revision },
+      ],
+      sharedExpense: { amount: "1000.00", description: "Shared batch fuel", type: "FUEL", vehicleId: secondVehicle.id } };
+    const staleBatch = structuredClone(batchCommand);
+    staleBatch.entries[0].revision = "0".repeat(64);
+    assert.equal((await collectionsAction("saveCollections", [staleBatch])).success, false);
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM "CollectionBatch" WHERE "requestKey"=$1', [staleBatch.requestKey])).rows[0].n, 0);
+    const batchResult = await collectionsAction("saveCollections", [batchCommand]);
+    assert.equal(batchResult.success, true, batchResult.error);
+    assert.deepEqual(await collectionsAction("saveCollections", [batchCommand]), batchResult);
+    const batchFinance = await db.query(`SELECT cc.gross::text,cc."entryExpenses"::text,cc."sharedExpense"::text,cc.net::text,cc.amount::text,
+      (SELECT sum(p."collectionExpense") FROM "Payment" p WHERE p."collectionBatchId"=cc."batchId")::text AS "entryExpenseRows",
+      b."sharedExpenseVehicleId" FROM "EmployeeCollectionCommission" cc JOIN "CollectionBatch" b ON b.id=cc."batchId" WHERE cc."batchId"=$1`, [batchResult.id]);
+    assert.deepEqual(batchFinance.rows, [{ gross: "30000.00", entryExpenses: "1000.00", sharedExpense: "1000.00", net: "28000.00",
+      amount: "2800.00", entryExpenseRows: "1000.00", sharedExpenseVehicleId: secondVehicle.id }]);
+    const batchAttribution = await attribution("BATCH", batchResult.id, 0, "FUEL", "", "Remove and reassign shared fuel");
+    assert.equal(batchAttribution.success, true);
+    assert.equal((await attribution("BATCH", batchResult.id, 1, "FUEL", secondVehicle.id, "Restore shared fuel source")).success, true);
+    const commissionPreserved = (await db.query('SELECT gross::text,"entryExpenses"::text,"sharedExpense"::text,net::text,amount::text FROM "EmployeeCollectionCommission" WHERE "batchId"=$1', [batchResult.id])).rows[0];
+    assert.deepEqual(commissionPreserved, { gross: "30000.00", entryExpenses: "1000.00", sharedExpense: "1000.00", net: "28000.00", amount: "2800.00" });
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM "Payment" WHERE "collectionBatchId"=$1', [batchResult.id])).rows[0].n, 2);
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM "VehicleExpense" WHERE "vehicleId"=$1', [vehicleId])).rows[0].n, 1);
+
+    const multiRollbackKey = randomUUID();
+    const multiRollbackSale = saleIds[4];
+    const multiRollbackReview = await collectionsAction("reviewCollectionBill", [multiRollbackSale, associationDate]);
+    const multiRollbackCommand = { requestKey: multiRollbackKey, kind: "MULTI_PAYMENT", day: associationDate,
+      employeeId: registrationEmployees[2], reviewedSettingsVersion: 0, entries: [
+        { saleId: multiRollbackSale, amount: "500.00", method: "CASH", notes: "multi-payment rollback first", revision: multiRollbackReview.revision,
+          day: "2026-11-22", employeeId: registrationEmployees[2], driverDecision: "assign", vehicleId,
+          expense: { amount: "50.00", description: "rollback first expense" } },
+        { saleId: multiRollbackSale, amount: "500.00", method: "CASH", notes: "multi-payment rollback second", revision: multiRollbackReview.revision,
+          day: "2026-11-23", employeeId: registrationEmployees[1], driverDecision: "assign", vehicleId: secondVehicle.id,
+          expense: { amount: "50.00", description: "rollback second expense" } },
+      ] };
+    const multiRollbackBefore = await db.query(`SELECT s.status,
+      (SELECT count(*)::int FROM "Payment" WHERE "saleId"=$1) AS payments,
+      (SELECT count(*)::int FROM "PaymentAllocation" a JOIN "Payment" p ON p.id=a."paymentId" WHERE p."saleId"=$1) AS allocations,
+      (SELECT count(*)::int FROM "CollectionSubmission" WHERE "enteredByUserId"=$2 AND "requestKey"=$3) AS submissions,
+      (SELECT count(*)::int FROM "AuditLog" WHERE "entityId" IN (SELECT id FROM "Payment" WHERE "saleId"=$1)) AS paymentAudits
+      FROM "Sale" s WHERE s.id=$1`, [multiRollbackSale, staffId, multiRollbackKey]);
+    await db.query(`CREATE FUNCTION vehicle_acceptance_reject_multi_payment() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN IF NEW.notes='multi-payment rollback second' THEN RAISE EXCEPTION 'Multi-payment rollback acceptance'; END IF; RETURN NEW; END $$;
+      CREATE TRIGGER vehicle_acceptance_reject_multi_payment BEFORE INSERT ON "Payment"
+      FOR EACH ROW EXECUTE FUNCTION vehicle_acceptance_reject_multi_payment()`);
+    try {
+      const failedMultiPayment = await collectionsAction("saveCollections", [multiRollbackCommand]);
+      assert.equal(failedMultiPayment.success, false);
+    } finally {
+      await db.query('DROP TRIGGER vehicle_acceptance_reject_multi_payment ON "Payment"; DROP FUNCTION vehicle_acceptance_reject_multi_payment()');
+    }
+    const multiRollbackAfter = await db.query(`SELECT s.status,
+      (SELECT count(*)::int FROM "Payment" WHERE "saleId"=$1) AS payments,
+      (SELECT count(*)::int FROM "PaymentAllocation" a JOIN "Payment" p ON p.id=a."paymentId" WHERE p."saleId"=$1) AS allocations,
+      (SELECT count(*)::int FROM "CollectionSubmission" WHERE "enteredByUserId"=$2 AND "requestKey"=$3) AS submissions,
+      (SELECT count(*)::int FROM "AuditLog" WHERE "entityId" IN (SELECT id FROM "Payment" WHERE "saleId"=$1)) AS paymentAudits
+      FROM "Sale" s WHERE s.id=$1`, [multiRollbackSale, staffId, multiRollbackKey]);
+    assert.deepEqual(multiRollbackAfter.rows, multiRollbackBefore.rows, "Multi-payment rollback left partial financial, receipt, or audit state");
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM "EmployeeCollectionCommission" cc JOIN "CollectionBatch" b ON b.id=cc."batchId" WHERE b."submissionId" IN (SELECT id FROM "CollectionSubmission" WHERE "requestKey"=$1)', [multiRollbackKey])).rows[0].n, 0);
+
+    const reconciliationMaintenance = vehicleForm({ vehicleId, maintenanceDate: "2026-11-15", description: "Monthly vehicle cost reconciliation",
+      cost: "18500.00", scheduleMode: "interval", intervalMonths: "3", manualNextDate: "", requestKey: randomUUID() });
+    assert.equal((await vehicleAction("recordMaintenance", reconciliationMaintenance)).success, true);
+    assert.equal((await vehicleAction("recordVehicleExpense", vehicleForm({ vehicleId, expenseDate: associationDate, type: "OTHER", amount: "500.00",
+      description: "Monthly vehicle other expense", notes: "", requestKey: randomUUID() }))).success, true);
+    const totals = await db.query(`SELECT
+      (SELECT coalesce(sum(amount),0) FROM "VehicleExpense" WHERE "vehicleId"=$1 AND type='FUEL' AND "expenseDate">='2026-11-01' AND "expenseDate"<'2026-12-01') +
+      (SELECT coalesce(sum("collectionExpense"),0) FROM "Payment" WHERE "collectionExpenseVehicleId"=$1 AND "collectionExpenseType"='FUEL' AND "paymentDate">='2026-11-01' AND "paymentDate"<'2026-12-01') AS fuel,
+      (SELECT coalesce(sum(cost),0) FROM "VehicleMaintenance" WHERE "vehicleId"=$1 AND "maintenanceDate">='2026-11-01' AND "maintenanceDate"<'2026-12-01') AS maintenance,
+      (SELECT coalesce(sum(amount),0) FROM "VehicleExpense" WHERE "vehicleId"=$1 AND type='OTHER' AND "expenseDate">='2026-11-01' AND "expenseDate"<'2026-12-01') AS other`, [vehicleId]);
+    assert.deepEqual(totals.rows[0], { fuel: "6000.00", maintenance: "18500.00", other: "500.00" });
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM "VehicleMaintenance" WHERE "vehicleId"=$1 AND cost=18500', [vehicleId])).rows[0].n, 1);
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM "VehicleDriverDay" WHERE "employeeId"=$1 AND day=$2 AND "isActive"', [driverEmployeeId, associationDate])).rows[0].n, 2);
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM "EmployeeDriverDay" WHERE "employeeId"=$1 AND day=$2 AND assigned', [driverEmployeeId, associationDate])).rows[0].n, 1);
+    console.log("PASS Vehicle financial acceptance: five Sales reused one configured daily Driver commission; Individual Collection LKR 5,000/LKR 1,000 expense/LKR 400 commission; Batch LKR 30,000/LKR 2,000 expenses/LKR 2,800 commission; historical attribution, replay, stale context, and LKR 25,000 source reconciliation");
+
+    if (process.argv.includes("--browser")) {
+      startStage("Vehicle authenticated Chromium workflows");
+      const reconciledVehicle = (await db.query('SELECT id,name FROM "Vehicle" WHERE id=$1', [vehicleId])).rows[0];
+      const browserCollectionDay = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Colombo" }).format(new Date());
+      const browserIndividualSaleId = await postVehicleSale("9791", 1, browserCollectionDay);
+      const browserBatchSaleAId = await postVehicleSale("9792", 1, browserCollectionDay);
+      const browserBatchSaleBId = await postVehicleSale("9793", 1, browserCollectionDay);
+      const browserEnv = {
+        ...process.env,
+        VEHICLE_EVIDENCE_DIR: process.env.RETURNS_E2E_VEHICLE_EVIDENCE_DIR ?? ".accepted-evidence-backup/vehicle-final-ui-consistency/production",
+        PLAYWRIGHT_HTML_OUTPUT_DIR: process.env.RETURNS_E2E_VEHICLE_REPORT_DIR ?? "playwright-report/vehicle-final-ui-consistency/production",
+        RETURNS_E2E_ORIGIN: origin,
+        RETURNS_E2E_VEHICLE_ADMIN: adminName,
+        RETURNS_E2E_VEHICLE_STAFF: staffName,
+        RETURNS_E2E_VEHICLE_PASSWORD: password,
+        RETURNS_E2E_VEHICLE_ID: opening.id,
+        RETURNS_E2E_VEHICLE_ASSIGNMENT_ID: secondVehicle.id,
+        RETURNS_E2E_VEHICLE_ASSIGNMENT_NAME: "Vehicle Acceptance B",
+        RETURNS_E2E_VEHICLE_EMPLOYEE_ID: registrationEmployees[0],
+        RETURNS_E2E_VEHICLE_EMPLOYEE_NAME: "Registration Employee A",
+        RETURNS_E2E_VEHICLE_RECONCILIATION_ID: reconciledVehicle.id,
+        RETURNS_E2E_VEHICLE_RECONCILIATION_NAME: reconciledVehicle.name,
+        RETURNS_E2E_VEHICLE_FINANCE_PRODUCT_ID: financeProductId,
+        RETURNS_E2E_VEHICLE_FINANCE_PRODUCT_NAME: financeProductName,
+        RETURNS_E2E_VEHICLE_COLLECTION_DAY: browserCollectionDay,
+        RETURNS_E2E_VEHICLE_INDIVIDUAL_SALE_ID: browserIndividualSaleId,
+        RETURNS_E2E_VEHICLE_INDIVIDUAL_BILL: "9791",
+        RETURNS_E2E_VEHICLE_BATCH_SALE_A_ID: browserBatchSaleAId,
+        RETURNS_E2E_VEHICLE_BATCH_BILL_A: "9792",
+        RETURNS_E2E_VEHICLE_BATCH_SALE_B_ID: browserBatchSaleBId,
+        RETURNS_E2E_VEHICLE_BATCH_BILL_B: "9793",
+        TEST_DATABASE_URL: testUrl.toString(),
+      };
+      const browser = spawnSync(process.execPath, ["node_modules/@playwright/test/cli.js", "test", "tests/e2e/vehicle-management.spec.ts", "--output", process.env.RETURNS_E2E_VEHICLE_TEST_OUTPUT_DIR ?? ".vehicle-final-ui-consistency-test-output/production"], {
+        cwd: process.cwd(), env: browserEnv, stdio: "inherit", timeout: 360_000, windowsHide: true,
+      });
+      if (browser.error) throw browser.error;
+      assert.equal(browser.status, 0, "Vehicle authenticated Chromium workflows failed.");
+    }
+    console.log("PASS Vehicle integration: registration, normalization, lifecycle, maintenance replay/scheduling, cost semantics, expenses, concurrent Driver association, multiple vehicles/drivers, eligibility and ADMIN/STAFF authorization");
+
+    finishStages();
+    return;
+  }
   if (process.argv.includes("--employee-commission-foundation")) {
     startStage("Authenticated sales commission sources");
     await db.query(`INSERT INTO "Product"(id,name,price,"stockInitialized","updatedAt")
@@ -851,6 +1745,103 @@ async function main() {
       FROM "EmployeeCommissionDayPolicy" WHERE "businessDate"=$1::date`, [currentBusinessDay])).rows[0].count, 0);
     assert.equal((await scheduledRace.json()).settled + Number(manualResult.ok), 1);
     console.log("PASS scheduler versus manual payment concurrency and no settlement before current day ends");
+
+    const previousBusinessDate = (() => {
+      const value = new Date(`${currentBusinessDay}T00:00:00.000Z`);
+      value.setUTCDate(value.getUTCDate() - 1);
+      return value.toISOString().slice(0, 10);
+    })();
+    async function correctionRaceFixture(label) {
+      const safeLabel = label.toLowerCase().replace(/\s+/g, "-");
+      const employeeId = unique(`sale-correction-${safeLabel}-employee`);
+      const productId = unique(`sale-correction-${safeLabel}-product`);
+      await db.query(`INSERT INTO "Employee" (id,"fullName","isActive","updatedAt") VALUES ($1,$2,true,NOW())`,
+        [employeeId, `Correction ${label} Employee`]);
+      await db.query(`INSERT INTO "Product" (id,name,price,"stockQuantity","stockInitialized","knownInventoryCost","inventoryCostKnown","isActive","updatedAt")
+        VALUES ($1,$2,100,0,false,0,false,true,NOW())`, [productId, `Correction ${label} Product`]);
+      const { rows: [uninitializedProduct] } = await db.query(`SELECT "updatedAt" FROM "Product" WHERE id=$1`, [productId]);
+      const inventoryInitialization = await callAction(manifest, "src/app/(app)/products/actions.ts", "saveInventory", [{
+        kind: "STOCK_INITIALIZATION", key: randomUUID(), productId, variantId: null, quantity: "8", unitCost: "100.00",
+        version: uninitializedProduct.updatedAt.toISOString(), day: previousBusinessDate,
+        reason: `Attested opening stock and cost for ${label.toLowerCase()} concurrency fixture`,
+      }], adminLogin.jar);
+      assert.equal(inventoryInitialization.value.success, true, inventoryInitialization.value.error);
+      const commissionConfigured = await configure(productId, "5.00", adminLogin.jar);
+      assert.equal(commissionConfigured.success, true, commissionConfigured.error);
+      const saleForm = await verifiedSaleForm(manifest, staffLogin.jar, { saleDate: previousBusinessDate,
+        firstInstallmentDate: "2027-01-15", salesEmployeeId: employeeId, items: [{ productId, productBrandId: null, quantity: 2, unitPrice: "100.00" }] });
+      const registered = await callAction(manifest, "src/app/(app)/sales/actions.ts", "createSaleRegistration", [{}, saleForm.form], staffLogin.jar);
+      assert.ok(registered.response.headers.get("x-action-redirect"), registered.value?.error);
+      const { rows: [sale] } = await db.query(`SELECT s.id,s."updatedAt",i.id AS "itemId" FROM "Sale" s
+        JOIN "SaleItem" i ON i."saleId"=s.id AND i."productId"=$2 WHERE s."billNumber"=$1`, [saleForm.billNumber, productId]);
+      assert.ok(sale);
+      if (label === "Settlement Race") {
+        await db.query("SET session_replication_role=replica");
+        try {
+          await db.query(`UPDATE "EmployeeCommissionSource" SET "postedAt"=$1::date + interval '12 hours' WHERE "saleItemId"=$2`,
+            [previousBusinessDate, sale.itemId]);
+        } finally {
+          await db.query("SET session_replication_role=origin");
+        }
+      }
+      const draft = { saleId: sale.id, requestKey: randomUUID(), reason: `Correct ${label.toLowerCase()} sale quantity from the signed order`,
+        expectedUpdatedAt: sale.updatedAt.toISOString(), salesEmployeeId: employeeId, inventoryRecordingErrorConfirmed: false,
+        lines: [{ saleItemId: sale.itemId, productId, productBrandId: null, quantity: 3, unitPrice: "100.00" }],
+        monthlyAmount: "100.00", firstDueDate: "2027-01-15" };
+      const review = await callAction(manifest, "src/app/(app)/sales/management-actions.ts", "reviewSaleFinancialCorrection", [draft], adminLogin.jar);
+      assert.equal(review.value.success, true, review.value.error);
+      return { employeeId, productId, saleId: sale.id, itemId: sale.itemId, draft, review: review.value.value };
+    }
+
+    const paymentRace = await correctionRaceFixture("Payment Race");
+    const paymentPlan = (await callAction(manifest, "src/app/(app)/employees/commissions/payment-actions.ts", "previewCommissionPayment",
+      [paymentRace.employeeId, currentBusinessDay, "10.00", previousBusinessDate], adminLogin.jar)).value;
+    assert.equal(paymentPlan.ok, true, paymentPlan.error);
+    const paymentRaceRequest = { employeeId: paymentRace.employeeId, actualDay: currentBusinessDay, targetDay: previousBusinessDate,
+      amount: "10.00", requestKey: randomUUID(), reviewedPlan: paymentPlan.key };
+    const [paymentCorrection, commissionPayment] = await Promise.all([
+      callAction(manifest, "src/app/(app)/sales/management-actions.ts", "applySaleFinancialCorrection",
+        [paymentRace.draft, paymentRace.review.stateDigest, paymentRace.review.payloadDigest], adminLogin.jar),
+      record(paymentRaceRequest),
+    ]);
+    assert.equal(paymentCorrection.value.success, true, paymentCorrection.value.error);
+    assert.ok(commissionPayment.ok || /Balances changed after review/.test(commissionPayment.error ?? ""));
+    const paymentRaceState = (await db.query(`SELECT s."totalAmount"::text AS total,i.quantity,
+      (SELECT sum(c.amount)::text FROM "EmployeeCommissionSource" c WHERE c."employeeId"=$3) AS base_entitlement,
+      (SELECT COALESCE(sum(a.difference),0)::text FROM "EmployeeCommissionAdjustment" a WHERE a."employeeId"=$3) AS adjustment,
+      (SELECT COALESCE(sum(a.amount),0)::text FROM "EmployeeCommissionPaymentAllocation" a JOIN "EmployeeCommissionPayment" p ON p.id=a."paymentId" WHERE p."employeeId"=$3) AS paid,
+      (SELECT count(*)::int FROM "SaleCorrection" c WHERE c."saleId"=s.id) AS corrections
+      FROM "Sale" s JOIN "SaleItem" i ON i.id=$2 WHERE s.id=$1`, [paymentRace.saleId, paymentRace.itemId, paymentRace.employeeId])).rows[0];
+    assert.deepEqual(paymentRaceState, { total: "300.00", quantity: 3, base_entitlement: "10.00", adjustment: "5.00",
+      paid: commissionPayment.ok ? "10.00" : "0.00", corrections: 1 });
+    console.log(`PASS Financial Sale Correction versus actual commission payment race: ${commissionPayment.ok ? "payment committed first and remained allocated" : "stale payment plan rejected"}; corrected entitlement and paid balance reconciled`);
+
+    const settlementRace = await correctionRaceFixture("Settlement Race");
+    await db.query(`UPDATE "EmployeeCommissionSettings" SET "automaticSettlement"=true,"settlementActivation"=$1::date WHERE id=1`, [previousBusinessDate]);
+    const [settlementCorrection, settlementResponse] = await Promise.all([
+      callAction(manifest, "src/app/(app)/sales/management-actions.ts", "applySaleFinancialCorrection",
+        [settlementRace.draft, settlementRace.review.stateDigest, settlementRace.review.payloadDigest], adminLogin.jar),
+      scheduler("Bearer " + importSecret),
+    ]);
+    assert.equal(settlementCorrection.value.success, true, settlementCorrection.value.error);
+    assert.equal(settlementResponse.status, 200);
+    const settlementRaceJob = await settlementResponse.json();
+    assert.ok(Number.isInteger(settlementRaceJob.settled));
+    const settlementRaceState = (await db.query(`SELECT s."totalAmount"::text AS total,i.quantity,
+      (SELECT sum(c.amount)::text FROM "EmployeeCommissionSource" c WHERE c."employeeId"=$3) AS base_entitlement,
+      (SELECT COALESCE(sum(a.difference),0)::text FROM "EmployeeCommissionAdjustment" a WHERE a."employeeId"=$3) AS adjustment,
+      (SELECT COALESCE(sum(a.amount),0)::text FROM "EmployeeCommissionPaymentAllocation" a JOIN "EmployeeCommissionPayment" p ON p.id=a."paymentId" WHERE p."employeeId"=$3) AS settled,
+      (SELECT count(*)::int FROM "SaleCorrection" c WHERE c."saleId"=s.id) AS corrections
+      FROM "Sale" s JOIN "SaleItem" i ON i.id=$2 WHERE s.id=$1`, [settlementRace.saleId, settlementRace.itemId, settlementRace.employeeId])).rows[0];
+    assert.equal(settlementRaceState.total, "300.00");
+    assert.equal(settlementRaceState.quantity, 3);
+    assert.equal(settlementRaceState.base_entitlement, "10.00");
+    assert.equal(settlementRaceState.adjustment, "5.00");
+    assert.equal(settlementRaceState.corrections, 1);
+    assert.equal(settlementRaceState.settled, "10.00");
+    assert.equal((await db.query(`SELECT count(*)::int FROM "EmployeeCommissionPayment" WHERE "employeeId"=$1 AND kind='AUTOMATIC'`,
+      [settlementRace.employeeId])).rows[0].count, 1);
+    console.log(`PASS Financial Sale Correction versus automatic commission settlement race: settled ${settlementRaceState.settled}; adjusted entitlement and unique settlement persisted`);
     console.log("PASS exact posting-time sales commissions, unknown and zero distinction, staff configuration, and replay invariants");
     finishStages();
     return;
@@ -909,7 +1900,7 @@ async function main() {
     assert.equal(browserFixture.success,true);
     console.log("PASS authorized correction, duplicate/stale/stocked/historical rejection, preserved valuation and sale evidence");
     const browser = promisify(execFile)(process.execPath, ["node_modules/@playwright/test/cli.js", "test", "shared-table.spec.ts",
-      "--output", "test-results/shared-table-evidence"], {
+      "--output", ".vehicle-final-ui-consistency-test-output/shared-component-regression"], {
       env:{...process.env, RETURNS_E2E_ORIGIN:origin, RETURNS_E2E_ADMIN:adminName, RETURNS_E2E_PASSWORD:password,
         SHARED_TABLE_E2E:"1", SHARED_TABLE_PRODUCT:browserFixture.result.productId,
         PLAYWRIGHT_HTML_OUTPUT_DIR:"playwright-report/shared-table" }, timeout:195_000,
@@ -996,7 +1987,8 @@ async function main() {
         invokeCommission: (name, args, jar) => callAction(manifest,
           "src/app/(app)/employees/commissions/adjustment-actions.ts", name, args, jar) });
     }
-    const browser = promisify(execFile)(process.execPath, ["node_modules/@playwright/test/cli.js", "test", "employees.spec.ts", "--output", "test-results/" + artifacts], {
+    const browser = promisify(execFile)(process.execPath, ["node_modules/@playwright/test/cli.js", "test", "employees.spec.ts",
+      ...(process.argv.includes("--scroll-review") ? ["--grep", "extended authenticated navigation|scroll ownership survives overlay close"] : []), "--output", "test-results/" + artifacts], {
       env: { ...process.env, RETURNS_E2E_ORIGIN: origin, RETURNS_E2E_ADMIN: adminName, RETURNS_E2E_STAFF: staffName,
         RETURNS_E2E_PASSWORD: password, EMPLOYEE_E2E: "1", EMPLOYEE_POSTED_FIXTURE: employeeDev ? "" : "1",
         PLAYWRIGHT_HTML_OUTPUT_DIR: "playwright-report/" + artifacts }, timeout: 195_000,
@@ -1215,11 +2207,13 @@ async function main() {
       process.argv.includes("--inventory-visual") ? "products-visual-refinement" : "products-inventory-management";
     const artifacts = inventorySafety ? "inventory-targeted-safety" : inventoryArtifacts + "/" + (inventoryDev ? "development" : "production");
     const inventorySpec = contextualReview ? "products-contextual-actions.spec.ts" : inventoryPolish ? "products-final-polish.spec.ts" : inventoryConsistency ? "products-ui-consistency.spec.ts" : inventorySafety ? "inventory-malformed.spec.ts" : "product-inventory.spec.ts";
-    execFileSync(process.execPath, ["node_modules/@playwright/test/cli.js", "test", inventorySpec, "--output", `test-results/${artifacts}`], {
+    const inventoryOutput = contextualReview ? ".vehicle-final-ui-consistency-test-output/inventory-contextual-regression" : `test-results/${artifacts}`;
+    const inventoryReport = contextualReview ? "playwright-report/vehicle-final-ui-consistency/inventory-contextual-regression" : `playwright-report/${artifacts}`;
+    execFileSync(process.execPath, ["node_modules/@playwright/test/cli.js", "test", inventorySpec, "--output", inventoryOutput], {
       env: { ...process.env, RETURNS_E2E_ORIGIN: origin, RETURNS_E2E_ADMIN: adminName, RETURNS_E2E_STAFF: staffName,
         RETURNS_E2E_PASSWORD: password, INVENTORY_E2E: "1", INVENTORY_DEV_MODE: String(inventoryDev),
         INVENTORY_REGRESSION: inventoryRegression ? "1" : "", INVENTORY_COST_REVIEW: costReview ? "1" : "",
-        INVENTORY_COST_REVIEW_BILL: costReviewBill ?? "", PLAYWRIGHT_HTML_OUTPUT_DIR: `playwright-report/${artifacts}` },
+        INVENTORY_COST_REVIEW_BILL: costReviewBill ?? "", PLAYWRIGHT_HTML_OUTPUT_DIR: inventoryReport },
       stdio: "inherit", timeout: 195_000,
     });
     if (beforeUploads) assert.deepEqual(await inventorySnapshot(), beforeUploads);
@@ -1316,12 +2310,14 @@ async function main() {
       : selectionBefore ? "sales-product-selection/before"
       : selectionReview ? "sales-product-selection/" + (registrationDev ? "development" : "production")
       : registrationDev ? "new-sale-registration-dev" : "new-sale-registration-fixes";
-    execFileSync(process.execPath, ["node_modules/@playwright/test/cli.js", "test", "new-sale-registration.spec.ts", "--output", `test-results/${artifacts}`], {
+    const saleTestOutput = process.env.RETURNS_E2E_SALE_TEST_OUTPUT_DIR ?? `test-results/${artifacts}`;
+    const saleReportOutput = process.env.RETURNS_E2E_SALE_REPORT_DIR ?? `playwright-report/${artifacts}`;
+    execFileSync(process.execPath, ["node_modules/@playwright/test/cli.js", "test", "new-sale-registration.spec.ts", "--output", saleTestOutput], {
       env: { ...process.env, RETURNS_E2E_ORIGIN: origin, RETURNS_E2E_ADMIN: adminName, RETURNS_E2E_STAFF: staffName,
         RETURNS_E2E_PASSWORD: password, SALE_REGISTRATION_E2E: "1", SALE_SELECTION_BEFORE: selectionBefore ? "1" : "",
         SALE_SELECTION_E2E: selectionReview ? "1" : "", SALE_VISIBILITY_E2E: visibilityReview ? "1" : "",
         SALE_DRIVER_E2E: process.argv.includes("--driver-browser-review") ? "1" : "",
-        PLAYWRIGHT_HTML_OUTPUT_DIR: `playwright-report/${artifacts}` },
+        PLAYWRIGHT_HTML_OUTPUT_DIR: saleReportOutput },
       stdio: "inherit", timeout: 270_000,
     });
     if (selectionBefore) {
@@ -1341,6 +2337,7 @@ async function main() {
     assert.deepEqual(recorded.rows, [adminId, staffId].map(actorUserId => ({
       actorUserId, area: "South route", guarantorDetails: "Synthetic guarantor",
     })));
+    assert.equal((await db.query('SELECT count(*)::int AS count FROM "CollectionArea" WHERE "normalizedName"=$1', ["south route"])).rows[0].count, 1);
     if (selectionReview) {
       const items = await db.query(`SELECT i."productId", i."productBrandId", i."unitPrice"::text, i.quantity
         FROM "SaleItem" i JOIN "Sale" s ON s.id=i."saleId" WHERE s."billNumber" IN ('9191','9192') ORDER BY s."billNumber"`);
@@ -1386,10 +2383,11 @@ async function main() {
     return;
   }
   if (collectionsReview) {
-    startStage("Collections authenticated database and browser verification", 250_000);
+    startStage("Collections authenticated database and browser verification", 360_000);
     const fixture = await prepareCollections(db, adminId);
     if (!collectionsDev) await verifyCollections({ db, fixture, admin: adminLogin.jar, staff: staffLogin.jar, adminId, staffId, disabledEmployeeId,
       actions: (name, args, jar) => callAction(manifest, "src/app/(app)/collections/actions.ts", name, args, jar),
+      customerDetails: id => callAction(manifest, "src/app/(app)/customers/management-actions.ts", "getCustomerDetails", [id], adminLogin.jar),
       cancel: async saleId => {
         const { rows: [sale] } = await db.query('SELECT "updatedAt" FROM "Sale" WHERE id=$1', [saleId]);
         return callAction(manifest, "src/app/(app)/sales/management-actions.ts", "requestSaleCancellation", [{
@@ -1402,20 +2400,29 @@ async function main() {
       UPDATE "Sale" SET "collectionSuspendedAt"=NOW() WHERE id='collection-sale-34';`);
     const finalCollectionsPolish = process.argv.includes("--collections-final-polish");
     const expensesEvidence = process.argv.includes("--collection-expense-evidence");
+    const multiplePaymentEvidence = process.argv.includes("--collections-multiple-payment-review");
+    const collectionFormRegression = process.argv.includes("--collections-form-regression");
+    const collectionBatchFlow = process.argv.includes("--collections-batch-flow-review");
     const premiumCollections = finalCollectionsPolish || process.argv.includes("--collections-premium-review");
-    const collectionArtifacts = expensesEvidence ? "employee-commission-collection-expenses"
+    const collectionArtifacts = collectionFormRegression ? "consolidated-20261208/collections-form-regression"
+      : multiplePaymentEvidence ? "consolidated-20261208/multiple-payment-ui"
+      : collectionBatchFlow ? "consolidated-20261208/collections-batch-flow"
+      : expensesEvidence ? "employee-commission-collection-expenses"
       : finalCollectionsPolish ? "collections-final-ui-polish/" + (collectionsDev ? "development" : "production")
       : premiumCollections ? "collections-visual-refinement/current/" + (collectionsDev ? "development" : "production")
       : collectionsDev ? "batch-sales-filter-dev" : process.argv.includes("--batch-sales-filter") ? "batch-sales-filter-production" : process.argv.includes("--restrictions-collections-regression") ? "restrictions-collections-regression" : process.argv.includes("--collections-visual-refinement")
       ? "collections-visual-refinement/after" : "collections-management";
     execFileSync(process.execPath, ["node_modules/@playwright/test/cli.js", "test", "collections.spec.ts", "--output", `test-results/${collectionArtifacts}`,
-      ...(expensesEvidence ? ["--grep", "reviews a gross payment|reviews per-entry"] :
+      ...(expensesEvidence ? ["--grep", "reviews a gross payment|reviews shared expenses"] :
+        multiplePaymentEvidence ? ["--grep", "records and reviews multiple payments"] :
+        collectionFormRegression ? ["--grep", "records a backdated collection|reviews a gross payment|STAFF can choose collectors"] :
+        collectionBatchFlow ? ["--grep", "records a backdated collection"] :
         collectionsDev ? ["--grep", "filters eligible batch bills|scrolls from the Collections page body" + (premiumCollections ? "|STAFF can choose collectors|uses Products navigation" : "")] : [])], {
       env: { ...process.env, RETURNS_E2E_ORIGIN: origin, RETURNS_E2E_ADMIN: adminName, RETURNS_E2E_STAFF: staffName,
         RETURNS_E2E_PASSWORD: password, COLLECTIONS_E2E: JSON.stringify(fixture), PLAYWRIGHT_HTML_OUTPUT_DIR: `playwright-report/${collectionArtifacts}` },
-      stdio: "inherit", timeout: 180_000,
+      stdio: "inherit", timeout: 330_000,
     });
-    if (expensesEvidence) {
+    if (expensesEvidence || multiplePaymentEvidence || collectionFormRegression || collectionBatchFlow) {
       finishStages();
       return;
     }
@@ -1523,8 +2530,27 @@ async function main() {
   await Promise.all(concurrentForms.map((form) => callAction(manifest, "src/app/(app)/customers/actions.ts", "createCustomer", [{}, form], staffLogin.jar)));
   assert.equal((await db.query(`SELECT count(*)::int AS count FROM "CustomerPhone" WHERE "normalizedPhone"='0771000002'`)).rows[0].count, 1);
 
+  const financialFixture = [
+    { status: "ACTIVE", total: "1000.00", advance: "100.00" },
+    { status: "ACTIVE", total: "500.00", advance: "50.00" },
+    { status: "PAID", total: "400.00", advance: "100.00" },
+    { status: "CANCELLED", total: "300.00", advance: "100.00" },
+    { status: "WRITTEN_OFF", total: "200.00", advance: "20.00" },
+  ];
+  const financialSaleIds = financialFixture.map(() => unique("customer-financial-sale"));
+  for (const [index, sale] of financialFixture.entries()) {
+    await db.query(`INSERT INTO "Sale" (id,"billNumber","customerId","totalAmount","advancePayment",status,"createdAt","updatedAt")
+      VALUES ($1,$2,$3,$4,$5,$6,NOW(),NOW())`, [financialSaleIds[index], unique("customer-financial-bill"), customer.id,
+      sale.total, sale.advance, sale.status]);
+  }
   const details = await callAction(manifest, "src/app/(app)/customers/management-actions.ts", "getCustomerDetails", [customer.id], adminLogin.jar);
   assert.equal(details.value.id, customer.id);
+  assert.deepEqual({ totalSalesCount: details.value.totalSalesCount, totalSalesAmount: details.value.totalSalesAmount,
+    activeSalesCount: details.value.activeSalesCount, activeSalesAmount: details.value.activeSalesAmount,
+    totalReceived: details.value.totalReceived, outstandingBalance: details.value.outstandingBalance },
+  { totalSalesCount: 5, totalSalesAmount: "2100.00", activeSalesCount: 2, activeSalesAmount: "1500.00",
+    totalReceived: "370.00", outstandingBalance: "1350.00" });
+  await db.query(`DELETE FROM "Sale" WHERE id=ANY($1::text[])`, [financialSaleIds]);
   const update = await callAction(manifest, "src/app/(app)/customers/management-actions.ts", "updateCustomer", [{ id: customer.id, fullName: "Updated Customer", nic: customer.nic, mobile: "0771000004", additionalMobile: "", address: "Updated Address", area: "", guarantorDetails: "", notes: "" }], adminLogin.jar);
   assert.equal(update.value.success, true);
   assert.equal((await db.query(`SELECT "normalizedPhone" FROM "CustomerPhone" WHERE "customerId"=$1`, [customer.id])).rows[0].normalizedPhone, "0771000004");
@@ -1658,7 +2684,7 @@ async function main() {
       [staffSale.billNumber],
     )
   ).rows[0];
-  assert.ok(persistedSale);
+  assert.ok(persistedSale, `Sale registration action reported success but no sale was persisted: ${JSON.stringify(staffSaleResult.value)}`);
   for (const [role, jar] of [["ADMIN", adminLogin.jar], ["STAFF", staffLogin.jar]]) {
     const details = await callAction(manifest, "src/app/(app)/sales/actions.ts", "getRecentSaleDetails", [persistedSale.id], jar);
     assert.equal(details.value.success, true);
@@ -1750,6 +2776,93 @@ async function main() {
     stockBeforeMovementFailure,
   );
 
+  const cancellationRaceFixture = await verifiedSaleForm(manifest, staffLogin.jar, {
+    saleDate: "2026-10-15", firstInstallmentDate: "2027-01-15", monthlyInstallmentAmount: "1000.00",
+    items: [{ productId: standardProductId, productBrandId: null, quantity: 1, unitPrice: "1000.00" }],
+  });
+  const cancellationRaceRegistration = await callAction(manifest, "src/app/(app)/sales/actions.ts", "createSaleRegistration",
+    [{}, cancellationRaceFixture.form], staffLogin.jar);
+  assert.ok(cancellationRaceRegistration.response.headers.get("x-action-redirect"), cancellationRaceRegistration.value?.error);
+  const { rows: [cancellationRaceSale] } = await db.query(`SELECT s.id,s."updatedAt",i.id AS "itemId",i."productId",i."productBrandId",i.quantity,i."unitPrice"::text AS price
+    FROM "Sale" s JOIN "SaleItem" i ON i."saleId"=s.id WHERE s."billNumber"=$1`, [cancellationRaceFixture.billNumber]);
+  assert.ok(cancellationRaceSale);
+  const cancellationRaceDraft = { saleId: cancellationRaceSale.id, requestKey: randomUUID(),
+    reason: "Correct the signed sale price before cancellation processing", expectedUpdatedAt: cancellationRaceSale.updatedAt.toISOString(),
+    salesEmployeeId: registrationEmployees[0], inventoryRecordingErrorConfirmed: false,
+    lines: [{ saleItemId: cancellationRaceSale.itemId, productId: cancellationRaceSale.productId,
+      productBrandId: cancellationRaceSale.productBrandId, quantity: cancellationRaceSale.quantity, unitPrice: "1100.00" }],
+    monthlyAmount: "1000.00", firstDueDate: "2027-01-15" };
+  const cancellationRaceReview = await callAction(manifest, "src/app/(app)/sales/management-actions.ts",
+    "reviewSaleFinancialCorrection", [cancellationRaceDraft], adminLogin.jar);
+  assert.equal(cancellationRaceReview.value.success, true, cancellationRaceReview.value.error);
+  const [cancellationCorrectionResult, cancellationRequestResult] = await Promise.all([
+    callAction(manifest, "src/app/(app)/sales/management-actions.ts", "applySaleFinancialCorrection",
+      [cancellationRaceDraft, cancellationRaceReview.value.value.stateDigest, cancellationRaceReview.value.value.payloadDigest], adminLogin.jar),
+    callAction(manifest, "src/app/(app)/sales/management-actions.ts", "requestSaleCancellation", [{
+      saleId: cancellationRaceSale.id, reason: "Concurrent customer cancellation request",
+      originalUpdatedAt: cancellationRaceSale.updatedAt.toISOString(),
+    }], adminLogin.jar),
+  ]);
+  const cancellationCorrectionWon = cancellationCorrectionResult.value.success;
+  const cancellationRequestWon = cancellationRequestResult.value.success;
+  assert.notEqual(cancellationCorrectionWon, cancellationRequestWon, "Exactly one stale-reviewed sale operation must commit.");
+  const cancellationRaceState = (await db.query(`SELECT s."totalAmount"::text AS total,s.status,
+    (SELECT count(*)::int FROM "SaleCorrection" c WHERE c."saleId"=s.id) AS corrections,
+    (SELECT count(*)::int FROM "SaleCancellation" c WHERE c."saleId"=s.id) AS cancellations,
+    (SELECT count(*)::int FROM "Payment" p WHERE p."saleId"=s.id AND p.status='POSTED') AS payments,
+    (SELECT count(*)::int FROM "PaymentAllocation" a JOIN "Payment" p ON p.id=a."paymentId" WHERE p."saleId"=s.id AND p.status='POSTED') AS allocations
+    FROM "Sale" s WHERE s.id=$1`, [cancellationRaceSale.id])).rows[0];
+  if (cancellationCorrectionWon) assert.deepEqual(cancellationRaceState,
+    { total: "1100.00", status: "ACTIVE", corrections: 1, cancellations: 0, payments: 0, allocations: 0 });
+  else assert.deepEqual(cancellationRaceState,
+    { total: "1000.00", status: "ACTIVE", corrections: 0, cancellations: 1, payments: 0, allocations: 0 });
+  console.log(`PASS Financial Sale Correction versus cancellation request race: ${cancellationCorrectionWon ? "stale cancellation rejected" : "correction rejected after cancellation request"}; no mixed or partial sale state`);
+
+  const writeOffRaceFixture = await verifiedSaleForm(manifest, staffLogin.jar, {
+    saleDate: "2026-10-15", firstInstallmentDate: "2027-01-15", monthlyInstallmentAmount: "1000.00",
+    items: [{ productId: standardProductId, productBrandId: null, quantity: 1, unitPrice: "1000.00" }],
+  });
+  const writeOffRaceRegistration = await callAction(manifest, "src/app/(app)/sales/actions.ts", "createSaleRegistration",
+    [{}, writeOffRaceFixture.form], staffLogin.jar);
+  assert.ok(writeOffRaceRegistration.response.headers.get("x-action-redirect"), writeOffRaceRegistration.value?.error);
+  const { rows: [writeOffRaceSale] } = await db.query(`SELECT s.id,s."updatedAt",i.id AS "itemId",i."productId",i."productBrandId",i.quantity
+    FROM "Sale" s JOIN "SaleItem" i ON i."saleId"=s.id WHERE s."billNumber"=$1`, [writeOffRaceFixture.billNumber]);
+  assert.ok(writeOffRaceSale);
+  const writeOffCorrectionDraft = { saleId: writeOffRaceSale.id, requestKey: randomUUID(),
+    reason: "Correct the signed sale price before the reviewed write-off", expectedUpdatedAt: writeOffRaceSale.updatedAt.toISOString(),
+    salesEmployeeId: registrationEmployees[0], inventoryRecordingErrorConfirmed: false,
+    lines: [{ saleItemId: writeOffRaceSale.itemId, productId: writeOffRaceSale.productId,
+      productBrandId: writeOffRaceSale.productBrandId, quantity: writeOffRaceSale.quantity, unitPrice: "1100.00" }],
+    monthlyAmount: "1000.00", firstDueDate: "2027-01-15" };
+  const writeOffCorrectionReview = await callAction(manifest, "src/app/(app)/sales/management-actions.ts",
+    "reviewSaleFinancialCorrection", [writeOffCorrectionDraft], adminLogin.jar);
+  assert.equal(writeOffCorrectionReview.value.success, true, writeOffCorrectionReview.value.error);
+  const restrictionReview = await callAction(manifest, "src/app/(app)/sales/restriction-actions.ts", "getSaleRestrictions",
+    [writeOffRaceSale.id], adminLogin.jar);
+  assert.ok(restrictionReview.value?.sale?.manageable);
+  const writeOffCommand = { saleId: writeOffRaceSale.id, action: "WRITE_OFF", revision: restrictionReview.value.sale.revision,
+    reviewedAmount: restrictionReview.value.sale.outstanding, requestKey: randomUUID(), reason: "Management decision",
+    explanation: "Concurrent reviewed write-off and financial correction acceptance." };
+  const [writeOffCorrectionResult, writeOffResult] = await Promise.all([
+    callAction(manifest, "src/app/(app)/sales/management-actions.ts", "applySaleFinancialCorrection",
+      [writeOffCorrectionDraft, writeOffCorrectionReview.value.value.stateDigest, writeOffCorrectionReview.value.value.payloadDigest], adminLogin.jar),
+    callAction(manifest, "src/app/(app)/sales/restriction-actions.ts", "saveSaleRestriction", [writeOffCommand], adminLogin.jar),
+  ]);
+  const writeOffCorrectionWon = writeOffCorrectionResult.value.success;
+  const writeOffWon = writeOffResult.value.success;
+  assert.notEqual(writeOffCorrectionWon, writeOffWon, "Exactly one reviewed financial mutation must win the sale lifecycle lock.");
+  const writeOffRaceState = (await db.query(`SELECT s."totalAmount"::text AS total,s.status,
+    (SELECT count(*)::int FROM "SaleCorrection" c WHERE c."saleId"=s.id) AS corrections,
+    (SELECT count(*)::int FROM "CollectionRestrictionEvent" e WHERE e."saleId"=s.id AND e.action='WRITE_OFF') AS write_offs,
+    (SELECT count(*)::int FROM "Payment" p WHERE p."saleId"=s.id AND p.status='POSTED') AS payments,
+    (SELECT count(*)::int FROM "PaymentAllocation" a JOIN "Payment" p ON p.id=a."paymentId" WHERE p."saleId"=s.id AND p.status='POSTED') AS allocations
+    FROM "Sale" s WHERE s.id=$1`, [writeOffRaceSale.id])).rows[0];
+  if (writeOffCorrectionWon) assert.deepEqual(writeOffRaceState,
+    { total: "1100.00", status: "ACTIVE", corrections: 1, write_offs: 0, payments: 0, allocations: 0 });
+  else assert.deepEqual(writeOffRaceState,
+    { total: "1000.00", status: "WRITTEN_OFF", corrections: 0, write_offs: 1, payments: 0, allocations: 0 });
+  console.log(`PASS Financial Sale Correction versus write-off race: ${writeOffCorrectionWon ? "stale write-off rejected" : "correction rejected after write-off"}; terminal and financial records reconcile`);
+
   startStage("sale metadata editing, authorization, concurrency, and audit");
   const salespersonId = unique("salesperson");
   await db.query(
@@ -1763,6 +2876,24 @@ async function main() {
       [persistedSale.id],
     )
   ).rows[0];
+  const blockedAdminSalespersonEdit = await callAction(
+    manifest,
+    "src/app/(app)/sales/management-actions.ts",
+    "updateSaleMetadata",
+    [{
+      id: persistedSale.id,
+      notes: "Must not save without financial correction",
+      salesEmployeeId: salespersonId,
+      originalUpdatedAt: saleBeforeEdit.updatedAt.toISOString(),
+    }],
+    adminLogin.jar,
+  );
+  assert.equal(blockedAdminSalespersonEdit.response.status, 200);
+  assert.equal(blockedAdminSalespersonEdit.value.success, false);
+  assert.match(blockedAdminSalespersonEdit.value.error, /financial correction.*commission entitlement/i);
+  assert.deepEqual((await db.query(`SELECT notes,"salesEmployeeId" FROM "Sale" WHERE id=$1`, [persistedSale.id])).rows[0], {
+    notes: "Sales integration test", salesEmployeeId: registrationEmployees[0],
+  });
   const adminEdit = await callAction(
     manifest,
     "src/app/(app)/sales/management-actions.ts",
@@ -1770,7 +2901,7 @@ async function main() {
     [{
       id: persistedSale.id,
       notes: "Updated by administrator",
-      salesEmployeeId: salespersonId,
+      salesEmployeeId: registrationEmployees[0],
       originalUpdatedAt: saleBeforeEdit.updatedAt.toISOString(),
     }],
     adminLogin.jar,
@@ -1785,7 +2916,7 @@ async function main() {
     )
   ).rows[0];
   assert.equal(saleAfterAdminEdit.notes, "Updated by administrator");
-  assert.equal(saleAfterAdminEdit.salesEmployeeId, salespersonId);
+  assert.equal(saleAfterAdminEdit.salesEmployeeId, registrationEmployees[0]);
   assert.deepEqual(
     {
       totalAmount: String(saleAfterAdminEdit.totalAmount),
@@ -1808,7 +2939,7 @@ async function main() {
   assert.equal(adminAudit.rowCount, 1);
   assert.equal(adminAudit.rows[0].userId, adminId);
   assert.equal(adminAudit.rows[0].beforeData.salesEmployeeId, registrationEmployees[0]);
-  assert.equal(adminAudit.rows[0].afterData.salesEmployeeId, salespersonId);
+  assert.equal(adminAudit.rows[0].afterData.salesEmployeeId, registrationEmployees[0]);
   assert.equal(adminAudit.rows[0].afterData.approvedByUserId, adminId);
 
   const auditCountBeforeNoOp = (
@@ -1845,7 +2976,7 @@ async function main() {
     adminLogin.jar,
   );
   assert.equal(inactiveSalesperson.value.success, false);
-  assert.match(inactiveSalesperson.value.error, /active salesperson/i);
+  assert.match(inactiveSalesperson.value.error, /financial correction.*commission entitlement/i);
 
   const excessiveNotes = await callAction(
     manifest,
@@ -1854,7 +2985,7 @@ async function main() {
     [{
       id: persistedSale.id,
       notes: "x".repeat(2001),
-      salesEmployeeId: salespersonId,
+      salesEmployeeId: registrationEmployees[0],
       originalUpdatedAt: saleAfterAdminEdit.updatedAt.toISOString(),
     }],
     adminLogin.jar,
@@ -1868,7 +2999,7 @@ async function main() {
     [{
       id: persistedSale.id,
       notes: "Must not save",
-      salesEmployeeId: "",
+      salesEmployeeId: registrationEmployees[0],
       originalUpdatedAt: saleAfterAdminEdit.updatedAt.toISOString(),
       adminPassword: "wrong",
     }],
@@ -1886,7 +3017,7 @@ async function main() {
     [{
       id: persistedSale.id,
       notes: "Updated by staff with approval",
-      salesEmployeeId: "",
+      salesEmployeeId: registrationEmployees[0],
       originalUpdatedAt: saleAfterAdminEdit.updatedAt.toISOString(),
       adminPassword: password,
     }],
@@ -1897,7 +3028,7 @@ async function main() {
     await db.query(`SELECT notes,"salesEmployeeId","updatedAt" FROM "Sale" WHERE id=$1`, [persistedSale.id])
   ).rows[0];
   assert.equal(saleAfterStaffEdit.notes, "Updated by staff with approval");
-  assert.equal(saleAfterStaffEdit.salesEmployeeId, null);
+  assert.equal(saleAfterStaffEdit.salesEmployeeId, registrationEmployees[0]);
   const staffAudit = await db.query(
     `SELECT "userId","afterData" FROM "AuditLog" WHERE action='SALE_UPDATED' AND "entityId"=$1 ORDER BY "createdAt" DESC LIMIT 1`,
     [persistedSale.id],
@@ -1912,7 +3043,7 @@ async function main() {
     [{
       id: persistedSale.id,
       notes: "Stale overwrite",
-      salesEmployeeId: salespersonId,
+      salesEmployeeId: registrationEmployees[0],
       originalUpdatedAt: saleAfterAdminEdit.updatedAt.toISOString(),
     }],
     adminLogin.jar,
@@ -1934,6 +3065,32 @@ async function main() {
   const movementCountBeforeCancellation = (
     await db.query(`SELECT count(*)::int AS count FROM "InventoryMovement" WHERE "saleId"=$1`, [persistedSale.id])
   ).rows[0].count;
+  const originalIssueEvidenceBefore = (await db.query(`SELECT id,"saleItemId","productId","productBrandId",quantity,type,direction,
+    "movementCost"::text AS cost,"costBasis" FROM "InventoryMovement" WHERE "saleId"=$1 AND type='SALE_ISSUE' ORDER BY id`, [persistedSale.id])).rows;
+  const physicalRaceBaseline = (await db.query(`SELECT s."updatedAt",s."salesEmployeeId",
+    to_char((SELECT min(i."dueDate") FROM "Installment" i WHERE i."saleId"=s.id AND i."scheduleCurrent"),'YYYY-MM-DD') AS first_due,
+    (SELECT COALESCE(sum(i."scheduledAmount"),0)::text FROM "Installment" i WHERE i."saleId"=s.id AND i."scheduleCurrent") AS monthly
+    FROM "Sale" s WHERE s.id=$1`, [persistedSale.id])).rows[0];
+  const physicalRaceItems = (await db.query(`SELECT id,"productId","productBrandId",quantity,"unitPrice"::text AS price
+    FROM "SaleItem" WHERE "saleId"=$1 AND effective ORDER BY id`, [persistedSale.id])).rows;
+  const physicalCorrectionDrafts = ["receipt", "inspection"].map((operation, index) => ({
+    saleId: persistedSale.id, requestKey: randomUUID(), reason: `Price review prepared before physical return ${operation}`,
+    expectedUpdatedAt: physicalRaceBaseline.updatedAt.toISOString(), salesEmployeeId: physicalRaceBaseline.salesEmployeeId ?? "",
+    inventoryRecordingErrorConfirmed: false,
+    lines: physicalRaceItems.map((item, itemIndex) => ({ saleItemId: item.id, productId: item.productId,
+      productBrandId: item.productBrandId, quantity: item.quantity,
+      unitPrice: itemIndex === 0 ? (Number(item.price) + index + 1).toFixed(2) : item.price })),
+    monthlyAmount: physicalRaceBaseline.monthly === "0" ? "1000.00" : physicalRaceBaseline.monthly,
+    firstDueDate: physicalRaceBaseline.first_due ?? "2027-01-15",
+  }));
+  const physicalCorrectionReviews = [];
+  for (const draft of physicalCorrectionDrafts) {
+    const reviewed = await callAction(manifest, "src/app/(app)/sales/management-actions.ts", "reviewSaleFinancialCorrection", [draft], adminLogin.jar);
+    assert.equal(reviewed.value.success, true, reviewed.value.error);
+    physicalCorrectionReviews.push(reviewed.value.value);
+  }
+  const applyPhysicalCorrection = (index) => callAction(manifest, "src/app/(app)/sales/management-actions.ts", "applySaleFinancialCorrection",
+    [physicalCorrectionDrafts[index], physicalCorrectionReviews[index].stateDigest, physicalCorrectionReviews[index].payloadDigest], adminLogin.jar);
   const requestedCancellation = await callAction(
     manifest,
     "src/app/(app)/sales/management-actions.ts",
@@ -2130,10 +3287,13 @@ async function main() {
   }
   assert.equal(receiptAuditFailure.value.success, false);
   assert.equal((await db.query(`SELECT count(*)::int AS count FROM "SaleReturnReceipt" WHERE reference='PHYSICAL-001'`)).rows[0].count, 0);
-  const concurrentReceipts = await Promise.all([
+  const [correctionDuringReceipt, ...concurrentReceipts] = await Promise.all([
+    applyPhysicalCorrection(0),
     callAction(manifest, returnActionFile, "recordSaleReturnReceipt", [receiptInput], staffLogin.jar),
     callAction(manifest, returnActionFile, "recordSaleReturnReceipt", [receiptInput], staffLogin.jar),
   ]);
+  assert.equal(correctionDuringReceipt.value.success, false);
+  assert.match(correctionDuringReceipt.value.error, /active cancellation|unable to confirm the correction/i);
   assert.ok(concurrentReceipts.every((entry) => entry.value.success));
   assert.equal(new Set(concurrentReceipts.map((entry) => entry.value.receiptId)).size, 1);
   const receipt = concurrentReceipts[0];
@@ -2141,6 +3301,7 @@ async function main() {
   assert.equal(receiptReplay.value.success, true);
   assert.equal(receiptReplay.value.replayed, true);
   assert.equal(receiptReplay.value.receiptId, receipt.value.receiptId);
+  process.stdout.write("PASS Financial Sale Correction versus physical Product Returns receipt: pre-cancellation review rejected; concurrent authenticated receipts remained one idempotent record\n");
   const conflictingReceiptReplay = await callAction(manifest, returnActionFile, "recordSaleReturnReceipt", [{ ...receiptInput, notes: "Conflicting replay" }], staffLogin.jar);
   assert.equal(conflictingReceiptReplay.value.success, false);
   assert.equal(conflictingReceiptReplay.value.code, "IDEMPOTENCY_CONFLICT");
@@ -2151,12 +3312,38 @@ async function main() {
   const receiptItems = (await db.query(`SELECT id,quantity FROM "SaleReturnReceiptItem" WHERE "receiptId"=$1 ORDER BY id`, [receipt.value.receiptId])).rows;
   assert.equal(receiptItems.length, 1);
 
-  const inspection = await callAction(manifest, returnActionFile, "recordSaleReturnInspection", [{
+  const inspectionInput = {
     saleId: persistedSale.id, cancellationId, expectedCancellationUpdatedAt: cancellationWorkflow.updatedAt.toISOString(),
     idempotencyKey: unique("return-inspection"), notes: "Inspected after receipt",
     items: Array.from({ length: receiptItems[0].quantity }, (_, index) => ({ receiptItemId: receiptItems[0].id, quantity: 1, outcome: "RESTOCKABLE", conditionFinding: `Complete and undamaged unit ${index + 1}` })),
-  }], staffLogin.jar);
+  };
+  const [correctionDuringInspection, inspection] = await Promise.all([
+    applyPhysicalCorrection(1),
+    callAction(manifest, returnActionFile, "recordSaleReturnInspection", [inspectionInput], staffLogin.jar),
+  ]);
+  assert.equal(correctionDuringInspection.value.success, false);
+  assert.match(correctionDuringInspection.value.error, /active cancellation|unable to confirm the correction/i);
   assert.equal(inspection.value.success, true);
+  const physicalConflictState = (await db.query(`SELECT s."totalAmount"::text AS total,s.status,
+    (SELECT count(*)::int FROM "SaleCorrection" c WHERE c."saleId"=s.id) AS corrections,
+    (SELECT count(*)::int FROM "SaleItem" i WHERE i."saleId"=s.id AND i.effective) AS effective_items,
+    (SELECT count(*)::int FROM "SaleItem" i WHERE i."saleId"=s.id AND NOT i.effective) AS inactive_items,
+    (SELECT count(*)::int FROM "Payment" p WHERE p."saleId"=s.id AND p.status='POSTED') AS payments,
+    (SELECT count(*)::int FROM "PaymentAllocation" a JOIN "Payment" p ON p.id=a."paymentId" WHERE p."saleId"=s.id AND p.status='POSTED') AS allocations,
+    (SELECT count(*)::int FROM "SaleRefund" r JOIN "SaleCancellationSettlement" ss ON ss.id=r."settlementId" JOIN "SaleCancellation" c ON c.id=ss."cancellationId" WHERE c."saleId"=s.id) AS refunds,
+    (SELECT count(*)::int FROM "EmployeeCommissionSource" x JOIN "SaleItem" i ON i.id=x."saleItemId" WHERE i."saleId"=s.id) AS commission_sources,
+    (SELECT count(*)::int FROM "EmployeeCommissionAdjustment" a WHERE a."sourceType"='SALES' AND a."sourceId" IN
+      (SELECT x.id FROM "EmployeeCommissionSource" x JOIN "SaleItem" i ON i.id=x."saleItemId" WHERE i."saleId"=s.id)) AS commission_adjustments
+    FROM "Sale" s WHERE s.id=$1`, [persistedSale.id])).rows[0];
+  const financialCounts = (await db.query(`SELECT
+    (SELECT count(*)::int FROM "PaymentAllocation" a JOIN "Payment" p ON p.id=a."paymentId" WHERE p."saleId"=$1 AND p.status='POSTED') AS allocations,
+    (SELECT count(*)::int FROM "EmployeeCommissionSource" x JOIN "SaleItem" i ON i.id=x."saleItemId" WHERE i."saleId"=$1) AS commission_sources`, [persistedSale.id])).rows[0];
+  assert.deepEqual(physicalConflictState, { total: String(persistedSale.totalAmount), status: persistedSale.status,
+    corrections: 0, effective_items: physicalRaceItems.length, inactive_items: 0, payments: paymentCountBeforeCancellation,
+    allocations: financialCounts.allocations, refunds: 0, commission_sources: financialCounts.commission_sources, commission_adjustments: 0 });
+  assert.deepEqual((await db.query(`SELECT id,"saleItemId","productId","productBrandId",quantity,type,direction,
+    "movementCost"::text AS cost,"costBasis" FROM "InventoryMovement" WHERE "saleId"=$1 AND type='SALE_ISSUE' ORDER BY id`, [persistedSale.id])).rows, originalIssueEvidenceBefore);
+  process.stdout.write("PASS Financial Sale Correction versus physical Product Returns inspection: stale review rejected; financial, effective-item, commission and original-issue evidence unchanged\n");
   const inspectionItemsForDisposition = (await db.query(`SELECT i.id FROM "SaleReturnInspectionItem" i WHERE i."inspectionId"=$1 ORDER BY i.id`, [inspection.value.inspectionId])).rows;
   const dispositions = [];
   for (const inspectionItem of inspectionItemsForDisposition) {
@@ -2231,11 +3418,27 @@ async function main() {
   assert.equal((await db.query(`SELECT count(*)::int AS count FROM "SaleReturnReceipt" WHERE "saleReturnId"=(SELECT id FROM "SaleReturn" WHERE "cancellationId"=$1)`, [cancellationId])).rows[0].count, 1);
   assert.equal((await db.query(`SELECT count(*)::int AS count FROM "AuditLog" WHERE action='SALE_RETURN_RECEIPT_RECORDED' AND "entityId"=$1`, [receipt.value.receiptId])).rows[0].count, 1);
 
-  async function insertCancellationTestSale(label) {
+  async function insertCancellationTestSale(label, itemCount = 0) {
     const id = unique(`cancel-${label}`);
     const billNumber = String(++saleIdentitySequence).padStart(4, "0");
-    await db.query(`INSERT INTO "Sale" (id,"billNumber","customerId","totalAmount","advancePayment",status,"updatedAt") VALUES ($1,$2,$3,1000,100,'ACTIVE',NOW())`, [id, billNumber, persistedSale.customerId]);
-    return (await db.query(`SELECT id,"updatedAt" FROM "Sale" WHERE id=$1`, [id])).rows[0];
+    const itemIds = Array.from({ length: itemCount }, (_, index) => unique(index ? "historical-exception-item" : "historical-item"));
+    await db.query("BEGIN");
+    try {
+      await db.query(`INSERT INTO "Sale" (id,"billNumber","customerId","totalAmount","advancePayment",status,"updatedAt") VALUES ($1,$2,$3,1000,100,'ACTIVE',NOW())`, [id, billNumber, persistedSale.customerId]);
+      for (const [index, itemId] of itemIds.entries()) {
+        const unitPrice = 1000 / itemCount;
+        await db.query(`INSERT INTO "SaleItem" (id,"saleId","productId","productBrandId","productName",quantity,"unitPrice","lineTotal")
+          VALUES ($1,$2,$3,$4,$5,1,$6,$6)`,
+        [itemId, id, brandedProductId, productBrandId, index ? "Historical exception item" : "Historical branded item", unitPrice]);
+      }
+      await db.query(`INSERT INTO "Installment" (id,"saleId","installmentNumber","dueDate","scheduledAmount","createdAt","updatedAt")
+        VALUES ($1,$2,1,'2027-01-15',900,NOW(),NOW())`, [unique("cancellation-fixture-installment"), id]);
+      await db.query("COMMIT");
+    } catch (error) {
+      await db.query("ROLLBACK");
+      throw error;
+    }
+    return { ...(await db.query(`SELECT id,"updatedAt" FROM "Sale" WHERE id=$1`, [id])).rows[0], itemId: itemIds[0], exceptionItemId: itemIds[1] };
   }
   const restoredCostEvidence = (await db.query(`SELECT "costBasis","movementCost"::text,quantity FROM "InventoryMovement"
     WHERE "returnDispositionId"=ANY($1::text[]) AND "productId"=$2`, [dispositions,standardProductId])).rows;
@@ -2244,9 +3447,36 @@ async function main() {
     assert.equal(row.costBasis, "ORIGINAL_SALE");
     assert.equal(row.movementCost, row.quantity === 1 ? "700.01" : "1400.02");
   }
-  const historical = await insertCancellationTestSale("historical-no-issue");
-  const historicalItem = unique("historical-item");
-  await db.query(`INSERT INTO "SaleItem" (id,"saleId","productId","productBrandId","productName",quantity,"unitPrice","lineTotal") VALUES ($1,$2,$3,$4,'Historical branded item',1,1000,1000)`, [historicalItem, historical.id, brandedProductId, productBrandId]);
+  assert.deepEqual((await db.query(`SELECT id,"saleItemId","productId","productBrandId",quantity,type,direction,
+    "movementCost"::text AS cost,"costBasis" FROM "InventoryMovement" WHERE "saleId"=$1 AND type='SALE_ISSUE' ORDER BY id`, [persistedSale.id])).rows,
+    originalIssueEvidenceBefore);
+  const physicalRestorationProvenance = (await db.query(`SELECT restored.id AS movement_id,restored.quantity AS restored_quantity,
+    restored."movementCost"::text AS restored_cost,restored."costBasis" AS restored_basis,d.quantity AS disposition_quantity,
+    d."sourceIssueMovementId",d."saleItemId" AS disposition_item_id,source.type AS source_type,source."saleId" AS source_sale_id,source."saleItemId" AS source_item_id,
+    source."productId" AS source_product_id,source."productBrandId" AS source_brand_id,source.quantity AS source_quantity,
+    source."movementCost"::text AS source_cost
+    FROM "InventoryMovement" restored JOIN "SaleReturnDisposition" d ON d.id=restored."returnDispositionId"
+    JOIN "InventoryMovement" source ON source.id=d."sourceIssueMovementId"
+    WHERE restored."returnDispositionId"=ANY($1::text[]) ORDER BY restored.id`, [dispositions])).rows;
+  assert.equal(physicalRestorationProvenance.length, dispositions.length);
+  for (const row of physicalRestorationProvenance) {
+    assert.equal(row.source_type, "SALE_ISSUE");
+    assert.equal(row.source_sale_id, persistedSale.id);
+    assert.equal(row.source_item_id, row.disposition_item_id);
+    assert.equal(row.source_product_id, standardProductId);
+    assert.equal(row.source_brand_id, null);
+    assert.equal(row.restored_quantity, row.disposition_quantity);
+    assert.equal(row.restored_basis, "ORIGINAL_SALE");
+    assert.equal(row.restored_cost, row.restored_quantity === row.source_quantity ? row.source_cost : "700.01");
+  }
+  assert.equal((await db.query(`SELECT source.quantity-COALESCE(sum(restored.quantity),0) AS remaining
+    FROM "InventoryMovement" source LEFT JOIN "SaleReturnDisposition" d ON d."sourceIssueMovementId"=source.id
+    LEFT JOIN "InventoryMovement" restored ON restored."returnDispositionId"=d.id AND restored.type='RETURN_RESTOCK'
+    WHERE source."saleId"=$1 AND source.type='SALE_ISSUE' AND source."productId"=$2
+    GROUP BY source.id,source.quantity ORDER BY source.id LIMIT 1`, [persistedSale.id,standardProductId])).rows[0].remaining, "0");
+  process.stdout.write("PASS physical Product Returns provenance and costing: original issue rows immutable; each restock links to its sale-item source at ORIGINAL_SALE cost with no duplicate restored quantity\n");
+  const historical = await insertCancellationTestSale("historical-no-issue", 2);
+  const historicalItem = historical.itemId;
   const historicalStock = async () => (await db.query(`SELECT p."stockQuantity" AS base,b."stockQuantity" AS brand FROM "Product" p JOIN "ProductBrand" b ON b."productId"=p.id WHERE b.id=$1`, [productBrandId])).rows[0];
   const historicalBefore = await historicalStock();
   async function historicalAction(name, input) {
@@ -2636,7 +3866,7 @@ async function main() {
   }
   await assert.rejects(
     db.query(`DELETE FROM "ProductBrand" WHERE id=$1`, [returnProductBrandAId]),
-    { code: "23503" },
+    { code: "23514" },
   );
   const unavailable = await restore({
     ...mixedRestoreInput,
@@ -2796,7 +4026,9 @@ async function main() {
       const option = unique("browser-option");
       const other = unique("browser-other");
       const third = unique("browser-third");
-      await db.query(`INSERT INTO "Product" (id,name,price,"stockQuantity","categoryId","updatedAt") VALUES ($1,'Browser Base',1000,20,$3,NOW()),($2,'Browser Branded',1000,30,$3,NOW())`, [base, parent, categoryId]);
+      const baseName = role === "ADMIN" ? "Browser Base" : `Browser Base STAFF ${unique("catalog")}`;
+      const brandedName = role === "ADMIN" ? "Browser Branded" : `Browser Branded STAFF ${unique("catalog")}`;
+      await db.query(`INSERT INTO "Product" (id,name,price,"stockQuantity","categoryId","updatedAt") VALUES ($1,$4,1000,20,$3,NOW()),($2,$5,1000,30,$3,NOW())`, [base, parent, categoryId, baseName, brandedName]);
       await db.query(`INSERT INTO "ProductBrand" (id,"productId","brandId",price,"stockQuantity","updatedAt") VALUES ($1,$2,$3,1000,20,NOW()),($4,$2,$5,1000,40,NOW()),($6,$2,$7,1000,50,NOW())`, [option, parent, returnBrandAId, other, returnBrandBId, third, untouchedBrand]);
       const fixture = await verifiedSaleForm(manifest, adminLogin.jar, {
         billNumber: role === "ADMIN" ? "9980" : undefined,
@@ -2865,7 +4097,7 @@ async function main() {
     const visualReview = process.argv.includes("--cancellation-visual-review") || returnPlanningReview || returnPlanningProduction;
     if (returnPlanningReview) {
       await stopServer();
-      const configPath = "tsconfig.isolated-returns-review.json";
+      const configPath = `tsconfig.isolated-returns-review-${randomUUID()}.json`;
       await writeFile(configPath, await readFile("tsconfig.json"), { flag: "wx" });
       testTsconfig = configPath;
       server = startNext("dev");
@@ -3355,9 +4587,7 @@ async function main() {
 
   startStage("authenticated one-attempt refund Returns exceptions");
   const exceptionStockBefore = await historicalStock();
-  const reviewItemId = unique("return-exception-material-item");
-  await db.query(`INSERT INTO "SaleItem" (id,"saleId","productId","productBrandId","productName",quantity,"unitPrice","lineTotal")
-    VALUES ($1,$2,$3,$4,'Synthetic unfinished return item',1,100,100)`, [reviewItemId, historical.id, brandedProductId, productBrandId]);
+   const reviewItemId = historical.exceptionItemId;
   const { rows: [exceptionParent] } = await db.query('SELECT id FROM "SaleCancellationSettlement" WHERE "cancellationId"=$1',
     [historicalScope.cancellationId]);
   const exceptionScope = { ...historicalScope, settlementId: exceptionParent.id };
@@ -3483,11 +4713,23 @@ async function main() {
   );
 
   startStage("authenticated terminal cancellation completion");
-  const terminalSale = await insertCancellationTestSale("terminal-completion");
-  const terminalItem = unique("terminal-item");
-  await db.query(`INSERT INTO "SaleItem" (id,"saleId","productId","productName",quantity,"unitPrice","lineTotal")
-    SELECT $1,$2,"productId",'Synthetic retained unit',1,1000,1000 FROM "SaleItem" WHERE "saleId"=$3 LIMIT 1`,
-    [terminalItem, terminalSale.id, mixedSale.id]);
+  const terminalSale = await insertCancellationTestSale("terminal-completion", 1);
+  const terminalItem = terminalSale.itemId;
+  await db.query(`UPDATE "Sale" SET "salesEmployeeId"=$2 WHERE id=$1`, [terminalSale.id, registrationEmployees[0]]);
+  await db.query(`INSERT INTO "EmployeeCommissionSource" (id,"employeeId","saleItemId","businessDate","productName",quantity,"unitCommission",amount)
+    SELECT $1,$2,i.id,CURRENT_DATE,i."productName",i.quantity,5,5 FROM "SaleItem" i WHERE i.id=$3`,
+    [unique("terminal-commission-source"), registrationEmployees[0], terminalItem]);
+  const terminalCorrectionState = (await db.query(`SELECT s."updatedAt",i."productId",i."productBrandId",i.quantity,i."unitPrice"::text AS price
+    FROM "Sale" s JOIN "SaleItem" i ON i."saleId"=s.id AND i.id=$2 WHERE s.id=$1`, [terminalSale.id, terminalItem])).rows[0];
+  const terminalCorrectionDraft = { saleId: terminalSale.id, requestKey: randomUUID(), reason: "Correct the signed terminal sale price before cancellation processing",
+    expectedUpdatedAt: terminalCorrectionState.updatedAt.toISOString(), salesEmployeeId: registrationEmployees[0], inventoryRecordingErrorConfirmed: false,
+    lines: [{ saleItemId: terminalItem, productId: terminalCorrectionState.productId, productBrandId: terminalCorrectionState.productBrandId,
+      quantity: terminalCorrectionState.quantity, unitPrice: "1100.00" }], monthlyAmount: "100.00", firstDueDate: "2027-01-15" };
+  const terminalCorrectionReview = await callAction(manifest, "src/app/(app)/sales/management-actions.ts", "reviewSaleFinancialCorrection",
+    [terminalCorrectionDraft], adminLogin.jar);
+  assert.equal(terminalCorrectionReview.value.success, true, terminalCorrectionReview.value.error);
+  const applyReviewedTerminalCorrection = () => callAction(manifest, "src/app/(app)/sales/management-actions.ts", "applySaleFinancialCorrection",
+    [terminalCorrectionDraft, terminalCorrectionReview.value.value.stateDigest, terminalCorrectionReview.value.value.payloadDigest], adminLogin.jar);
   const terminalReturnAction = async (name, input) =>
     (await callAction(manifest, returnActionFile, name, [input], adminLogin.jar)).value;
   const requestedTerminal = await terminalReturnAction("requestSaleCancellation", {
@@ -3525,10 +4767,22 @@ async function main() {
     type: "RETAINED_BY_CUSTOMER", quantity: 1, reason: "Synthetic retained unit", idempotencyKey: unique("terminal-return") });
   assert.equal(kept.success, true);
   const keptAt = (await db.query(`SELECT "updatedAt" FROM "SaleReturnPlanItem" WHERE id=$1`, [kept.planId])).rows[0].updatedAt.toISOString();
-  const keptApproved = await terminalReturnAction("approveCustomerRetainedGoods", { ...returnScope, planId: kept.planId,
-    expectedPlanUpdatedAt: keptAt, arrangement: "Reviewed retained unit", settlementReference: "TERMINAL-RETURN",
-    idempotencyKey: unique("terminal-return-approve") });
+  const [correctionDuringReturns, keptApproved] = await Promise.all([
+    applyReviewedTerminalCorrection(),
+    terminalReturnAction("approveCustomerRetainedGoods", { ...returnScope, planId: kept.planId,
+      expectedPlanUpdatedAt: keptAt, arrangement: "Reviewed retained unit", settlementReference: "TERMINAL-RETURN",
+      idempotencyKey: unique("terminal-return-approve") }),
+  ]);
+  assert.equal(correctionDuringReturns.value.success, false);
+  assert.match(correctionDuringReturns.value.error, /active cancellation|unable to confirm the correction/i);
   assert.equal(keptApproved.success, true);
+  const returnsRaceState = (await db.query(`SELECT s."totalAmount"::text AS total,s.status,
+    (SELECT count(*)::int FROM "SaleCorrection" c WHERE c."saleId"=s.id) AS corrections,
+    (SELECT count(*)::int FROM "SaleReturnDisposition" d JOIN "SaleReturn" r ON r.id=d."saleReturnId" JOIN "SaleCancellation" c ON c.id=r."cancellationId" WHERE c."saleId"=s.id AND d.type='RETAINED_BY_CUSTOMER') AS retained,
+    (SELECT count(*)::int FROM "EmployeeCommissionSource" x JOIN "SaleItem" i ON i.id=x."saleItemId" WHERE i."saleId"=s.id) AS sources
+    FROM "Sale" s WHERE s.id=$1`, [terminalSale.id])).rows[0];
+  assert.deepEqual(returnsRaceState, { total: "1000.00", status: "ACTIVE", corrections: 0, retained: 1, sources: 1 });
+  process.stdout.write("PASS Financial Sale Correction versus Product Returns retained-goods approval race: cancellation guard rejected the stale correction and retained disposition committed once\n");
   const { response: payoutResponse, value: payoutPlan } = await callAction(manifest, "src/app/(app)/sales/refund-actions.ts", "createSaleRefundPlan", [{
     ...terminalScope, approvedRevisionId: terminalApproval.revisionId, expectedRevisionVersion: terminalApproval.version,
     amount: "100.00", method: "CASH", purpose: "Synthetic terminal payout", recipient: { mode: "ORIGINAL_CUSTOMER" },
@@ -3547,11 +4801,26 @@ async function main() {
   assert.equal(terminalClaim.status, 200);
   assert.ok((await terminalAction("readSaleSettlement", {})).details.completion.blocks.includes("MOVEMENT"));
   const terminalRecipient = terminalClaim.value.details.refundPlans.find(row => row.id === payoutPlan.refundId).recipientDisplay;
-  const terminalPaid = await cashCommand({ ...movementScope, expectedRefundVersion: 2, attemptId: terminalClaim.value.movement.attemptId,
-    expectedAttemptVersion: 1, idempotencyKey: unique("terminal-cash-confirm"), command: { operation: "CONFIRM_REFUND_DISBURSEMENT",
-      evidence: { amount: "100.00", recipient: terminalRecipient, movedAt: new Date().toISOString(),
-        handoverActorId: adminId, reason: "Synthetic reviewed payout", evidenceLocator: "terminal-payout-copy" } } });
+  const [correctionDuringRefund, terminalPaid] = await Promise.all([
+    applyReviewedTerminalCorrection(),
+    cashCommand({ ...movementScope, expectedRefundVersion: 2, attemptId: terminalClaim.value.movement.attemptId,
+      expectedAttemptVersion: 1, idempotencyKey: unique("terminal-cash-confirm"), command: { operation: "CONFIRM_REFUND_DISBURSEMENT",
+        evidence: { amount: "100.00", recipient: terminalRecipient, movedAt: new Date().toISOString(),
+          handoverActorId: adminId, reason: "Synthetic reviewed payout", evidenceLocator: "terminal-payout-copy" } } }),
+  ]);
+  assert.equal(correctionDuringRefund.value.success, false);
+  assert.match(correctionDuringRefund.value.error, /active cancellation|unable to confirm the correction/i);
   assert.equal(terminalPaid.status, 200);
+  const refundRaceState = (await db.query(`SELECT s."totalAmount"::text AS total,s.status,
+    (SELECT count(*)::int FROM "SaleCorrection" c WHERE c."saleId"=s.id) AS corrections,
+    (SELECT count(*)::int FROM "SaleRefund" r WHERE r.id=$2 AND r.status='PAID') AS paid_refunds,
+    (SELECT count(*)::int FROM "RefundMovementAttempt" a WHERE a."refundId"=$2 AND a.status='CONFIRMED') AS confirmed_movements,
+    (SELECT count(*)::int FROM "Payment" p WHERE p."saleId"=s.id AND p.status='POSTED') AS payments,
+    (SELECT count(*)::int FROM "PaymentAllocation" a JOIN "Payment" p ON p.id=a."paymentId" WHERE p."saleId"=s.id AND p.status='POSTED') AS allocations
+    FROM "Sale" s WHERE s.id=$1`, [terminalSale.id, payoutPlan.refundId])).rows[0];
+  assert.deepEqual(refundRaceState, { total: "1000.00", status: "ACTIVE", corrections: 0, paid_refunds: 1,
+    confirmed_movements: 1, payments: 0, allocations: 0 });
+  process.stdout.write("PASS Financial Sale Correction versus confirmed refund execution race: cancellation guard rejected the stale correction and one evidenced refund committed\n");
   let originalDigest = terminalPaid.value.details.completion.digest;
   assert.match(originalDigest, /^[0-9a-f]{64}$/);
   const staffReview = await terminalAction("readSaleSettlement", {}, staffLogin.jar);

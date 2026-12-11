@@ -292,7 +292,14 @@ export function DetailsContent({ sale }: { sale: RecentSaleDetails }) {
         </div>
       </DetailSection>
 
-      <DetailSection icon={CalendarDays} title="Installment information">
+      <details className="group overflow-hidden rounded-xl border border-border/70">
+        <summary className="flex cursor-pointer list-none items-center gap-2 border-b border-border/60 bg-muted/25 px-4 py-2.5 [&::-webkit-details-marker]:hidden">
+          <CalendarDays className="size-4 text-muted-foreground" aria-hidden="true" />
+          <span className="text-sm font-semibold">Installment information</span>
+          <span className="ms-auto text-xs text-muted-foreground group-open:hidden">Show</span>
+          <span className="ms-auto hidden text-xs text-muted-foreground group-open:block">Hide</span>
+        </summary>
+        <div className="p-4">
         {sale.installments.length === 0 ? (
           <p className="text-xs text-muted-foreground">
             No installment schedule exists for this fully paid sale.
@@ -371,7 +378,8 @@ export function DetailsContent({ sale }: { sale: RecentSaleDetails }) {
             )}
           </div>
         )}
-      </DetailSection>
+        </div>
+      </details>
 
       <DetailSection icon={CreditCard} title="Posted payment history">
         {sale.payments.length === 0 ? (
@@ -418,6 +426,69 @@ export function DetailsContent({ sale }: { sale: RecentSaleDetails }) {
           </div>
         )}
       </DetailSection>
+      {sale.corrections.length > 0 && <details className="group overflow-hidden rounded-xl border border-border/70">
+        <summary className="flex cursor-pointer list-none items-center gap-2 border-b border-border/60 bg-muted/25 px-4 py-2.5 [&::-webkit-details-marker]:hidden">
+          <FileText className="size-4 text-muted-foreground" aria-hidden="true" />
+          <span className="text-sm font-semibold">Financial correction history</span>
+          <span className="ms-auto text-xs text-muted-foreground group-open:hidden">Show</span>
+          <span className="ms-auto hidden text-xs text-muted-foreground group-open:block">Hide</span>
+        </summary>
+        <div className="space-y-3 p-4">
+          {sale.corrections.map((entry) => {
+            const before = entry.beforeData && typeof entry.beforeData === "object" ? entry.beforeData as Record<string, unknown> : {};
+            const after = entry.afterData && typeof entry.afterData === "object" ? entry.afterData as Record<string, unknown> : {};
+            const items = Array.isArray(after.items) ? after.items : [];
+            const beforeItems = Array.isArray(before.items) ? before.items : [];
+            const replacements = Array.isArray(after.replacements) ? after.replacements : [];
+            const salesperson = after.salesperson && typeof after.salesperson === "object" ? after.salesperson as Record<string, unknown> : null;
+            const commissionTransfers = Array.isArray(after.commissionTransfers) ? after.commissionTransfers : [];
+            const scheduleAfter = entry.scheduleAfter && typeof entry.scheduleAfter === "object" ? entry.scheduleAfter as Record<string, unknown> : {};
+            const scheduleItems = Array.isArray(scheduleAfter.installments) ? scheduleAfter.installments : [];
+            return <article key={entry.id} className="rounded-lg border border-border/60 p-3 text-xs">
+              <div className="flex flex-wrap justify-between gap-2">
+                <p className="font-semibold">Correction #{entry.sequence} · {formatDate(entry.createdAt)}</p>
+                <p className="text-muted-foreground">Administrator: {entry.administrator}</p>
+              </div>
+              <p className="mt-2 whitespace-pre-wrap">{entry.reason}</p>
+              <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                <p>Sale total: {typeof before.totalAmount === "string" ? formatLKR(before.totalAmount) : "—"} → {typeof after.totalAmount === "string" ? formatLKR(after.totalAmount) : "—"}</p>
+                <p>Schedule revision: {entry.scheduleRevisionId ?? "None"}</p>
+                {salesperson && <p>Salesperson: {String((salesperson.before as Record<string, unknown> | null)?.name ?? "Unassigned")} → {String((salesperson.after as Record<string, unknown> | null)?.name ?? "Unassigned")}</p>}
+              </div>
+              {commissionTransfers.length > 0 && <ul className="mt-2 space-y-1 text-muted-foreground">
+                {commissionTransfers.map((raw, index) => {
+                  const transfer = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
+                  return <li key={index}>{String(transfer.productName ?? "Sale item")}: original entitlement adjusted to zero; corrected entitlement {typeof transfer.entitlement === "string" ? formatLKR(transfer.entitlement) : "unresolved"} using preserved historical rate {typeof transfer.preservedUnitRate === "string" ? formatLKR(transfer.preservedUnitRate) : "unresolved"}</li>;
+                })}
+              </ul>}
+              {items.length > 0 && <ul className="mt-2 space-y-1 text-muted-foreground">
+                {items.map((raw, index) => {
+                  const item = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
+                  return <li key={index}>{String(item.productName ?? "Product")} · qty {String(item.quantity ?? "—")} · unit {typeof item.unitPrice === "string" ? formatLKR(item.unitPrice) : "—"}</li>;
+                })}
+              </ul>}
+              {replacements.length > 0 && <ul className="mt-2 space-y-1">
+                {replacements.map((raw, index) => {
+                  const replacement = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
+                  const original = beforeItems.map((value) => value && typeof value === "object" ? value as Record<string, unknown> : {})
+                    .find((item) => item.id === replacement.originalSaleItemId);
+                  const corrected = items.map((value) => value && typeof value === "object" ? value as Record<string, unknown> : {})
+                    .find((item) => item.productId === replacement.replacementProductId && item.productBrandId === replacement.replacementProductBrandId);
+                  return <li key={index} className="text-muted-foreground">Replaced {String(original?.productName ?? replacement.originalProductId ?? "original item")} / {String(original?.brandName ?? "No brand")} with {String(corrected?.productName ?? replacement.replacementProductId ?? "replacement")} / {String(corrected?.brandName ?? "No brand")}</li>;
+                })}
+              </ul>}
+              {scheduleItems.length > 0 && <div className="mt-2 rounded-md bg-muted/30 p-2"><p className="font-medium">Remaining schedule after correction</p><ul className="mt-1 grid gap-x-3 sm:grid-cols-2">{scheduleItems.map((raw, index) => {
+                const installment = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
+                return <li key={index}>#{String(installment.installmentNumber ?? "")} · {String(installment.dueDate ?? "")} · {typeof installment.scheduledAmount === "string" ? formatLKR(installment.scheduledAmount) : "—"}</li>;
+              })}</ul></div>}
+              <p className="mt-2 text-muted-foreground">Inventory evidence: {entry.inventoryMovementIds.length ? entry.inventoryMovementIds.join(", ") : "None"}</p>
+              <p className="text-muted-foreground">Commission evidence: {entry.commissionAdjustmentIds.length ? entry.commissionAdjustmentIds.join(", ") : "None"}</p>
+              <p className="text-muted-foreground">Commission source references: {entry.commissionSourceIds.length ? entry.commissionSourceIds.join(", ") : "None"}</p>
+              <p className="text-muted-foreground">Employee credit references: {entry.commissionCreditIds.length ? entry.commissionCreditIds.join(", ") : "None"}</p>
+            </article>;
+          })}
+        </div>
+      </details>}
     </div>
   );
 }

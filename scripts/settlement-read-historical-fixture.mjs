@@ -39,6 +39,8 @@ export async function migrateWithHistoricalSettlementFixture(db, verifiedTestUrl
     }
     await writeFile(config, 'export default { schema: "./schema.prisma", migrations: { path: "./migrations" }, datasource: { url: process.env.DATABASE_URL } };\n');
     run(config);
+    await db.query(`INSERT INTO "Vehicle" (id,"registrationNumber","vehicleType","lastMaintenanceDate",notes)
+      VALUES ('read-legacy-vehicle',' wp pa-0099 ','Van','2024-06-15','Legacy note')`);
     await db.query(`
       BEGIN;
       INSERT INTO "User" (id,username,"passwordHash",role,"isActive","updatedAt")
@@ -169,9 +171,14 @@ export async function migrateWithHistoricalSettlementFixture(db, verifiedTestUrl
     const commissionMigration = "20261206120000_add_sales_commission_sources";
     const employmentMigration = "20261206130000_add_employee_employment_periods";
     const financialMigration = "20261206140000_add_employee_commission_adjustments";
-    if (names.length !== 38 || names[31] !== costMigration || names[32] !== employeeMigration || names[33] !== deferredMigration ||
+    const vehicleMigration = "20261207100000_vehicle_management";
+    const saleCorrectionMigration = "20261208100000_sale_correction_foundation";
+    const collectionAreaMigration = "20261208120000_collection_area_registry";
+    const collectionSubmissionMigration = "20261208140000_collection_submission";
+    if (names.length < 42 || names[31] !== costMigration || names[32] !== employeeMigration || names[33] !== deferredMigration ||
       names[34] !== orderMigration || names[35] !== commissionMigration || names[36] !== employmentMigration ||
-      names[37] !== financialMigration) throw new Error("Unexpected migration sequence.");
+      names[37] !== financialMigration || names[38] !== vehicleMigration || names[39] !== saleCorrectionMigration ||
+      names[40] !== collectionAreaMigration || names[41] !== collectionSubmissionMigration) throw new Error("Unexpected migration sequence.");
     for (const name of names.slice(collectionBoundary + 2, 31)) {
       await mkdir(join(stage, "migrations", name));
       await copyFile(join(source, name, "migration.sql"), join(stage, "migrations", name, "migration.sql"));
@@ -302,6 +309,46 @@ export async function migrateWithHistoricalSettlementFixture(db, verifiedTestUrl
       throw new Error("Commission finance upgrade changed inventory or fabricated financial evidence.");
     }
     console.log("PASS 37-to-38 commission finance upgrade preserved records without inventing financial evidence");
+    const legacyVehicleBefore = (await db.query(`SELECT id,"registrationNumber","vehicleType","lastMaintenanceDate",notes FROM "Vehicle" WHERE id='read-legacy-vehicle'`)).rows[0];
+    await mkdir(join(stage, "migrations", vehicleMigration));
+    await copyFile(join(source, vehicleMigration, "migration.sql"), join(stage, "migrations", vehicleMigration, "migration.sql"));
+    run(config);
+    const legacyVehicleAfter = (await db.query(`SELECT id,"registrationNumber","registrationNormalized",name,"vehicleType","lastMaintenanceDate",notes FROM "Vehicle" WHERE id='read-legacy-vehicle'`)).rows[0];
+    if (legacyVehicleAfter.id !== legacyVehicleBefore.id || legacyVehicleAfter.registrationNumber !== "wp pa-0099" ||
+      legacyVehicleAfter.registrationNormalized !== "WPPA-0099" || legacyVehicleAfter.name !== "wp pa-0099" ||
+      legacyVehicleAfter.vehicleType !== legacyVehicleBefore.vehicleType ||
+      legacyVehicleAfter.lastMaintenanceDate.toISOString() !== legacyVehicleBefore.lastMaintenanceDate.toISOString() ||
+      legacyVehicleAfter.notes !== legacyVehicleBefore.notes ||
+      (await db.query(`SELECT 1 FROM "VehicleDriverDay" UNION ALL SELECT 1 FROM "VehicleMaintenance" UNION ALL SELECT 1 FROM "VehicleExpense" LIMIT 1`)).rowCount) {
+      throw new Error("Vehicle upgrade changed legacy identity/details or fabricated vehicle history.");
+    }
+    console.log("PASS 38-to-39 vehicle upgrade preserved legacy identity and dates without fabricating history");
+    const beforeFinancialCorrection = await inventorySnapshot(false);
+    await mkdir(join(stage, "migrations", saleCorrectionMigration));
+    await copyFile(join(source, saleCorrectionMigration, "migration.sql"), join(stage, "migrations", saleCorrectionMigration, "migration.sql"));
+    run(config);
+    const afterFinancialCorrection = await inventorySnapshot(false);
+    afterFinancialCorrection.Installment = (await db.query(`SELECT (to_jsonb(t) - 'scheduleCurrent')::text AS record FROM "Installment" t ORDER BY id`)).rows;
+    if (JSON.stringify(beforeFinancialCorrection) !== JSON.stringify(afterFinancialCorrection) ||
+      (await db.query(`SELECT 1 FROM "Installment" WHERE NOT "scheduleCurrent" UNION ALL
+        SELECT 1 FROM "SaleCorrection" UNION ALL SELECT 1 FROM "SaleScheduleRevision" LIMIT 1`)).rowCount) {
+      throw new Error("Sale Correction migration changed historical financial rows or fabricated correction evidence.");
+    }
+    console.log("PASS 39-to-40 Sale Correction upgrade preserved historical financial rows and did not fabricate corrections");
+    await mkdir(join(stage, "migrations", collectionAreaMigration));
+    await copyFile(join(source, collectionAreaMigration, "migration.sql"), join(stage, "migrations", collectionAreaMigration, "migration.sql"));
+    run(config);
+    if ((await db.query(`SELECT 1 FROM "CollectionArea" LIMIT 1`)).rowCount) {
+      throw new Error("Collection Area migration rewrote historical area values into the new registry.");
+    }
+    console.log("PASS 40-to-41 Collection Area registry migration preserved all historical text without backfill");
+    await mkdir(join(stage, "migrations", collectionSubmissionMigration));
+    await copyFile(join(source, collectionSubmissionMigration, "migration.sql"), join(stage, "migrations", collectionSubmissionMigration, "migration.sql"));
+    run(config);
+    if ((await db.query(`SELECT 1 FROM "CollectionSubmission" UNION ALL SELECT 1 FROM "CollectionBatch" WHERE "submissionId" IS NOT NULL LIMIT 1`)).rowCount) {
+      throw new Error("Collection submission migration rewrote or fabricated historical receipt identity.");
+    }
+    console.log("PASS 41-to-42 Collection Submission migration preserved historical collections without fabricated submissions");
     const inventory = await db.query(`SELECT id,"stockQuantity","openingBaseline","lowStockThreshold" FROM "Product"
       WHERE id LIKE 'inventory-legacy-%' UNION ALL SELECT id,"stockQuantity","openingBaseline","lowStockThreshold"
       FROM "ProductBrand" WHERE id='inventory-legacy-variant' ORDER BY id`);

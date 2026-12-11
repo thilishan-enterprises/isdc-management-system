@@ -1,0 +1,137 @@
+﻿# Vehicle Final UI Consistency — Screenshot Index
+
+This archive contains 122 actual authenticated Chromium screenshots: 75 retained production captures and 47 fresh Turbopack development captures from the final clean 4/4 browser run against disposable PostgreSQL 16.
+
+Development screenshots were taken after the relevant UI state became visible, with finite animations disabled. The Next.js development indicator was hidden only in screenshot rendering. Earlier production popover/dialog images with transition frames were omitted and replaced with current, settled development captures.
+
+## Screenshots
+
+- **batch-collection-vehicle-review-desktop.png** — Previously accepted production verification; visible state: batch collection vehicle review desktop.
+- **batch-collection-vehicle-success-desktop.png** — Previously accepted production verification; visible state: batch collection vehicle success desktop.
+- **desktop-dev-directory.png** — Final development verification; visible state: desktop dev directory.
+- **desktop-dev-directory-edit-dialog.png** — Final development verification; visible state: desktop dev directory edit dialog.
+- **desktop-dev-directory-filters-while-selected.png** — Final development verification; visible state: desktop dev directory filters while selected.
+- **desktop-dev-directory-lifecycle-confirmation.png** — Final development verification; visible state: desktop dev directory lifecycle confirmation.
+- **desktop-dev-directory-multiple-selection.png** — Final development verification; visible state: desktop dev directory multiple selection.
+- **desktop-dev-directory-single-selection.png** — Final development verification; visible state: desktop dev directory single selection.
+- **desktop-dev-driver-assignment-dialog-mobile-short.png** — Final development verification; visible state: desktop dev driver assignment dialog mobile short.
+- **desktop-dev-expense-dialog-mobile.png** — Final development verification; visible state: desktop dev expense dialog mobile.
+- **desktop-dev-expenses-dark-mobile.png** — Final development verification; visible state: desktop dev expenses dark mobile.
+- **desktop-dev-expenses-section-mobile.png** — Final development verification; visible state: desktop dev expenses section mobile.
+- **desktop-dev-expenses-short-desktop.png** — Final development verification; visible state: desktop dev expenses short desktop.
+- **desktop-dev-maintenance-calculated-next-date.png** — Final development verification; visible state: desktop dev maintenance calculated next date.
+- **desktop-dev-maintenance-calendar-open.png** — Final development verification; visible state: desktop dev maintenance calendar open.
+- **desktop-dev-maintenance-dialog-mobile-short.png** — Final development verification; visible state: desktop dev maintenance dialog mobile short.
+- **desktop-dev-maintenance-schedule-dialog.png** — Final development verification; visible state: desktop dev maintenance schedule dialog.
+- **desktop-dev-maintenance-section.png** — Final development verification; visible state: desktop dev maintenance section.
+- **desktop-dev-overview.png** — Final development verification; visible state: desktop dev overview.
+- **desktop-dev-overview-filter-popover.png** — Final development verification; visible state: desktop dev overview filter popover.
+- **desktop-dev-overview-month-picker-open.png** — Final development verification; visible state: desktop dev overview month picker open.
+- **desktop-dev-overview-statistics-hidden.png** — Final development verification; visible state: desktop dev overview statistics hidden.
+- **desktop-dev-register-form.png** — Final development verification; visible state: desktop dev register form.
+- **desktop-dev-staff-details.png** — Final development verification; visible state: desktop dev staff details.
+- **desktop-dev-vehicle-information.png** — Final development verification; visible state: desktop dev vehicle information.
+- **details-1440x600-desktop.png** — Previously accepted production verification; visible state: details 1440x600 desktop.
+- **details-320-mobile.png** — Previously accepted production verification; visible state: details 320 mobile.
+- **details-dark-desktop.png** — Previously accepted production verification; visible state: details dark desktop.
+- **details-dark-mobile.png** — Previously accepted production verification; visible state: details dark mobile.
+- **directory-desktop.png** — Previously accepted production verification; visible state: directory desktop.
+- **directory-filtered-desktop.png** — Previously accepted production verification; visible state: directory filtered desktop.
+- **directory-mobile.png** — Previously accepted production verification; visible state: directory mobile.
+- **directory-multiple-selection-desktop.png** — Previously accepted production verification; visible state: directory multiple selection desktop.
+- **directory-multiple-selection-mobile.png** — Previously accepted production verification; visible state: directory multiple selection mobile.
+- **directory-page-1-desktop.png** — Previously accepted production verification; visible state: directory page 1 desktop.
+- **directory-page-2-desktop.png** — Previously accepted production verification; visible state: directory page 2 desktop.
+- **directory-reactivate-context-desktop.png** — Previously accepted production verification; visible state: directory reactivate context desktop.
+- **directory-reactivate-context-mobile.png** — Previously accepted production verification; visible state: directory reactivate context mobile.
+- **directory-search-desktop.png** — Previously accepted production verification; visible state: directory search desktop.
+- **directory-selection-page-2-desktop.png** — Previously accepted production verification; visible state: directory selection page 2 desktop.
+- **directory-selection-page-2-mobile.png** — Previously accepted production verification; visible state: directory selection page 2 mobile.
+- **directory-selection-restored-desktop.png** — Previously accepted production verification; visible state: directory selection restored desktop.
+- **directory-selection-restored-mobile.png** — Previously accepted production verification; visible state: directory selection restored mobile.
+- **directory-selection-view-desktop.png** — Previously accepted production verification; visible state: directory selection view desktop.
+- **directory-selection-view-mobile.png** — Previously accepted production verification; visible state: directory selection view mobile.
+- **directory-single-selection-desktop.png** — Previously accepted production verification; visible state: directory single selection desktop.
+- **directory-single-selection-mobile.png** — Previously accepted production verification; visible state: directory single selection mobile.
+- **driver-assignment-desktop.png** — Previously accepted production verification; visible state: driver assignment desktop.
+- **driver-assignment-mobile.png** — Previously accepted production verification; visible state: driver assignment mobile.
+- **driver-history-desktop.png** — Previously accepted production verification; visible state: driver history desktop.
+- **driver-history-mobile.png** — Previously accepted production verification; visible state: driver history mobile.
+- **driver-history-section-desktop.png** — Previously accepted production verification; visible state: driver history section desktop.
+- **driver-history-section-mobile.png** — Previously accepted production verification; visible state: driver history section mobile.
+- **employee-assignment-multiple-vehicles-desktop.png** — Previously accepted production verification; visible state: employee assignment multiple vehicles desktop.
+- **employee-assignment-removal-desktop.png** — Previously accepted production verification; visible state: employee assignment removal desktop.
+- **expense-form-desktop.png** — Previously accepted production verification; visible state: expense form desktop.
+- **expense-form-mobile.png** — Previously accepted production verification; visible state: expense form mobile.
+- **expense-history-desktop.png** — Previously accepted production verification; visible state: expense history desktop.
+- **expense-history-mobile.png** — Previously accepted production verification; visible state: expense history mobile.
+- **expenses-section-desktop.png** — Previously accepted production verification; visible state: expenses section desktop.
+- **expenses-section-mobile.png** — Previously accepted production verification; visible state: expenses section mobile.
+- **individual-collection-vehicle-success-desktop.png** — Previously accepted production verification; visible state: individual collection vehicle success desktop.
+- **maintenance-dialog-short-desktop.png** — Previously accepted production verification; visible state: maintenance dialog short desktop.
+- **maintenance-dialog-short-mobile.png** — Previously accepted production verification; visible state: maintenance dialog short mobile.
+- **maintenance-history-desktop.png** — Previously accepted production verification; visible state: maintenance history desktop.
+- **maintenance-history-mobile.png** — Previously accepted production verification; visible state: maintenance history mobile.
+- **maintenance-rescheduled-desktop.png** — Previously accepted production verification; visible state: maintenance rescheduled desktop.
+- **maintenance-rescheduled-mobile.png** — Previously accepted production verification; visible state: maintenance rescheduled mobile.
+- **maintenance-section-desktop.png** — Previously accepted production verification; visible state: maintenance section desktop.
+- **maintenance-section-mobile.png** — Previously accepted production verification; visible state: maintenance section mobile.
+- **mobile-dev-directory.png** — Final development verification; visible state: mobile dev directory.
+- **mobile-dev-directory-edit-dialog.png** — Final development verification; visible state: mobile dev directory edit dialog.
+- **mobile-dev-directory-filters-while-selected.png** — Final development verification; visible state: mobile dev directory filters while selected.
+- **mobile-dev-directory-lifecycle-confirmation.png** — Final development verification; visible state: mobile dev directory lifecycle confirmation.
+- **mobile-dev-directory-multiple-selection.png** — Final development verification; visible state: mobile dev directory multiple selection.
+- **mobile-dev-directory-single-selection.png** — Final development verification; visible state: mobile dev directory single selection.
+- **mobile-dev-driver-assignment-dialog-mobile-short.png** — Final development verification; visible state: mobile dev driver assignment dialog mobile short.
+- **mobile-dev-expense-dialog-mobile.png** — Final development verification; visible state: mobile dev expense dialog mobile.
+- **mobile-dev-expenses-dark-mobile.png** — Final development verification; visible state: mobile dev expenses dark mobile.
+- **mobile-dev-expenses-section-mobile.png** — Final development verification; visible state: mobile dev expenses section mobile.
+- **mobile-dev-expenses-short-desktop.png** — Final development verification; visible state: mobile dev expenses short desktop.
+- **mobile-dev-maintenance-calculated-next-date.png** — Final development verification; visible state: mobile dev maintenance calculated next date.
+- **mobile-dev-maintenance-calendar-open.png** — Final development verification; visible state: mobile dev maintenance calendar open.
+- **mobile-dev-maintenance-dialog-mobile-short.png** — Final development verification; visible state: mobile dev maintenance dialog mobile short.
+- **mobile-dev-maintenance-schedule-dialog.png** — Final development verification; visible state: mobile dev maintenance schedule dialog.
+- **mobile-dev-maintenance-section.png** — Final development verification; visible state: mobile dev maintenance section.
+- **mobile-dev-overview.png** — Final development verification; visible state: mobile dev overview.
+- **mobile-dev-overview-filter-popover.png** — Final development verification; visible state: mobile dev overview filter popover.
+- **mobile-dev-overview-month-picker-open.png** — Final development verification; visible state: mobile dev overview month picker open.
+- **mobile-dev-overview-statistics-hidden.png** — Final development verification; visible state: mobile dev overview statistics hidden.
+- **mobile-dev-register-form.png** — Final development verification; visible state: mobile dev register form.
+- **mobile-dev-register-form-lower-controls.png** — Final development verification; visible state: mobile dev register form lower controls.
+- **mobile-dev-staff-details.png** — Final development verification; visible state: mobile dev staff details.
+- **mobile-dev-vehicle-information.png** — Final development verification; visible state: mobile dev vehicle information.
+- **overview-desktop.png** — Previously accepted production verification; visible state: overview desktop.
+- **overview-horizontal-desktop.png** — Previously accepted production verification; visible state: overview horizontal desktop.
+- **overview-horizontal-mobile.png** — Previously accepted production verification; visible state: overview horizontal mobile.
+- **overview-inactive-filter-desktop.png** — Previously accepted production verification; visible state: overview inactive filter desktop.
+- **overview-inactive-filter-mobile.png** — Previously accepted production verification; visible state: overview inactive filter mobile.
+- **overview-mobile.png** — Previously accepted production verification; visible state: overview mobile.
+- **overview-month-picker-open-desktop.png** — Previously accepted production verification; visible state: overview month picker open desktop.
+- **overview-month-picker-open-mobile.png** — Previously accepted production verification; visible state: overview month picker open mobile.
+- **overview-previous-month-desktop.png** — Previously accepted production verification; visible state: overview previous month desktop.
+- **overview-previous-month-mobile.png** — Previously accepted production verification; visible state: overview previous month mobile.
+- **overview-statistics-hidden-desktop.png** — Previously accepted production verification; visible state: overview statistics hidden desktop.
+- **overview-statistics-hidden-mobile.png** — Previously accepted production verification; visible state: overview statistics hidden mobile.
+- **reconciled-financial-details-desktop.png** — Previously accepted production verification; visible state: reconciled financial details desktop.
+- **reconciled-financial-details-mobile.png** — Previously accepted production verification; visible state: reconciled financial details mobile.
+- **reconciled-overview-desktop.png** — Previously accepted production verification; visible state: reconciled overview desktop.
+- **reconciled-overview-mobile.png** — Previously accepted production verification; visible state: reconciled overview mobile.
+- **register-form-desktop.png** — Previously accepted production verification; visible state: register form desktop.
+- **register-form-mobile.png** — Previously accepted production verification; visible state: register form mobile.
+- **sale-vehicle-submission-desktop.png** — Previously accepted production verification; visible state: sale vehicle submission desktop.
+- **sale-vehicle-submitted-desktop.png** — Previously accepted production verification; visible state: sale vehicle submitted desktop.
+- **staff-details-desktop.png** — Previously accepted production verification; visible state: staff details desktop.
+- **staff-details-mobile.png** — Previously accepted production verification; visible state: staff details mobile.
+- **staff-directory-selection-desktop.png** — Previously accepted production verification; visible state: staff directory selection desktop.
+- **staff-directory-selection-mobile.png** — Previously accepted production verification; visible state: staff directory selection mobile.
+- **vehicle-details-desktop.png** — Previously accepted production verification; visible state: vehicle details desktop.
+- **vehicle-details-mobile.png** — Previously accepted production verification; visible state: vehicle details mobile.
+- **vehicle-information-desktop.png** — Previously accepted production verification; visible state: vehicle information desktop.
+- **vehicle-information-mobile.png** — Previously accepted production verification; visible state: vehicle information mobile.
+
+## Coverage notes
+
+- Production captures retain the accepted authenticated ADMIN/STAFF workflows, directory pagination, selection across pages and refresh, finance integrations, dark theme, 320px mobile and short desktop states.
+- Fresh development captures include Overview toolbar and statistics, Overview filters and month selector, directory single/multiple selection and filters while selected, Vehicle-to-Products selection isolation and return persistence, registration form with mobile lower controls, Edit Vehicle, lifecycle confirmation, maintenance calendar and calculated date, separate scheduling, driver assignment, expense recording, details sections, and responsive states.
+- The fresh development browser diagnostics reported zero console errors, zero console warnings, and zero uncaught page errors for ADMIN and STAFF desktop/mobile.
+

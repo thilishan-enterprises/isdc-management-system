@@ -61,16 +61,19 @@ export function allocateCommissionPayment(rows: readonly CommissionBalance[], am
 export async function applyCommissionCredits(
   tx: Prisma.TransactionClient, employeeId: string, credits: ReturnType<typeof allocateCommissionPayment>["credit"],
 ) {
+  const paymentIds: string[] = [];
   for (const credit of credits) {
-    await tx.employeeCommissionPayment.create({ data: {
+    const payment = await tx.employeeCommissionPayment.create({ data: {
       employeeId, kind: "CREDIT", requestKey: randomUUID(), amount: 0,
       reason: "Carry forward overpaid commission",
       allocations: { create: [
         { businessDate: credit.from, amount: decimalCents(-credit.value) },
         { businessDate: credit.to, amount: decimalCents(credit.value) },
       ] },
-    } });
+    }, select: { id: true } });
+    paymentIds.push(payment.id);
   }
+  return paymentIds;
 }
 
 export function commissionPaymentPlanKey(plan: ReturnType<typeof allocateCommissionPayment>) {

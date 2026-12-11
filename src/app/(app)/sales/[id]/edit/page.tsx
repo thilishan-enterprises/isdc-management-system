@@ -67,6 +67,7 @@ async function EditSaleContent({ params, searchParams }: EditSalePageProps) {
             additionalMobile: true,
             address: true,
             area: true,
+            guarantorDetails: true,
           },
         },
         customerSnapshot: {
@@ -77,12 +78,16 @@ async function EditSaleContent({ params, searchParams }: EditSalePageProps) {
             additionalMobile: true,
             address: true,
             area: true,
+            guarantorDetails: true,
           },
         },
         items: {
+          where: { effective: true },
           orderBy: [{ createdAt: "asc" }, { id: "asc" }],
           select: {
             id: true,
+            productId: true,
+            productBrandId: true,
             productName: true,
             quantity: true,
             unitPrice: true,
@@ -93,6 +98,7 @@ async function EditSaleContent({ params, searchParams }: EditSalePageProps) {
           },
         },
         installments: {
+          where: { scheduleCurrent: true },
           orderBy: [{ installmentNumber: "asc" }, { id: "asc" }],
           select: {
             id: true,
@@ -166,12 +172,15 @@ async function EditSaleContent({ params, searchParams }: EditSalePageProps) {
         notes: sale.notes ?? "",
         salesEmployeeId: sale.salesEmployeeId ?? "",
         salesEmployee: sale.salesEmployee,
+        customerSnapshotAvailable: Boolean(sale.customerSnapshot),
         customer,
         totalAmount: sale.totalAmount.toFixed(2),
         advancePayment: sale.advancePayment.toFixed(2),
         outstandingAmount: outstanding.toFixed(2),
         items: sale.items.map((item) => ({
           id: item.id,
+          productId: item.productId,
+          productBrandId: item.productBrandId,
           productName: item.productName,
           brandName: item.productBrand?.brand.name ?? null,
           quantity: item.quantity,

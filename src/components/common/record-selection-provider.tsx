@@ -6,6 +6,7 @@ import {
   useContext,
   useMemo,
   useState,
+  useEffect,
   type ReactNode,
 } from "react";
 
@@ -26,10 +27,39 @@ const RecordSelectionContext =
 
 export function RecordSelectionProvider({
   children,
+  storageKey,
 }: {
   children: ReactNode;
+  storageKey?: string;
 }) {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [storageReady, setStorageReady] = useState(!storageKey);
+
+  useEffect(() => {
+    if (!storageKey) return;
+    let parsedIds: string[] = [];
+    try {
+      const stored = window.localStorage.getItem(storageKey);
+      const parsed: unknown = stored ? JSON.parse(stored) : [];
+      if (Array.isArray(parsed)) {
+        parsedIds = parsed.filter((id): id is string => typeof id === "string").slice(0, MAX_SELECTED_RECORDS);
+      }
+    } catch {
+      try { window.localStorage.removeItem(storageKey); } catch { /* Storage is optional. */ }
+    }
+    let current = true;
+    void Promise.resolve().then(() => {
+      if (!current) return;
+      setSelectedIds(parsedIds);
+      setStorageReady(true);
+    });
+    return () => { current = false; };
+  }, [storageKey]);
+
+  useEffect(() => {
+    if (!storageKey || !storageReady) return;
+    try { window.localStorage.setItem(storageKey, JSON.stringify(selectedIds)); } catch { /* Storage is optional. */ }
+  }, [storageKey, storageReady, selectedIds]);
 
   const select = useCallback((id: string) => {
     setSelectedIds((previous) => {

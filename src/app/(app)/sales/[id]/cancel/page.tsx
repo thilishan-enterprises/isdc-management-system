@@ -30,7 +30,7 @@ async function CancelSaleContent({ params, searchParams }: Props) {
       advancePayment: true, updatedAt: true,
       customer: { select: { fullName: true, nic: true, mobile: true } },
       customerSnapshot: { select: { fullName: true, nic: true, mobile: true } },
-      items: { orderBy: [{ createdAt: "asc" }, { id: "asc" }], select: { id: true, productName: true, quantity: true, stockDeducted: true, lineTotal: true, productBrand: { select: { brand: { select: { name: true } } } } } },
+      items: { where: { effective: true }, orderBy: [{ createdAt: "asc" }, { id: "asc" }], select: { id: true, productName: true, quantity: true, stockDeducted: true, lineTotal: true, productBrand: { select: { brand: { select: { name: true } } } } } },
       payments: { orderBy: [{ paymentDate: "desc" }, { id: "desc" }], select: { id: true, amount: true, status: true, paymentDate: true } },
       cancellations: {
         orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 1,

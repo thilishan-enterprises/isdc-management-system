@@ -1,4 +1,4 @@
-import { Prisma } from "@/generated/prisma/client";
+﻿import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { collectionDate, collectionDay, collectionDayMs } from "./collection-money";
 import { collectionSearch } from "./collections";
@@ -26,6 +26,7 @@ function balances(today: Date) {
         max(i."scheduledAmount") FILTER (WHERE i."installmentNumber"=1) AS regular,
         bool_and(i."scheduledAmount">=coalesce(a.total,0) AND coalesce(a.valid,true)) AS valid
       FROM "Installment" i LEFT JOIN allocated a ON a."installmentId"=i.id
+      WHERE i."scheduleCurrent"
       GROUP BY i."saleId"
     ), eligible AS (
       SELECT s.id, s."billNumber" AS bill, s."salesEmployeeId", s."customerId", s."collectionSuspendedAt" IS NOT NULL AS suspended,
@@ -48,6 +49,41 @@ export async function collectionOverview(day: string) {
         coalesce(sum(outstanding) FILTER (WHERE suspended),0) AS suspended FROM eligible`,
   ]);
   return { today: daily._sum.amount, count: daily._count, month: month._sum.amount, outstanding: balance[0].total, suspended: balance[0].suspended };
+}
+
+export type CustomerFinancialSummary = {
+  totalSales: string;
+  activeSales: string;
+  activeSalesAmount: string;
+  totalReceived: string;
+  outstanding: string;
+};
+
+export async function customerFinancialSummaries(customerIds: string[]) {
+  const ids = [...new Set(customerIds.filter(id => typeof id === "string" && id.length > 0))];
+  if (!ids.length) return new Map<string, CustomerFinancialSummary>();
+  const rows = await prisma.$queryRaw<{ customerId: string; totalSales: Prisma.Decimal; activeSales: bigint; activeSalesAmount: Prisma.Decimal;
+    totalReceived: Prisma.Decimal; outstanding: Prisma.Decimal }[]>`
+    WITH posted AS (
+      SELECT "saleId", sum(amount) AS amount
+      FROM "Payment" WHERE status='POSTED' GROUP BY "saleId"
+    )
+    SELECT s."customerId",
+      coalesce(sum(s."totalAmount") FILTER (WHERE s.status <> 'CANCELLED'),0) AS "totalSales",
+      count(*) FILTER (WHERE s.status='ACTIVE') AS "activeSales",
+      coalesce(sum(s."totalAmount") FILTER (WHERE s.status='ACTIVE'),0) AS "activeSalesAmount",
+      coalesce(sum(s."advancePayment" + coalesce(p.amount,0)),0) AS "totalReceived",
+      coalesce(sum(s."totalAmount" - s."advancePayment" - coalesce(p.amount,0)) FILTER (WHERE s.status='ACTIVE'),0) AS outstanding
+    FROM "Sale" s LEFT JOIN posted p ON p."saleId"=s.id
+    WHERE s."customerId" IN (${Prisma.join(ids)})
+    GROUP BY s."customerId"`;
+  return new Map(rows.map(row => [row.customerId, {
+    totalSales: row.totalSales.toFixed(2),
+    activeSales: row.activeSales.toString(),
+    activeSalesAmount: row.activeSalesAmount.toFixed(2),
+    totalReceived: row.totalReceived.toFixed(2),
+    outstanding: row.outstanding.toFixed(2),
+  }]));
 }
 
 type PageInput = Parameters<typeof directoryWindow>[0];
@@ -77,7 +113,7 @@ const historyFields = {
   collectedBy: { select: { fullName: true } },
   sale: { select: { id: true, billNumber: true, salesEmployee: { select: { fullName: true } },
     customer: { select: { fullName: true } }, customerSnapshot: { select: { fullName: true } } } },
-  collectionBatch: { select: { id: true, kind: true, enteredBy: { select: { username: true } } } },
+  collectionBatch: { select: { id: true, submissionId: true, kind: true, enteredBy: { select: { username: true } } } },
   allocations: { orderBy: [{ installment: { dueDate: "asc" } }, { id: "asc" }],
     select: { id: true, amount: true, installment: { select: { installmentNumber: true, dueDate: true } } } },
 } satisfies Prisma.PaymentSelect;
@@ -87,6 +123,8 @@ export type PaymentHistoryRow = Prisma.PaymentGetPayload<{ select: typeof histor
 export function paymentDetails(id: string) {
   return prisma.payment.findUnique({ where: { id }, select: {
     ...historyFields, collectionExpense: true, expenseDescription: true, commissionAmount: true,
+    collectionExpenseType: true, collectionExpenseVehicleId: true, expenseAttributionVersion: true,
+    collectionExpenseVehicle: { select: { name: true, registrationNumber: true } },
   } });
 }
 
@@ -98,7 +136,10 @@ export async function paymentHistory(filters: { query: string; employee: string;
         ...(filters.query ? [{ OR: [{ id: { contains: filters.query } }, { sale: collectionSearch(filters.query) }] }] : []),
         ...(filters.bill ? [{ saleId: filters.bill }] : []),
       ],
-      ...(filters.receipt ? { collectionBatchId: filters.receipt } : {}),
+      ...(filters.receipt ? { OR: [
+        { collectionBatchId: filters.receipt },
+        { collectionBatch: { submissionId: filters.receipt } },
+      ] } : {}),
       ...(filters.employee ? { collectedById: filters.employee } : {}),
       ...(filters.from || filters.to ? { paymentDate: { gte: filters.from ?? undefined, lt: filters.to ?? undefined } } : {}),
       ...(filters.method === "CASH" || filters.method === "BANK_TRANSFER" ? { method: filters.method } : {}),

@@ -93,7 +93,7 @@ async function SalesContent({ searchParams }: SalesPageProps) {
       customer: { select: { fullName: true, nic: true, mobile: true, additionalMobile: true, address: true, area: true } },
       customerSnapshot: { select: { fullName: true, nic: true, mobile: true, additionalMobile: true, address: true, area: true } },
       salesEmployee: { select: { fullName: true } },
-      items: { select: { productName: true, quantity: true, productBrand: { select: { brand: { select: { name: true } } } } } },
+      items: { where: { effective: true }, select: { productName: true, quantity: true, productBrand: { select: { brand: { select: { name: true } } } } } },
     },
   });
 
@@ -102,7 +102,7 @@ async function SalesContent({ searchParams }: SalesPageProps) {
     ? [[], [], [], []] as const
     : await Promise.all([
       prisma.payment.groupBy({ by: ["saleId"], where: { saleId: { in: saleIds }, status: "POSTED" }, _sum: { amount: true }, _count: { _all: true } }),
-      prisma.saleItem.groupBy({ by: ["saleId"], where: { saleId: { in: saleIds } }, _sum: { quantity: true }, _count: { _all: true } }),
+      prisma.saleItem.groupBy({ by: ["saleId"], where: { saleId: { in: saleIds }, effective: true }, _sum: { quantity: true }, _count: { _all: true } }),
       prisma.$queryRaw<InstallmentSummary[]>`
         SELECT i."saleId" AS "saleId", COUNT(*)::integer AS "installmentCount",
           (ARRAY_AGG(i."dueDate" ORDER BY i."installmentNumber" ASC))[1] AS "firstDueDate",
@@ -111,9 +111,9 @@ async function SalesContent({ searchParams }: SalesPageProps) {
           ((ARRAY_AGG(i."scheduledAmount" ORDER BY i."installmentNumber" DESC))[1])::text AS "finalInstallmentAmount",
           (SELECT next_i."dueDate" FROM "Installment" next_i
             LEFT JOIN (SELECT pa."installmentId", SUM(pa.amount) AS paid FROM "PaymentAllocation" pa INNER JOIN "Payment" p ON p.id = pa."paymentId" AND p.status = 'POSTED' GROUP BY pa."installmentId") allocation ON allocation."installmentId" = next_i.id
-            WHERE next_i."saleId" = i."saleId" AND COALESCE(allocation.paid, 0) < next_i."scheduledAmount"
+            WHERE next_i."saleId" = i."saleId" AND next_i."scheduleCurrent" AND COALESCE(allocation.paid, 0) < next_i."scheduledAmount"
             ORDER BY next_i."installmentNumber" ASC LIMIT 1) AS "nextUnpaidDueDate"
-        FROM "Installment" i WHERE i."saleId" IN (${Prisma.join(saleIds)}) GROUP BY i."saleId"`,
+        FROM "Installment" i WHERE i."saleId" IN (${Prisma.join(saleIds)}) AND i."scheduleCurrent" GROUP BY i."saleId"`,
       prisma.$queryRaw<LatestPaymentSummary[]>`
         SELECT DISTINCT ON (p."saleId") p."saleId" AS "saleId", p."paymentDate" AS "paymentDate", p.amount::text AS amount, e."fullName" AS "collectedBy"
         FROM "Payment" p INNER JOIN "Employee" e ON e.id = p."collectedById"

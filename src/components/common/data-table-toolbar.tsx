@@ -39,9 +39,12 @@ type DataTableToolbarProps = {
   debounceMs?: number;
   actions?: ReactNode;
   standalone?: boolean;
+  searchable?: boolean;
+  leading?: ReactNode;
   unselectedActions?: ReactNode;
   actionSelectionScope?: "customers" | "sales";
   clearFilterKeys?: string[];
+  advancedFiltersPlacement?: "actions" | "leading";
   dateRangeFilter?: {
     label: string;
     startName: string;
@@ -56,9 +59,12 @@ export function DataTableToolbar({
   debounceMs = 300,
   actions,
   standalone = false,
+  searchable = true,
+  leading,
   unselectedActions,
   actionSelectionScope,
   clearFilterKeys,
+  advancedFiltersPlacement = "actions",
   dateRangeFilter,
 }: DataTableToolbarProps) {
   const router = useRouter();
@@ -177,6 +183,9 @@ export function DataTableToolbar({
 
   const advancedFilters = filters.filter(filter => filter.advanced);
   const activeAdvanced = advancedFilters.filter(filter => searchParams.get(filter.name)).length;
+  const filterPopover = advancedFilters.length > 0 && <ToolbarFilterPopover active={activeAdvanced}>
+    {advancedFilters.map(renderFilter)}
+  </ToolbarFilterPopover>;
 
   function renderFilter(filter: DataTableFilter) {
     const selectedValue =
@@ -216,8 +225,10 @@ export function DataTableToolbar({
   return (
     <div className={`flex flex-col gap-2 border-border/70 px-3 py-3 sm:px-4 lg:flex-row lg:items-center ${standalone ? "overflow-hidden rounded-xl border bg-card" : "border-b"}`}>
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+        {leading}
+        {advancedFiltersPlacement === "leading" && filterPopover}
         {/* Live search input */}
-        <div className={`relative w-full min-w-0 flex-1 sm:min-w-[200px] ${fullWidthMobileSearch ? "max-sm:min-w-full" : ""}`}>
+        {searchable && <div className={`relative w-full min-w-0 flex-1 sm:min-w-[200px] ${fullWidthMobileSearch ? "max-sm:min-w-full" : ""}`}>
           <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
 
           <input
@@ -247,7 +258,7 @@ export function DataTableToolbar({
               <X className="size-4" />
             </button>
           )}
-        </div>
+        </div>}
 
         {filters.filter(filter => !filter.advanced).map(renderFilter)}
 
@@ -308,11 +319,9 @@ export function DataTableToolbar({
         )}
       </div>
 
-      {(actions || normalActions || advancedFilters.length > 0) && (
+      {(actions || normalActions || (advancedFilters.length > 0 && advancedFiltersPlacement !== "leading")) && (
         <div className="flex w-full shrink-0 flex-wrap items-center gap-2 lg:ml-auto lg:w-auto lg:justify-end">
-          {advancedFilters.length > 0 && <ToolbarFilterPopover active={activeAdvanced}>
-            {advancedFilters.map(renderFilter)}
-          </ToolbarFilterPopover>}
+          {advancedFiltersPlacement !== "leading" && filterPopover}
           {actions}
           {normalActions}
         </div>

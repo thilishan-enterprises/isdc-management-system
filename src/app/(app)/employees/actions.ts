@@ -9,6 +9,7 @@ import { attendanceLabels, dateText, employeeDay, withinEmployment } from "@/lib
 import { prisma } from "@/lib/prisma";
 import { driverTaskId, recordDriverDecision } from "@/lib/employee-driver";
 import { lockEmployeeCommission } from "@/lib/employee-commission-adjustment";
+import { recordVehicleDriverDay } from "@/lib/vehicle-management";
 
 const value = (form: FormData, key: string) => String(form.get(key) ?? "").trim();
 const validId = (id: string) => /^[\w-]{1,150}$/.test(id);
@@ -254,16 +255,20 @@ export async function addEmployeeAssignments(form: FormData) {
   return mutate(async (tx, actor) => {
     const employeeId = value(form, "employeeId");
     const day = dayField(form);
+    const vehicleSelection = form.getAll("vehicleIds");
+    const vehicleIds = vehicleSelection.filter((id): id is string => typeof id === "string" && validId(id));
+    if (vehicleIds.length !== vehicleSelection.length || vehicleIds.length > 20 || new Set(vehicleIds).size !== vehicleIds.length) fail("Choose up to 20 distinct vehicles.");
+    const vehicleManagementIntent = value(form, "vehicleManagementIntent") === "1";
     const selection = form.getAll("taskTypeIds");
     const ids = selection.filter((id): id is string => typeof id === "string" && validId(id));
-    if (!ids.length || ids.length > 30 || ids.length !== selection.length || new Set(ids).size !== ids.length) {
+    if ((!ids.length && !vehicleManagementIntent) || ids.length > 30 || ids.length !== selection.length || new Set(ids).size !== ids.length) {
       fail("Select between 1 and 30 distinct tasks.");
     }
     await assignmentEmployee(tx, employeeId, day, true);
     for (const taskTypeId of ids.sort()) {
       await activeTask(tx, taskTypeId);
       const prior = await tx.employeeAssignment.findUnique({ where: { employeeId_day_taskTypeId: { employeeId, day, taskTypeId } } });
-      if (prior && !prior.cancelledAt) fail("At least one selected task is already assigned. No tasks were added.");
+      if (prior && !prior.cancelledAt && taskTypeId !== driverTaskId) fail("At least one selected task is already assigned. No tasks were added.");
       if (taskTypeId === driverTaskId) {
         await recordDriverDecision(tx, employeeId, day, actor, "assign", "ASSIGNMENT");
         continue;
@@ -272,6 +277,23 @@ export async function addEmployeeAssignments(form: FormData) {
         data: { cancelledAt: null, version: { increment: 1 }, updatedById: actor } })
         : await tx.employeeAssignment.create({ data: { employeeId, taskTypeId, day, rate: 0, createdById: actor, updatedById: actor } });
       await audit(tx, actor, "EmployeeAssignment", after.id, prior ? "ASSIGNMENT_REINSTATED" : "ASSIGNMENT_CREATED", prior, after);
+    }
+    const activeVehicles = await tx.vehicleDriverDay.findMany({ where: { employeeId, day, isActive: true }, select: { id: true, vehicleId: true } });
+    const remove = activeVehicles.filter(row => !vehicleIds.includes(row.vehicleId));
+    const reasonText = value(form, "vehicleRemovalReason");
+    if (remove.length && reasonText.length < 5) fail("Enter a reason of at least five characters to remove vehicle associations.");
+    if (vehicleIds.length || activeVehicles.length) {
+      const driverDay = await tx.employeeDriverDay.findUnique({ where: { employeeId_day: { employeeId, day } }, select: { assigned: true } });
+      if (!driverDay?.assigned) fail("Assign the Driver duty before selecting vehicles.");
+    }
+    for (const row of remove) {
+      await tx.vehicleDriverDay.update({ where: { id: row.id }, data: { isActive: false, removedAt: new Date(), removedById: actor, removalReason: reasonText } });
+      await tx.vehicleDriverSource.updateMany({ where: { vehicleDayId: row.id, isActive: true }, data: { isActive: false, removedAt: new Date(), removedById: actor, removalReason: reasonText } });
+      await tx.auditLog.create({ data: { userId: actor, entityType: "VehicleDriverDay", entityId: row.id, action: "VEHICLE_DRIVER_ASSOCIATION_REMOVED", reason: reasonText,
+        beforeData: { employeeId, vehicleId: row.vehicleId, day: dateText(day), isActive: true }, afterData: { employeeId, vehicleId: row.vehicleId, day: dateText(day), isActive: false } } });
+    }
+    for (const vehicleId of vehicleIds.filter(id => !activeVehicles.some(row => row.vehicleId === id))) {
+      await recordVehicleDriverDay(tx, { actorId: actor, employeeId, vehicleId, day, sourceType: "ASSIGNMENT", sourceId: `${employeeId}:${dateText(day)}:${vehicleId}` });
     }
   });
 }

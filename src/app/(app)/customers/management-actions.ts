@@ -7,6 +7,7 @@ import { revalidatePath } from "next/cache";
 import { validateCustomerContact } from "@/lib/customer-contact";
 import { customerPhoneOwnershipWhere } from "@/lib/customer-ownership";
 import { authorizeCustomerMutation } from "@/lib/customer-admin-approval";
+import { customerFinancialSummaries } from "@/lib/collection-views";
 
 export type BlockedCustomer = {
   id: string;
@@ -185,7 +186,12 @@ export type CustomerDetails = {
   notes: string;
   createdAt: string;
   updatedAt: string;
-  totalSales: number;
+  totalSalesCount: number;
+  totalSalesAmount: string;
+  activeSalesCount: number;
+  activeSalesAmount: string;
+  totalReceived: string;
+  outstandingBalance: string;
 };
 
 export type CustomerEditInput = {
@@ -243,6 +249,9 @@ export async function getCustomerDetails(
   });
 
   if (!customer) return null;
+  const financial = (await customerFinancialSummaries([customer.id])).get(customer.id) ?? {
+    totalSales: "0.00", activeSales: "0", activeSalesAmount: "0.00", totalReceived: "0.00", outstanding: "0.00",
+  };
 
   return {
     id: customer.id,
@@ -256,7 +265,12 @@ export async function getCustomerDetails(
     notes: customer.notes ?? "",
     createdAt: customer.createdAt.toISOString(),
     updatedAt: customer.updatedAt.toISOString(),
-    totalSales: customer._count.sales,
+    totalSalesCount: customer._count.sales,
+    totalSalesAmount: financial.totalSales,
+    activeSalesCount: Number(financial.activeSales),
+    activeSalesAmount: financial.activeSalesAmount,
+    totalReceived: financial.totalReceived,
+    outstandingBalance: financial.outstanding,
   };
 }
 

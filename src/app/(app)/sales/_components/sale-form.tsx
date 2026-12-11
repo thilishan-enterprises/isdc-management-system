@@ -1,6 +1,7 @@
 "use client";
 
 import { DriverOption } from "../../employees/driver-option";
+import { VehicleDriverSelector } from "@/components/vehicles/vehicle-driver-selector";
 import type { DriverDecision } from "@/lib/employee-driver";
 
 import {
@@ -16,10 +17,14 @@ import {
   checkSaleCustomerRecords,
   confirmSaleCustomerRecord,
   createSaleRegistration,
+  getSaleCustomerForSelection,
+  searchSaleCustomers,
 } from "../actions";
 import type { CustomerRecordCheckResult } from "../actions";
 import { SaleProductEntry, type SaleDraftItem } from "./sale-product-entry";
 import { CustomerRecordCheckDialog } from "./customer-record-check-dialog";
+import { CollectionAreaSelect } from "./collection-area-select";
+import { SaleCustomerSearch } from "./sale-customer-search";
 import type { RecordChoice } from "./customer-record-check-dialog";
 import {
   sanitizeSaleBillNumberInput,
@@ -30,6 +35,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent } from "@/components/ui/card";
 import { AppInput } from "@/components/common/app-input";
+import type { AppSearchOption } from "@/components/common/app-search-select";
 import { AppTextarea } from "@/components/common/app-textarea";
 import { FormField } from "@/components/common/form-field";
 import { FormSectionTitle } from "@/components/common/form-section-title";
@@ -168,6 +174,11 @@ export function SaleForm({
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(
     null,
   );
+  const [searchSelectedCustomer, setSearchSelectedCustomer] = useState<AppSearchOption | null>(null);
+  const [customerLookupQuery, setCustomerLookupQuery] = useState("");
+  const [customerLookupMatches, setCustomerLookupMatches] = useState<AppSearchOption[]>([]);
+  const [customerLookupPendingQuery, setCustomerLookupPendingQuery] = useState("");
+  const customerLookupVersion = useRef(0);
   const [verificationToken, setVerificationToken] = useState("");
   const [profileUpdateRequested, setProfileUpdateRequested] = useState(false);
   const [confirmingRecord, setConfirmingRecord] = useState(false);
@@ -175,6 +186,7 @@ export function SaleForm({
   const [customerGuarantor, setCustomerGuarantor] = useState("");
   const [salesEmployeeId, setSalesEmployeeId] = useState("");
   const [driverDecision, setDriverDecision] = useState<DriverDecision>();
+  const [vehicleId, setVehicleId] = useState("");
   const [showEmployeeError, setShowEmployeeError] = useState(false);
   const [submittedEmployee, setSubmittedEmployee] = useState("");
   const requestVersion = useRef(0);
@@ -200,6 +212,27 @@ export function SaleForm({
       });
     }
   }, [formState]);
+
+  useEffect(() => {
+    const query = customerLookupQuery.trim();
+    const version = ++customerLookupVersion.current;
+    if (query.length < 2) return;
+    const timer = setTimeout(() => {
+      void searchSaleCustomers(query).then(
+        (matches) => {
+          if (customerLookupVersion.current !== version) return;
+          setCustomerLookupMatches(matches);
+          setCustomerLookupPendingQuery("");
+        },
+        () => {
+          if (customerLookupVersion.current !== version) return;
+          setCustomerLookupMatches([]);
+          setCustomerLookupPendingQuery("");
+        },
+      );
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [customerLookupQuery]);
 
   const recordCheckValues = {
     billNumber,
@@ -229,6 +262,50 @@ export function SaleForm({
     setSelectedCustomerId(null);
     setVerificationToken("");
     setProfileUpdateRequested(false);
+  }
+
+  async function handleCustomerSearchSelection(option: AppSearchOption | null) {
+    if (!option) {
+      setSearchSelectedCustomer(null);
+      invalidateVerification();
+      setCustomerName("");
+      setCustomerAddress("");
+      setCustomerNic("");
+      setCustomerMobile("");
+      setCustomerAdditionalMobile("");
+      setCustomerLookupQuery("");
+      setCustomerLookupPendingQuery("");
+      setCustomerLookupMatches([]);
+      return;
+    }
+    invalidateVerification();
+    const version = requestVersion.current;
+    setSearchSelectedCustomer(option);
+    setCustomerLookupQuery("");
+    setCustomerLookupPendingQuery("");
+    setCustomerLookupMatches([]);
+    try {
+      const details = await getSaleCustomerForSelection(option.value);
+      if (version !== requestVersion.current) return;
+      if (!details) {
+        setSearchSelectedCustomer(null);
+        notify.error("Customer record unavailable", {
+          description: "Search again and select a current customer record.",
+        });
+        return;
+      }
+      setCustomerName(details.fullName);
+      setCustomerAddress(details.address);
+      setCustomerNic(details.nic);
+      setCustomerMobile(details.mobile);
+      setCustomerAdditionalMobile(details.additionalMobile ?? "");
+      setCheckFieldErrors({});
+    } catch {
+      if (version === requestVersion.current) {
+        setSearchSelectedCustomer(null);
+        notify.error("Customer lookup failed", { description: "Search again to load this customer." });
+      }
+    }
   }
 
   async function handleCheckRecord() {
@@ -337,8 +414,6 @@ export function SaleForm({
         setCustomerNic(details.nic);
         setCustomerMobile(details.mobile);
         setCustomerAdditionalMobile(details.additionalMobile ?? "");
-        setCustomerArea(details.area ?? "");
-        setCustomerGuarantor(details.guarantorDetails ?? "");
       }
       setSelectedCustomerId(choice.customerId);
       setProfileUpdateRequested(choice.updateCustomerProfile);
@@ -471,6 +546,7 @@ export function SaleForm({
     const formData = new FormData(event.currentTarget);
     formData.set("salesEmployeeId", salesEmployeeId);
     if (driverDecision) formData.set("driverDecision", driverDecision);
+    formData.set("vehicleId", vehicleId);
     formData.set("area", customerArea);
     formData.set("guarantorDetails", customerGuarantor);
     formData.set("selectedCustomerId", selectedCustomerId ?? "");
@@ -565,6 +641,22 @@ export function SaleForm({
                   />
                 </div>
 
+                <div className="space-y-2 rounded-lg border border-primary/20 bg-primary/[0.025] p-3">
+                  <FormField label="Find Existing Customer" htmlFor="find-existing-customer" description="Search by name, NIC, either mobile number, previous bill number, or address. Selecting a match fills identity details; verify the record before continuing.">
+                    <SaleCustomerSearch
+                      value={searchSelectedCustomer}
+                      onChange={(option) => void handleCustomerSearchSelection(option)}
+                      disabled={checkingRecord || confirmingRecord || isPending}
+                    />
+                  </FormField>
+                  {searchSelectedCustomer && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-sm" role="status">
+                      <span className="font-medium text-primary">Existing customer selected. Verify the record before adding sale details.</span>
+                      <Button type="button" variant="ghost" size="sm" onClick={() => void handleCustomerSearchSelection(null)}>Change Customer</Button>
+                    </div>
+                  )}
+                </div>
+
                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                   <FormField
                     label="Bill Number"
@@ -621,6 +713,8 @@ export function SaleForm({
                         invalidateVerification();
                         clearCheckFieldError("fullName");
                         setCustomerName(event.target.value);
+                        setCustomerLookupQuery(event.target.value);
+                        setCustomerLookupPendingQuery(event.target.value.trim().length >= 2 ? event.target.value : "");
                       }}
                     />
                   </FormField>
@@ -673,6 +767,8 @@ export function SaleForm({
                         setCustomerNic(
                           event.target.value.replace(/\D/g, "").slice(0, 12),
                         );
+                        setCustomerLookupQuery(event.target.value);
+                        setCustomerLookupPendingQuery(event.target.value.trim().length >= 2 ? event.target.value : "");
                       }}
                     />
                   </FormField>
@@ -701,6 +797,8 @@ export function SaleForm({
                         setCustomerMobile(
                           event.target.value.replace(/\D/g, ""),
                         );
+                        setCustomerLookupQuery(event.target.value);
+                        setCustomerLookupPendingQuery(event.target.value.trim().length >= 2 ? event.target.value : "");
                       }}
                       required
                     />
@@ -729,10 +827,31 @@ export function SaleForm({
                         setCustomerAdditionalMobile(
                           event.target.value.replace(/\D/g, "").slice(0, 15),
                         );
+                        setCustomerLookupQuery(event.target.value);
+                        setCustomerLookupPendingQuery(event.target.value.trim().length >= 2 ? event.target.value : "");
                       }}
                     />
                   </FormField>
                 </div>
+                {customerLookupQuery.trim().length >= 2 && !searchSelectedCustomer && (
+                  <div className="rounded-lg border bg-background p-2" aria-live="polite">
+                    {customerLookupPendingQuery === customerLookupQuery ? (
+                      <p className="px-2 py-1.5 text-xs text-muted-foreground">Searching existing customers...</p>
+                    ) : customerLookupMatches.length ? (
+                      <ul className="space-y-1" aria-label="Existing customer suggestions">
+                        {customerLookupMatches.slice(0, 5).map((option) => (
+                          <li key={option.value}>
+                            <button type="button" className="w-full rounded-md px-2 py-2 text-left text-sm hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => void handleCustomerSearchSelection(option)}>
+                              {option.label}
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="px-2 py-1.5 text-xs text-muted-foreground">No matching customers found. You can continue with a new customer.</p>
+                    )}
+                  </div>
+                )}
                 <div className={`flex flex-col gap-3 rounded-lg border p-3 sm:flex-row sm:items-center sm:justify-between ${noMatchNotice ? "border-emerald-200 bg-emerald-50/80 dark:border-emerald-900 dark:bg-emerald-950/25" : "border-border/60 bg-muted/15"}`}>
                   <div className="flex min-w-0 items-start gap-2">
                     <CheckCircle2 className={`mt-0.5 size-4 shrink-0 ${noMatchNotice ? "text-emerald-700 dark:text-emerald-300" : "text-muted-foreground"}`} aria-hidden="true" />
@@ -1160,6 +1279,7 @@ export function SaleForm({
                         onDecision={setDriverDecision}
                       />
                     )}
+                    {recordVerified && <VehicleDriverSelector employeeId={salesEmployeeId} day={saleDate} value={vehicleId} onChange={setVehicleId} disabled={driverDecision === "decline" || isPending} />}
                   </FormField>
 
                   <FormField
@@ -1171,13 +1291,10 @@ export function SaleForm({
                         : undefined
                     }
                   >
-                    <AppInput
+                    <CollectionAreaSelect
                       id="area"
                       value={customerArea}
-                      onChange={(event) => setCustomerArea(event.target.value)}
-                      name="area"
-                      placeholder="Town or collection route"
-                      maxLength={150}
+                      onChange={(value) => setCustomerArea(value.slice(0, 150))}
                       disabled={!recordVerified || profileUpdateRequested}
                     />
                   </FormField>

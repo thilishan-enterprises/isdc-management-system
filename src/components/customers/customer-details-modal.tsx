@@ -16,6 +16,10 @@ import {
   ShoppingBag,
   Clock3,
   Info,
+  BadgeDollarSign,
+  Wallet,
+  Banknote,
+  CircleDollarSign,
 } from "lucide-react";
 import {
   getCustomerDetails,
@@ -24,6 +28,8 @@ import {
   type CustomerEditInput,
 } from "@/app/(app)/customers/management-actions";
 import { notify } from "@/lib/notify";
+import { StatCard } from "@/components/dashboard/stat-card";
+import { formatSettlementMoney } from "@/lib/financial-settlement-format";
 
 type Props = {
   customerId: string;
@@ -485,7 +491,7 @@ export function CustomerDetailsModal({
                       <ShoppingBag className="size-3.5" />
 
                       <span className="text-lg font-semibold tabular-nums">
-                        {customer.totalSales}
+                        {customer.totalSalesCount}
                       </span>
                     </div>
 
@@ -495,6 +501,27 @@ export function CustomerDetailsModal({
                   </div>
                 </div>
               </div>
+
+              {mode === "view" && (
+                <section aria-label="Customer financial summary">
+                  <div className="mb-3">
+                    <h3 className="text-sm font-semibold">Financial Summary</h3>
+                    <p className="mt-0.5 text-xs text-muted-foreground">
+                      Sales totals exclude cancelled sales. Received includes advances and posted payments; outstanding is from ACTIVE sales only.
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <StatCard title="Total Sales" value={formatSettlementMoney(customer.totalSalesAmount)}
+                      description={`${customer.totalSalesCount} sale records; cancelled sales excluded from value`} icon={<BadgeDollarSign className="size-5" />} tone="blue" className="hover:translate-y-0 hover:shadow-sm" />
+                    <StatCard title="Active Sales" value={formatSettlementMoney(customer.activeSalesAmount)}
+                      description={`${customer.activeSalesCount} currently active`} icon={<Wallet className="size-5" />} tone="violet" className="hover:translate-y-0 hover:shadow-sm" />
+                    <StatCard title="Total Received" value={formatSettlementMoney(customer.totalReceived)}
+                      description="Advances and gross posted customer payments" icon={<Banknote className="size-5" />} tone="emerald" className="hover:translate-y-0 hover:shadow-sm" />
+                    <StatCard title="Outstanding Balance" value={formatSettlementMoney(customer.outstandingBalance)}
+                      description="ACTIVE sales: total less advances and posted payments" icon={<CircleDollarSign className="size-5" />} tone="amber" className="hover:translate-y-0 hover:shadow-sm" />
+                  </div>
+                </section>
+              )}
 
               {/* Personal information */}
               <section>

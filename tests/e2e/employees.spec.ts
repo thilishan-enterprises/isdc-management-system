@@ -380,6 +380,124 @@ test("client navigation preserves scroll ownership across shared workspaces", as
   await expect.poll(() => shell.evaluate(element => element.scrollTop)).toBe(0);
 });
 
+test("extended authenticated navigation keeps shared scroll owners and lower content reachable", async ({ page }, info) => {
+  test.skip(!process.env.EMPLOYEE_E2E || info.project.name !== "desktop", "Uses the isolated desktop employee fixture.");
+  test.setTimeout(180_000);
+  page.setDefaultTimeout(12_000);
+  await page.setViewportSize({ width: 1440, height: 600 });
+  await signIn(page, "ADMIN");
+  const shell = page.locator('[data-slot="sidebar-inset"]');
+  const paths = ["/employees", "/sales", "/sales/new", "/products", "/products/new", "/collections", "/collections/batch", "/vehicles", "/vehicles/directory", "/vehicles/maintenance"];
+  const routeLink = (path: string) => page.locator(`a[href="${path}"], a[href^="${path}?"]`).first();
+  const snapshots: Array<{ transition: number; path: string; owner: string | null; metrics: { shellTop: number; shellHeight: number; shellScrollHeight: number; ownerTop: number | null; ownerHeight: number | null; ownerScrollHeight: number | null; overflowY: string | null; lowerReachable: boolean } }> = [];
+  for (let transition = 1; transition <= 60; transition += 1) {
+    const path = paths[(transition - 1) % paths.length];
+    const targetLink = routeLink(path);
+    if (!(await targetLink.isVisible().catch(() => false))) {
+      const modulePath = path.startsWith("/employees") ? "/employees" : path.startsWith("/sales") ? "/sales"
+        : path.startsWith("/products") ? "/products" : path.startsWith("/collections") ? "/collections" : "/vehicles";
+      await routeLink(modulePath).click();
+    }
+    await routeLink(path).click();
+    await expect(page.locator("h1").first()).toBeVisible();
+    const owner = path === "/sales" || path === "/employees" || path.startsWith("/vehicles/directory") || path === "/vehicles/maintenance"
+      ? page.locator('[data-table-scroll-region]').first()
+      : shell;
+    await expect(owner).toBeVisible();
+    const lower = path === "/sales/new" ? page.getByRole("button", { name: "Register sale" })
+      : path === "/products/new" ? page.getByRole("button", { name: "Register product" })
+      : ["/employees", "/sales", "/products", "/vehicles/directory", "/vehicles/maintenance"].includes(path)
+        ? page.getByRole("combobox", { name: "Rows per page" }).last()
+        : page.locator("h1").first();
+    await lower.scrollIntoViewIfNeeded();
+    await expect(lower).toBeVisible();
+    const metrics = await page.evaluate((selector) => {
+      const shellElement = document.querySelector<HTMLElement>('[data-slot="sidebar-inset"]');
+      const target = selector ? document.querySelector<HTMLElement>(selector) : null;
+      const box = target?.getBoundingClientRect();
+      return { shellTop: shellElement?.scrollTop ?? -1, shellHeight: shellElement?.clientHeight ?? 0,
+        shellScrollHeight: shellElement?.scrollHeight ?? 0, ownerTop: target?.scrollTop ?? null,
+        ownerHeight: target?.clientHeight ?? null, ownerScrollHeight: target?.scrollHeight ?? null,
+        overflowY: target ? getComputedStyle(target).overflowY : null,
+        lowerReachable: Boolean(box && box.top >= 0 && box.bottom <= innerHeight + 1) };
+    }, await owner.getAttribute("data-table-scroll-region") !== null ? '[data-table-scroll-region]' : '[data-slot="sidebar-inset"]');
+    expect(metrics.lowerReachable, `Lower content unreachable at transition ${transition} (${path})`).toBe(true);
+    expect(metrics.overflowY, `Scroll owner lost overflow at transition ${transition} (${path})`).toMatch(/auto|scroll/);
+    snapshots.push({ transition, path, owner: await owner.getAttribute("data-table-scroll-region") !== null ? "table" : "shell", metrics });
+    if (transition === 1 || transition % 20 === 0) await page.screenshot({ path: info.outputPath(`extended-navigation-${String(transition).padStart(2, "0")}.png`), animations: "disabled", caret: "initial" });
+  }
+  expect(snapshots).toHaveLength(60);
+  await writeFile(info.outputPath("extended-navigation-metrics.json"), JSON.stringify(snapshots, null, 2));
+  await page.evaluate((value) => { (window as Window & { __scrollRegression?: unknown }).__scrollRegression = value; }, snapshots);
+  await page.screenshot({ path: info.outputPath("extended-navigation-final.png"), animations: "disabled", caret: "initial" });
+});
+
+test("scroll ownership survives overlay close, viewport changes, browser history and mobile navigation", async ({ page }, info) => {
+  test.skip(!process.env.EMPLOYEE_E2E || info.project.name !== "desktop", "Uses the isolated desktop employee fixture.");
+  test.setTimeout(120_000);
+  page.setDefaultTimeout(12_000);
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await signIn(page, "ADMIN");
+  const shell = page.locator('[data-slot="sidebar-inset"]');
+  const checkScroll = async (label: string) => {
+    await expect(shell).toBeVisible();
+    const state = await page.evaluate(() => ({
+      bodyOverflow: getComputedStyle(document.body).overflowY,
+      htmlOverflow: getComputedStyle(document.documentElement).overflowY,
+      scrollLocked: document.querySelectorAll("[data-scroll-locked]").length,
+      visibleDialogs: Array.from(document.querySelectorAll<HTMLElement>("[role='dialog'], [role='alertdialog']"))
+        .filter(element => element.getClientRects().length > 0).length,
+      shellOverflow: getComputedStyle(document.querySelector<HTMLElement>('[data-slot="sidebar-inset"]')!).overflowY,
+      shellHeight: document.querySelector<HTMLElement>('[data-slot="sidebar-inset"]')!.scrollHeight,
+      shellClientHeight: document.querySelector<HTMLElement>('[data-slot="sidebar-inset"]')!.clientHeight,
+    }));
+    expect(state.shellOverflow, label).toMatch(/auto|scroll/);
+    expect(state.shellHeight).toBeGreaterThanOrEqual(state.shellClientHeight);
+    expect(state.scrollLocked, `${label}: document scroll lock remained after close`).toBe(0);
+    expect(state.visibleDialogs, `${label}: modal remained open after close`).toBe(0);
+  };
+
+  await openPage(page, "/sales");
+  const status = page.getByRole("combobox", { name: "Sale Status" });
+  await status.click();
+  await expect(page.getByRole("option", { name: "Active", exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await checkScroll("after status select close");
+  await page.getByRole("button", { name: "Columns" }).click();
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await checkScroll("after columns menu close");
+
+  await openPage(page, "/employees/assignments?day=2024-01-10");
+  await page.getByRole("button", { name: "Copy from Date" }).click();
+  await expect(page.getByRole("dialog", { name: "Copy assignments" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog", { name: "Copy assignments" })).toHaveCount(0);
+  await checkScroll("after modal Escape");
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: "Toggle Sidebar" }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.getByRole("link", { name: "Customer Base", exact: true }).click();
+  await expect(page).toHaveURL(/\/sales(?:\?|$)/);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await checkScroll("after mobile sidebar navigation");
+
+  await page.setViewportSize({ width: 1440, height: 600 });
+  await openPage(page, "/sales/new");
+  await expect(page.getByRole("button", { name: "Register sale" })).toBeVisible();
+  await page.mouse.move(1100, 500);
+  await page.mouse.wheel(0, 900);
+  await expect.poll(() => shell.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+  await page.goBack({ waitUntil: "commit" });
+  await expect(page).toHaveURL(/\/sales(?:\?|$)/);
+  await checkScroll("after browser back");
+  await page.goForward({ waitUntil: "commit" });
+  await expect(page).toHaveURL(/\/sales\/new(?:\?|$)/);
+  await checkScroll("after browser forward");
+  await writeFile(info.outputPath("scroll-overlay-lifecycle.json"), JSON.stringify(await page.evaluate(() => (window as Window & { __captureAppLayoutDiagnostics?: () => unknown }).__captureAppLayoutDiagnostics?.() ?? { route: location.pathname }), null, 2));
+});
+
 test("employee and commission workspaces follow shared layout standards at release widths", async ({ page }, info) => {
   test.skip(!process.env.EMPLOYEE_E2E || info.project.name !== "desktop", "Uses the isolated desktop employee fixture.");
   test.setTimeout(180_000);

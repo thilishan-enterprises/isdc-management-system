@@ -55,3 +55,6 @@ yarn-error.log*
 next-env.d.ts
 
 /src/generated/prisma
+
+# Local database backups containing development data
+/.development-db-backups/

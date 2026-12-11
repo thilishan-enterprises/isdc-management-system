@@ -14,4 +14,11 @@ test("collection commission excludes expenses and rounds once per batch", () => 
   assert.equal(reconcileCollectionExpenses([{ gross: 10, expense: 8 }], 2, "10")?.amount, 0);
   assert.equal(parseCollectionExpense({ amount: "5", description: "" }), null);
   assert.equal(parseCollectionExpense({ amount: "-1", description: "Trip" }), null);
+  assert.deepEqual(parseCollectionExpense({ amount: "1000.00", description: "Fuel", type: "FUEL", vehicleId: "vehicle-1" }),
+    { cents: 100000, description: "Fuel", type: "FUEL", vehicleId: "vehicle-1" });
+  assert.deepEqual(parseCollectionExpense({ amount: "0", description: "", vehicleId: undefined }),
+    { cents: 0, description: "", type: undefined, vehicleId: undefined });
+  assert.equal(parseCollectionExpense({ amount: "1000", description: "Fuel", type: "BAD" as "FUEL", vehicleId: "vehicle-1" }), null);
+  assert.deepEqual(parseCollectionExpense({ amount: "0", description: "", vehicleId: "vehicle-1" }),
+    { cents: 0, description: "", type: undefined, vehicleId: undefined });
 });

@@ -287,7 +287,7 @@ async function Prices({ params, productId }: {params:InventoryParams;productId:s
   </>;
 }
 async function HistoricalSales({ productId,params }:{productId:string;params:InventoryParams}) {
-  const where = { productId };
+  const where = { productId, effective: true };
   const window = directoryWindow(params, await prisma.saleItem.count({ where }));
   const records = await prisma.saleItem.findMany({where, orderBy:[{sale:{saleDate:"desc"}},{id:"desc"}],
     skip:window.skip,take:window.take,include:{sale:{select:{billNumber:true,saleDate:true,status:true}}}});

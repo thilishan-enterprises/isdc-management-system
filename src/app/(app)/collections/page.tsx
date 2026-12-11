@@ -56,6 +56,7 @@ import {
   CollectionStatsToggle,
 } from "./collection-stats";
 import { CollectionTabs, collectionTabs } from "./collection-tabs";
+import { ExpenseAttributionDialog } from "./expense-attribution-dialog";
 
 type Params = Record<string, string | string[] | undefined>;
 const currency = new Intl.NumberFormat("en-LK", {
@@ -156,8 +157,10 @@ function paymentRows(
           <>
             {methodLabel(row.method)}
             <span className="block text-muted-foreground">
-              {row.collectionBatch.kind === "INDIVIDUAL"
-                ? "Individual"
+              {row.collectionBatch.submissionId
+                ? "Multiple payment"
+                : row.collectionBatch.kind === "INDIVIDUAL"
+                  ? "Individual"
                 : row.collectionBatch.kind === "BATCH"
                   ? "Batch"
                   : "Historical group"}
@@ -261,7 +264,7 @@ async function PaymentDetail({
             >
               View sale
             </Link>
-            {payment.collectionBatch.kind !== "INDIVIDUAL" &&
+            {(payment.collectionBatch.kind !== "INDIVIDUAL" || payment.collectionBatch.submissionId) &&
               !params.receipt && (
                 <Link
                   className={buttonVariants({ size: "sm", variant: "outline" })}
@@ -269,7 +272,7 @@ async function PaymentDetail({
                     {},
                     {
                       view: "payments",
-                      receipt: payment.collectionBatch.id,
+                      receipt: payment.collectionBatch.submissionId ?? payment.collectionBatch.id,
                       returnTo: back,
                     },
                   )}
@@ -281,6 +284,11 @@ async function PaymentDetail({
           </>
         }
       >
+        {payment.status === "POSTED" && payment.collectionExpense?.gt(0) && <div className="flex flex-wrap items-center gap-2 border-t p-3">
+          <span className="text-xs text-muted-foreground">Classification: {payment.collectionExpenseType ?? "Unclassified"} · Vehicle: {payment.collectionExpenseVehicle ? `${payment.collectionExpenseVehicle.name} · ${payment.collectionExpenseVehicle.registrationNumber}` : "Not attributed"}</span>
+          <ExpenseAttributionDialog source="PAYMENT" id={payment.id} day={collectionDay(payment.paymentDate)} amount={money(payment.collectionExpense)} description={payment.expenseDescription ?? ""}
+            type={payment.collectionExpenseType} vehicleId={payment.collectionExpenseVehicleId} vehicleLabel={payment.collectionExpenseVehicle ? `${payment.collectionExpenseVehicle.name} · ${payment.collectionExpenseVehicle.registrationNumber}` : null} version={payment.expenseAttributionVersion} />
+        </div>}
         <SummaryFields
           fields={[
             ["Amount", money(payment.amount)],
@@ -351,9 +359,57 @@ async function PaymentDetail({
 }
 
 async function CollectionGroup({ id, back }: { id: string; back?: string }) {
+  const submission = await prisma.collectionSubmission.findUnique({
+    where: { id },
+    select: {
+      createdAt: true,
+      enteredBy: { select: { username: true } },
+      batches: {
+        orderBy: [{ collectionDate: "asc" }, { id: "asc" }],
+        select: {
+          collectionDate: true,
+          commissionSource: { select: { gross: true, entryExpenses: true, net: true, rate: true, amount: true } },
+          payments: { select: { amount: true, method: true, status: true, paymentDate: true, sale: { select: { billNumber: true } }, collectedBy: { select: { fullName: true } } } },
+        },
+      },
+    },
+  });
+  if (submission) {
+    const payments = submission.batches.flatMap(row => row.payments.map(payment => ({ ...payment, date: row.collectionDate, commission: row.commissionSource })));
+    const posted = payments.filter(row => row.status === "POSTED");
+    const sumAmount = (rows: typeof posted) => rows.reduce((sum, row) => sum.plus(row.amount), new Prisma.Decimal(0));
+    const sumCommission = (field: "gross" | "entryExpenses" | "net" | "amount") => submission.batches.reduce(
+      (sum, row) => sum.plus(row.commissionSource?.[field] ?? 0), new Prisma.Decimal(0));
+    const collectors = [...new Set(payments.map(row => row.collectedBy.fullName))];
+    const dates = [...new Set(payments.map(row => collectionDay(row.date)))];
+    const knownMethods = posted.every(row => row.method !== null);
+    const methodTotal = (method: "CASH" | "BANK_TRANSFER") => knownMethods
+      ? money(sumAmount(posted.filter(row => row.method === method))) : "Not recorded";
+    const rate = submission.batches.find(row => row.commissionSource)?.commissionSource?.rate;
+    return <CollectionIdentity title="Multiple payments for one bill" description={`Reference ${id}`} actions={
+      <HeaderBackLink href={back ?? "/collections?view=payments"}>{back ? "Back to Collections" : "Back to Payment History"}</HeaderBackLink>
+    }>
+      <SummaryFields fields={[
+        ["Payment dates", dates.join(", ") || "Not recorded"], ["Collectors", collectors.join(", ") || "Not recorded"],
+        ["Payments", payments.length], ["Total posted", money(sumAmount(posted))], ["Cash", methodTotal("CASH")],
+        ["Bank transfer", methodTotal("BANK_TRANSFER")], ["Recorded by", submission.enteredBy.username],
+        ["Recorded at", timestamp.format(submission.createdAt)], ["Gross", money(sumCommission("gross"))],
+        ["Expenses", money(sumCommission("entryExpenses"))], ["Net", money(sumCommission("net"))],
+        ...(rate ? [[`Collection commission (${rate.toFixed(2)}%)`, money(sumCommission("amount"))] as [string, ReactNode]] : []),
+      ]} />
+      <div className="divide-y border-t">
+        {payments.map((row, index) => <div key={index} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs">
+          <span>{collectionDay(row.date)} · Bill {row.sale.billNumber} · {row.collectedBy.fullName} · {row.method === "CASH" ? "Cash" : row.method === "BANK_TRANSFER" ? "Bank transfer" : "Not recorded"}</span>
+          <strong className="tabular-nums">{row.status === "POSTED" ? money(row.amount) : `${money(row.amount)} · Voided`}</strong>
+        </div>)}
+      </div>
+    </CollectionIdentity>;
+  }
   const group = await prisma.collectionBatch.findUnique({
     where: { id },
     select: {
+      sharedExpenseType: true, sharedExpenseVehicleId: true, expenseAttributionVersion: true,
+      sharedExpenseVehicle: { select: { name: true, registrationNumber: true } },
       collectionDate: true,
       createdAt: true,
       kind: true,
@@ -451,6 +507,11 @@ async function CollectionGroup({ id, back }: { id: string; back?: string }) {
           {commission.sharedDescription}
         </p>
       )}
+      {commission?.sharedExpense.gt(0) && <div className="flex flex-wrap items-center gap-2 border-t p-3">
+        <span className="text-xs text-muted-foreground">Shared expense classification: {group.sharedExpenseType ?? "Unclassified"} · Vehicle: {group.sharedExpenseVehicle ? `${group.sharedExpenseVehicle.name} · ${group.sharedExpenseVehicle.registrationNumber}` : "Not attributed"}</span>
+        <ExpenseAttributionDialog source="BATCH" id={id} day={collectionDay(group.collectionDate)} amount={money(commission.sharedExpense)} description={commission.sharedDescription ?? ""}
+          type={group.sharedExpenseType} vehicleId={group.sharedExpenseVehicleId} vehicleLabel={group.sharedExpenseVehicle ? `${group.sharedExpenseVehicle.name} · ${group.sharedExpenseVehicle.registrationNumber}` : null} version={group.expenseAttributionVersion} />
+      </div>}
     </CollectionIdentity>
   );
 }

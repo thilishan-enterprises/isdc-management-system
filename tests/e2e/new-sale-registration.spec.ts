@@ -6,6 +6,17 @@ async function select(page: Page, selector: string, name: string) {
   await expect(page.locator(selector)).toContainText(name);
 }
 
+async function createArea(page: Page, value: string) {
+  await page.locator("#area").click();
+  await page.getByRole("combobox", { name: "Search collection areas" }).fill(value);
+  const create = page.getByRole("option", { name: `Create area: ${value}`, exact: true });
+  const existing = page.getByRole("option", { name: value, exact: true });
+  await expect(create.or(existing).first()).toBeVisible();
+  if (await create.isVisible()) await create.click();
+  else await existing.click();
+  await expect(page.locator("#area")).toContainText(value);
+}
+
 async function date(page: Page, selector: string, value: string) {
   await page.locator(selector).click();
   const picker = page.locator('[data-slot="popover-content"][data-open]');
@@ -91,6 +102,34 @@ test("registers with an explicitly selected active salesman", async ({ page }, i
   await expect(page.locator("#advancePayment")).toHaveValue("");
   await expect(page.locator("#monthlyInstallmentAmount")).toHaveValue("");
   await expect(page.locator("#draftQuantity")).toHaveValue("1");
+  if (!admin) {
+    const customerSearch = page.getByRole("combobox", { name: "Find Existing Customer: Search before entering customer details" });
+    await customerSearch.click();
+    const query = page.getByRole("combobox", { name: "Name, NIC, mobile, bill or address" });
+    const customerOption = page.getByRole("option").filter({ hasText: "Registration Browser 9191" });
+    for (const lookup of ["420000009191", "0710009191", "Synthetic address", "9191"]) {
+      await query.fill(lookup);
+      await expect(customerOption).toBeVisible();
+    }
+    await shot(page, info, "existing-customer-lookup-results");
+    await customerOption.click();
+    await expect(page.locator("#fullName")).toHaveValue("Registration Browser 9191");
+    await expect(page.locator("#nic")).toHaveValue("420000009191");
+    await expect(page.locator("#mobile")).toHaveValue("0710009191");
+    await expect(page.locator("#billNumber")).toHaveValue("");
+    await expect(page.locator("#area")).toContainText("Select or create an area");
+    await expect(page.locator("#guarantorDetails")).toHaveValue("");
+    await shot(page, info, "existing-customer-selected-autofill");
+    await page.getByRole("button", { name: "Change Customer" }).click();
+    await expect(page.locator("#fullName")).toHaveValue("");
+    await page.locator("#fullName").fill("Registration Browser");
+    const liveSuggestion = page.getByRole("button", { name: /Registration Browser 9191 \| NIC ending 9191/ });
+    await expect(liveSuggestion).toBeVisible();
+    await liveSuggestion.press("Enter");
+    await expect(page.locator("#fullName")).toHaveValue("Registration Browser 9191");
+    await expect(page.locator("#billNumber")).toHaveValue("");
+    await page.getByRole("button", { name: "Change Customer" }).click();
+  }
   const devTools = page.locator("nextjs-portal");
   await expect(devTools.getByRole("button", { name: "Open issues overlay" })).toHaveCount(0);
   const entry = page.getByRole("region", { name: "Product entry" });
@@ -200,7 +239,8 @@ test("registers with an explicitly selected active salesman", async ({ page }, i
   if (admin) await select(page, "#salesEmployeeId", "Registration Employee B");
   const chosen = admin ? "Registration Employee B" : "Registration Employee C";
   await page.screenshot({ path: info.outputPath("02-salesman-selected.png") });
-  for (const [id, value] of Object.entries({ area: "South route", guarantorDetails: "Synthetic guarantor", notes: "Synthetic notes" })) {
+  await createArea(page, "South route");
+  for (const [id, value] of Object.entries({ guarantorDetails: "Synthetic guarantor", notes: "Synthetic notes" })) {
     const field = page.locator(`#${id}`);
     await field.pressSequentially(value);
     await expect(field).toBeFocused();
@@ -215,7 +255,7 @@ test("registers with an explicitly selected active salesman", async ({ page }, i
     await advance.fill("1500");
     await expect(register).toBeDisabled();
     await expect(page.locator("#salesEmployeeId")).toContainText(chosen);
-    await expect(page.locator("#area")).toHaveValue("South route");
+    await expect(page.locator("#area")).toContainText("South route");
     await advance.fill("");
     await advance.pressSequentially("300");
     await expect(advance).toBeFocused();
@@ -269,8 +309,8 @@ test("registers with an explicitly selected active salesman", async ({ page }, i
     await expect(page.getByText("No matching sales assigned to this salesman. Try searching all eligible sales.")).toBeVisible();
     await select(page, "#collection-employee", "Registration Employee B");
     await expect(page.getByRole("option", { name: /Bill 9191/ })).toBeVisible();
-    await page.goto("/sales?q=9968");
-    const historical = page.getByRole("row").filter({ has: page.getByText("9968", { exact: true }) });
+    await page.goto(`/sales?q=${bill}`);
+    const historical = page.getByRole("row").filter({ has: page.getByText(bill, { exact: true }) });
     await expect(historical).toBeVisible();
     await historical.click();
     await expect(page.getByRole("dialog").getByText("Salesman", { exact: true })).toBeVisible();
@@ -404,7 +444,7 @@ test("discovers compatible stock from category, product or brand", async ({ page
   await expect(price).toHaveValue("500.00");
   await shot(page, info, "12-uncategorized");
   if (process.env.SALE_VISIBILITY_E2E) {
-    await page.locator("#area").fill("Draft collection area");
+    await createArea(page, "Draft collection area");
     await expect(product).toBeEnabled();
     await expect(price).toHaveValue("500.00");
     await page.locator("#address").fill("Updated synthetic address");

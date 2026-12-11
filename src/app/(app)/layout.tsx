@@ -7,6 +7,7 @@ import { AppHeader } from "@/components/layout/app-header";
 import { AppHeaderDetailsProvider } from "@/components/layout/app-header-details";
 import { AppMain } from "@/components/layout/app-main";
 import { UnsavedChangesGuard } from "@/components/common/unsaved-changes-guard";
+import { ApplicationLayoutDiagnostics } from "@/components/layout/application-layout-diagnostics";
 import type { AppRole } from "@/lib/navigation";
 
 type AppLayoutProps = {
@@ -37,6 +38,7 @@ async function AuthenticatedWorkspace({ children }: AppLayoutProps) {
   return (
     <SidebarProvider className="h-svh min-h-0 overflow-hidden">
       <UnsavedChangesGuard>
+        <ApplicationLayoutDiagnostics />
         <AppHeaderDetailsProvider>
           <AppSidebar role={role} username={username} />
 

@@ -146,9 +146,9 @@ test("ADMIN manages inventory and posts receipts and Excel imports", async ({ pa
   await page.getByRole("button", {name:"Register product"}).click();
   await expect(page.getByRole("heading", {name:"Brand Edit Single Target"})).toBeVisible();
   await page.getByRole("link", {name:"Edit Product"}).click();
-  await expect(page.getByRole("button", {name:/Brand: Visual Brand A/})).toBeVisible();
+  await expect(page.getByRole("combobox", {name:/Brand: Visual Brand A/})).toBeVisible();
   await shot(page,info,"main-edit-single-brand");
-  await page.getByRole("button", {name:/Brand: Visual Brand A/}).click();
+  await page.getByRole("combobox", {name:/Brand: Visual Brand A/}).click();
   await page.getByRole("option", {name:"Browser Added Brand",exact:true}).click();
   await page.getByLabel("Reason for brand reassignment").fill("Correct supplier brand label");
   await page.getByRole("button", {name:"Save product details"}).click();
@@ -176,7 +176,7 @@ test("ADMIN manages inventory and posts receipts and Excel imports", async ({ pa
   await page.getByLabel("Opening stock").fill("4");
   await page.getByRole("button", {name:"Register product"}).click();
   await page.getByRole("link", {name:"Edit Product"}).click();
-  await expect(page.getByRole("button", {name:/Brand: Visual Brand A/})).toBeDisabled();
+  await expect(page.getByRole("combobox", {name:/Brand: Visual Brand A/})).toBeDisabled();
   await expect(page.getByText(/stock or operational history/)).toBeVisible();
   await shot(page,info,"main-edit-restricted-brand");
   await page.getByLabel("Product name").fill("Brand Edit Restricted Renamed");

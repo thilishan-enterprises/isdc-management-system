@@ -344,6 +344,7 @@ export async function getSaleReturnProgress(saleId: string, cancellationId: stri
     select: {
       id: true,
       items: {
+        where: { effective: true },
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
         select: {
           id: true, productName: true, quantity: true,

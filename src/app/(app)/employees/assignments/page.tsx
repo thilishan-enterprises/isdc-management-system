@@ -10,11 +10,11 @@ import { DataTable } from "@/components/common/data-table";
 import { Button } from "@/components/ui/button";
 import { DateField, EmployeeForm, TextField } from "../forms";
 import { addEmployeeAssignments, copyEmployeeAssignments, saveEmployeeAssignment } from "../actions";
-import { AssignmentPicker } from "../assignment-picker";
+import { AssignmentEntry } from "./assignment-entry";
 import { ExportLinks } from "../selection";
 import { EmployeeLoading } from "../loading-state";
 import { driverTaskId } from "@/lib/employee-driver";
-import { AssignmentTaskPicker } from "./assignment-task-picker";
+import { AssignmentPicker } from "../assignment-picker";
 import { formatSettlementMoney } from "@/lib/financial-settlement-format";
 import { AttendanceCorrection } from "./attendance-correction";
 import { EmployeeActionDialog } from "../action-dialog";
@@ -85,11 +85,8 @@ async function DailyAssignmentsContent({ searchParams }: DailyAssignmentsProps) 
       <div><h2 className="text-sm font-semibold">Add assignment</h2><p className="text-xs text-muted-foreground">Choose an employee and one or more duties for {selectedDay}.</p></div>
         <EmployeeForm key={selectedDay + (preselected?.id ?? "")} save={addEmployeeAssignments} label="Add Assignments">
           <input type="hidden" name="day" value={selectedDay} />
-          <div className="grid items-start gap-4 xl:grid-cols-[minmax(16rem,1fr)_minmax(28rem,2fr)]">
-            <AssignmentPicker id="assignment-employee" scope="employee" day={selectedDay}
-              initial={preselected ? { value: preselected.id, label: preselected.fullName } : undefined} />
-            <AssignmentTaskPicker tasks={taskOptions} driverTaskId={driverTaskId} driverAmount={driverRate ?? undefined} />
-          </div>
+          <AssignmentEntry tasks={taskOptions} driverTaskId={driverTaskId} driverAmount={driverRate ?? undefined} day={selectedDay}
+            initial={preselected ? { value: preselected.id, label: preselected.fullName } : undefined} />
         </EmployeeForm>
     </section>
     <div className="min-w-0 space-y-3">

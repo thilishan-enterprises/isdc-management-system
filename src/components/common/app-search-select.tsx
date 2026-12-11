@@ -9,6 +9,7 @@ export type AppSearchOption = {
   value: string;
   label: string;
   disabled?: boolean;
+  createOption?: boolean;
 };
 
 export function AppSearchSelect({
@@ -25,6 +26,8 @@ export function AppSearchSelect({
   required,
   clearable,
   invalid,
+  createOptionLabel,
+  onCreateOption,
 }: {
   id: string;
   label: string;
@@ -39,6 +42,8 @@ export function AppSearchSelect({
   required?: boolean;
   clearable?: boolean;
   invalid?: boolean;
+  createOptionLabel?: (value: string) => string;
+  onCreateOption?: (value: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -78,9 +83,16 @@ export function AppSearchSelect({
   }, [disabled, open, query, search]);
   const currentResult = result?.search === search && result?.query === query ? result : undefined;
   const loading = Boolean(search && !currentResult);
-  const items = search
+  const availableItems = search
     ? currentResult?.options ?? []
     : options;
+  const normalizedQuery = query.trim().replace(/\s+/g, " ");
+  const normalizedIdentity = (value: string) => value.trim().replace(/\s+/g, " ").toLocaleLowerCase();
+  const canCreate = Boolean(onCreateOption && createOptionLabel && normalizedQuery && !loading &&
+    !availableItems.some((option) => normalizedIdentity(option.label) === normalizedIdentity(normalizedQuery)));
+  const items = canCreate
+    ? [...availableItems, { value: `__create__${normalizedQuery}`, label: createOptionLabel?.(normalizedQuery) ?? `Create “${normalizedQuery}”`, createOption: true }]
+    : availableItems;
 
   return (
     <Combobox.Root
@@ -88,7 +100,16 @@ export function AppSearchSelect({
       filter={search ? null : undefined}
       value={value}
       isItemEqualToValue={(item, selected) => item.value === selected.value}
-      onValueChange={onChange}
+      onValueChange={(option) => {
+        if (option?.createOption) {
+          onCreateOption?.(normalizedQuery);
+          setOpen(false);
+          setQuery("");
+          setResult(undefined);
+          return;
+        }
+        onChange(option);
+      }}
       inputValue={query}
       onInputValueChange={setQuery}
       open={open && !disabled}
