@@ -20,6 +20,7 @@ export function SalesStatistics({ children }: { children: ReactNode }) {
   return (
     <PageStats
       columns={4}
+      mobileColumns={2}
       visible={statisticsVisible}
       onVisibleChange={setStatisticsVisible}
       showToggle

@@ -35,6 +35,7 @@ export type DataTableFilter = {
 type DataTableToolbarProps = {
   searchPlaceholder?: string;
   fullWidthMobileSearch?: boolean;
+  compactFiltersOnMobile?: boolean;
   filters?: DataTableFilter[];
   debounceMs?: number;
   actions?: ReactNode;
@@ -55,6 +56,7 @@ type DataTableToolbarProps = {
 export function DataTableToolbar({
   searchPlaceholder = "Search records...",
   fullWidthMobileSearch = false,
+  compactFiltersOnMobile = false,
   filters = [],
   debounceMs = 300,
   actions,
@@ -182,22 +184,23 @@ export function DataTableToolbar({
   }
 
   const advancedFilters = filters.filter(filter => filter.advanced);
+  const inlineFilters = filters.filter(filter => !filter.advanced);
   const activeAdvanced = advancedFilters.filter(filter => searchParams.get(filter.name)).length;
   const filterPopover = advancedFilters.length > 0 && <ToolbarFilterPopover active={activeAdvanced}>
-    {advancedFilters.map(renderFilter)}
+    {advancedFilters.map(filter => renderFilter(filter, "popover"))}
   </ToolbarFilterPopover>;
 
-  function renderFilter(filter: DataTableFilter) {
+  function renderFilter(filter: DataTableFilter, placement: "inline" | "popover") {
     const selectedValue =
       searchParams.get(filter.name) ?? filter.value ?? "";
 
     return (
       <div
         key={filter.name}
-        className={filter.advanced ? "w-full" : filter.className ?? "w-full sm:w-[180px]"}
+        className={placement === "popover" ? "w-full" : `${compactFiltersOnMobile ? "max-sm:hidden " : ""}${filter.className ?? "w-full sm:w-[180px]"}`}
       >
         {filter.searchable ? <AppSearchSelect
-          id={`toolbar-filter-${filter.name}`}
+          id={`toolbar-filter-${filter.name}${compactFiltersOnMobile && !filter.advanced && placement === "popover" ? "-mobile" : ""}`}
           label={filter.label}
           value={filter.options.find(option => option.value === selectedValue) ?? null}
           options={filter.options}
@@ -260,7 +263,15 @@ export function DataTableToolbar({
           )}
         </div>}
 
-        {filters.filter(filter => !filter.advanced).map(renderFilter)}
+        {compactFiltersOnMobile && inlineFilters.length > 0 && (
+          <div className="shrink-0 sm:hidden">
+            <ToolbarFilterPopover active={inlineFilters.filter(filter => searchParams.get(filter.name)).length}>
+              {inlineFilters.map(filter => renderFilter(filter, "popover"))}
+            </ToolbarFilterPopover>
+          </div>
+        )}
+
+        {inlineFilters.map(filter => renderFilter(filter, "inline"))}
 
         {dateRangeFilter && (
           <DataTableDateRangeFilter

@@ -14,6 +14,7 @@ type PageStatsProps = {
   defaultVisible?: boolean;
   showToggle?: boolean;
   columns?: 2 | 3 | 4;
+  mobileColumns?: 1 | 2;
   visible?: boolean;
   onVisibleChange?: (visible: boolean) => void;
   togglePlacement?: "row" | "overlay";
@@ -44,6 +45,7 @@ export function PageStats({
   defaultVisible = true,
   showToggle = true,
   columns = 4,
+  mobileColumns = 1,
   visible: controlledVisible,
   onVisibleChange,
   togglePlacement = "row",
@@ -89,7 +91,7 @@ export function PageStats({
 
       {visible && (
         <div
-          className={`grid gap-3 ${gridColumns[columns]} ${togglePlacement === "overlay" && togglePosition === "bottom-right" ? "[&>*:last-child]:pr-12" : ""}`}
+          className={`grid gap-3 ${mobileColumns === 2 ? "grid-cols-2" : ""} ${gridColumns[columns]} ${togglePlacement === "overlay" && togglePosition === "bottom-right" ? "[&>*:last-child]:pr-12" : ""}`}
         >
           {children}
         </div>

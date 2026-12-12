@@ -1,6 +1,10 @@
 "use client";
 
-import { collectionCents, collectionDay, collectionDecimal } from "@/lib/collection-money";
+import {
+  collectionCents,
+  collectionDay,
+  collectionDecimal,
+} from "@/lib/collection-money";
 import { SaleCollectionActions } from "./sale-collection-actions";
 
 import { useRef, useState } from "react";
@@ -124,11 +128,17 @@ export function DetailsContent({ sale }: { sale: RecentSaleDetails }) {
   const firstInstallment = sale.installments[0] ?? null;
   const finalInstallment = sale.installments.at(-1) ?? null;
   const visibleInstallments = sale.installments.slice(0, 12);
+  const currentInstallmentNumbers = new Set(
+    sale.installments.map((entry) => entry.installmentNumber),
+  );
   const applied = new Map<number, number>();
   for (const payment of sale.payments) {
     for (const allocation of payment.allocations) {
-      applied.set(allocation.installmentNumber,
-        (applied.get(allocation.installmentNumber) ?? 0) + (collectionCents(allocation.amount) ?? 0));
+      applied.set(
+        allocation.installmentNumber,
+        (applied.get(allocation.installmentNumber) ?? 0) +
+          (collectionCents(allocation.amount) ?? 0),
+      );
     }
   }
 
@@ -137,9 +147,12 @@ export function DetailsContent({ sale }: { sale: RecentSaleDetails }) {
       {sale.cancellation && (
         <div className="rounded-xl border border-amber-500/30 bg-amber-500/8 px-4 py-3 text-sm">
           <p className="font-semibold">
-            Cancellation {sale.cancellation.status.replaceAll("_", " ").toLowerCase()}
+            Cancellation{" "}
+            {sale.cancellation.status.replaceAll("_", " ").toLowerCase()}
           </p>
-          <p className="mt-1 text-muted-foreground">{sale.cancellation.reason}</p>
+          <p className="mt-1 text-muted-foreground">
+            {sale.cancellation.reason}
+          </p>
         </div>
       )}
       <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
@@ -155,7 +168,11 @@ export function DetailsContent({ sale }: { sale: RecentSaleDetails }) {
         />
         <SummaryCard
           icon={CreditCard}
-          label={sale.status === "WRITTEN_OFF" || sale.status === "CANCELLED" ? "Historical unpaid balance" : "Outstanding"}
+          label={
+            sale.status === "WRITTEN_OFF" || sale.status === "CANCELLED"
+              ? "Historical unpaid balance"
+              : "Outstanding"
+          }
           value={formatCentsLKR(financials.outstandingCents)}
         />
         <SummaryCard
@@ -272,18 +289,20 @@ export function DetailsContent({ sale }: { sale: RecentSaleDetails }) {
                   <td className="text-muted-foreground">
                     {item.brandName || "N/A"}
                   </td>
-                  <td className="text-right tabular-nums">
-                    {item.quantity}
-                  </td>
+                  <td className="text-right tabular-nums">{item.quantity}</td>
                   <td className="text-right tabular-nums">
                     {formatLKR(item.unitPrice)}
                   </td>
                   <td className="text-right font-medium tabular-nums">
                     {formatLKR(item.lineTotal)}
-                    {item.recordedCost !== undefined && <span className="block whitespace-nowrap text-xs font-normal text-muted-foreground">
-                      {item.recordedCost === null || item.originalGrossProfit == null ? "Cost not recorded" :
-                        `Cost ${formatLKR(item.recordedCost)} ? Original gross profit ${formatLKR(item.originalGrossProfit)}`}
-                    </span>}
+                    {item.recordedCost !== undefined && (
+                      <span className="block whitespace-nowrap text-xs font-normal text-muted-foreground">
+                        {item.recordedCost === null ||
+                        item.originalGrossProfit == null
+                          ? "Cost not recorded"
+                          : `Cost ${formatLKR(item.recordedCost)} ? Original gross profit ${formatLKR(item.originalGrossProfit)}`}
+                      </span>
+                    )}
                   </td>
                 </tr>
               ))}
@@ -291,96 +310,6 @@ export function DetailsContent({ sale }: { sale: RecentSaleDetails }) {
           </table>
         </div>
       </DetailSection>
-
-      <details className="group overflow-hidden rounded-xl border border-border/70">
-        <summary className="flex cursor-pointer list-none items-center gap-2 border-b border-border/60 bg-muted/25 px-4 py-2.5 [&::-webkit-details-marker]:hidden">
-          <CalendarDays className="size-4 text-muted-foreground" aria-hidden="true" />
-          <span className="text-sm font-semibold">Installment information</span>
-          <span className="ms-auto text-xs text-muted-foreground group-open:hidden">Show</span>
-          <span className="ms-auto hidden text-xs text-muted-foreground group-open:block">Hide</span>
-        </summary>
-        <div className="p-4">
-        {sale.installments.length === 0 ? (
-          <p className="text-xs text-muted-foreground">
-            No installment schedule exists for this fully paid sale.
-          </p>
-        ) : (
-          <div className="space-y-3">
-            <dl className="grid gap-3 text-xs sm:grid-cols-4">
-              <div>
-                <dt className="text-muted-foreground">First due date</dt>
-                <dd className="mt-1 font-medium">
-                  {formatDate(firstInstallment!.dueDate)}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-muted-foreground">First amount</dt>
-                <dd className="mt-1 font-medium tabular-nums">
-                  {formatLKR(firstInstallment!.scheduledAmount)}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-muted-foreground">Installments</dt>
-                <dd className="mt-1 font-medium tabular-nums">
-                  {sale.installments.length}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-muted-foreground">Final amount</dt>
-                <dd className="mt-1 font-medium tabular-nums">
-                  {finalInstallment
-                    ? formatLKR(finalInstallment.scheduledAmount)
-                    : "N/A"}
-                </dd>
-              </div>
-            </dl>
-            <div className="overflow-x-auto rounded-lg border border-border/60">
-              <table className="w-full min-w-[420px]">
-                <thead className="bg-muted/30 text-muted-foreground">
-                  <tr>
-                    <th className="text-left">
-                      Installment
-                    </th>
-                    <th className="text-left">
-                      Due date
-                    </th>
-                    <th className="text-right">
-                      Scheduled amount
-                    </th>
-                    <th className="text-right">{sale.status === "CANCELLED" ? "Historical unpaid" : "Remaining"}</th>
-                    <th className="text-left">Payment status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border/60">
-                  {visibleInstallments.map((entry) => {
-                    const scheduled = collectionCents(entry.scheduledAmount) ?? 0;
-                    const remaining = Math.max(0, scheduled - (applied.get(entry.installmentNumber) ?? 0));
-                    return (
-                    <tr key={entry.installmentNumber}>
-                      <td>#{entry.installmentNumber}</td>
-                      <td>{formatDate(entry.dueDate)}</td>
-                      <td className="text-right font-medium tabular-nums">
-                        {formatLKR(entry.scheduledAmount)}
-                      </td>
-                      <td className="text-right tabular-nums">{formatLKR(collectionDecimal(remaining))}</td>
-                      <td>{remaining === 0 ? "Paid" : remaining < scheduled ? "Part paid" : "Unpaid"}</td>
-                    </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-            {sale.installments.length > visibleInstallments.length && (
-              <p className="text-[11px] text-muted-foreground">
-                Showing the first {visibleInstallments.length} of{" "}
-                {sale.installments.length} scheduled installments.
-              </p>
-            )}
-          </div>
-        )}
-        </div>
-      </details>
-
       <DetailSection icon={CreditCard} title="Posted payment history">
         {sale.payments.length === 0 ? (
           <p className="text-xs text-muted-foreground">
@@ -393,27 +322,25 @@ export function DetailsContent({ sale }: { sale: RecentSaleDetails }) {
                 <tr>
                   <th className="text-left">Payment date</th>
                   <th className="text-left">Collected by</th>
-                  <th className="text-left">
-                    Allocated installments
-                  </th>
+                  <th className="text-left">Allocated installments</th>
                   <th className="text-right">Actual amount</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/60">
                 {sale.payments.map((payment) => (
                   <tr key={payment.id}>
-                    <td>
-                      {collectionDay(new Date(payment.paymentDate))}
-                    </td>
+                    <td>{collectionDay(new Date(payment.paymentDate))}</td>
                     <td>{payment.collectedBy}</td>
                     <td className="text-muted-foreground">
                       {payment.allocations.length > 0
-                        ? payment.allocations
-                            .map(
-                              (entry) =>
-                                `#${entry.installmentNumber} (${formatLKR(entry.amount)})`,
-                            )
-                            .join(", ")
+                        ? payment.allocations.map((entry, index) => (
+                            <span key={entry.installmentNumber}>
+                              {index > 0 && ", "}
+                              #{entry.installmentNumber} ({formatLKR(entry.amount)})
+                              {!currentInstallmentNumbers.has(entry.installmentNumber) &&
+                                " · Historical"}
+                            </span>
+                          ))
                         : "Unallocated"}
                     </td>
                     <td className="text-right font-semibold tabular-nums">
@@ -426,69 +353,354 @@ export function DetailsContent({ sale }: { sale: RecentSaleDetails }) {
           </div>
         )}
       </DetailSection>
-      {sale.corrections.length > 0 && <details className="group overflow-hidden rounded-xl border border-border/70">
+
+      <details className="group overflow-hidden rounded-xl border border-border/70">
         <summary className="flex cursor-pointer list-none items-center gap-2 border-b border-border/60 bg-muted/25 px-4 py-2.5 [&::-webkit-details-marker]:hidden">
-          <FileText className="size-4 text-muted-foreground" aria-hidden="true" />
-          <span className="text-sm font-semibold">Financial correction history</span>
-          <span className="ms-auto text-xs text-muted-foreground group-open:hidden">Show</span>
-          <span className="ms-auto hidden text-xs text-muted-foreground group-open:block">Hide</span>
+          <CalendarDays
+            className="size-4 text-muted-foreground"
+            aria-hidden="true"
+          />
+          <span className="text-sm font-semibold">Installment information</span>
+          <span className="ms-auto text-xs text-muted-foreground group-open:hidden">
+            Show
+          </span>
+          <span className="ms-auto hidden text-xs text-muted-foreground group-open:block">
+            Hide
+          </span>
         </summary>
-        <div className="space-y-3 p-4">
-          {sale.corrections.map((entry) => {
-            const before = entry.beforeData && typeof entry.beforeData === "object" ? entry.beforeData as Record<string, unknown> : {};
-            const after = entry.afterData && typeof entry.afterData === "object" ? entry.afterData as Record<string, unknown> : {};
-            const items = Array.isArray(after.items) ? after.items : [];
-            const beforeItems = Array.isArray(before.items) ? before.items : [];
-            const replacements = Array.isArray(after.replacements) ? after.replacements : [];
-            const salesperson = after.salesperson && typeof after.salesperson === "object" ? after.salesperson as Record<string, unknown> : null;
-            const commissionTransfers = Array.isArray(after.commissionTransfers) ? after.commissionTransfers : [];
-            const scheduleAfter = entry.scheduleAfter && typeof entry.scheduleAfter === "object" ? entry.scheduleAfter as Record<string, unknown> : {};
-            const scheduleItems = Array.isArray(scheduleAfter.installments) ? scheduleAfter.installments : [];
-            return <article key={entry.id} className="rounded-lg border border-border/60 p-3 text-xs">
-              <div className="flex flex-wrap justify-between gap-2">
-                <p className="font-semibold">Correction #{entry.sequence} · {formatDate(entry.createdAt)}</p>
-                <p className="text-muted-foreground">Administrator: {entry.administrator}</p>
+        <div className="p-4">
+          {sale.installments.length === 0 ? (
+            <p className="text-xs text-muted-foreground">
+              No installment schedule exists for this fully paid sale.
+            </p>
+          ) : (
+            <div className="space-y-3">
+              <dl className="grid gap-3 text-xs sm:grid-cols-4">
+                <div>
+                  <dt className="text-muted-foreground">First due date</dt>
+                  <dd className="mt-1 font-medium">
+                    {formatDate(firstInstallment!.dueDate)}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">First amount</dt>
+                  <dd className="mt-1 font-medium tabular-nums">
+                    {formatLKR(firstInstallment!.scheduledAmount)}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">Installments</dt>
+                  <dd className="mt-1 font-medium tabular-nums">
+                    {sale.installments.length}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">Final amount</dt>
+                  <dd className="mt-1 font-medium tabular-nums">
+                    {finalInstallment
+                      ? formatLKR(finalInstallment.scheduledAmount)
+                      : "N/A"}
+                  </dd>
+                </div>
+              </dl>
+              <div className="overflow-x-auto rounded-lg border border-border/60">
+                <table className="w-full min-w-[420px]">
+                  <thead className="bg-muted/30 text-muted-foreground">
+                    <tr>
+                      <th className="text-left">Installment</th>
+                      <th className="text-left">Due date</th>
+                      <th className="text-right">Scheduled amount</th>
+                      <th className="text-right">
+                        {sale.status === "CANCELLED"
+                          ? "Historical unpaid"
+                          : "Remaining"}
+                      </th>
+                      <th className="text-left">Payment status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/60">
+                    {visibleInstallments.map((entry) => {
+                      const scheduled =
+                        collectionCents(entry.scheduledAmount) ?? 0;
+                      const remaining = Math.max(
+                        0,
+                        scheduled - (applied.get(entry.installmentNumber) ?? 0),
+                      );
+                      return (
+                        <tr key={entry.installmentNumber}>
+                          <td>#{entry.installmentNumber}</td>
+                          <td>{formatDate(entry.dueDate)}</td>
+                          <td className="text-right font-medium tabular-nums">
+                            {formatLKR(entry.scheduledAmount)}
+                          </td>
+                          <td className="text-right tabular-nums">
+                            {formatLKR(collectionDecimal(remaining))}
+                          </td>
+                          <td>
+                            {remaining === 0
+                              ? "Paid"
+                              : remaining < scheduled
+                                ? "Part paid"
+                                : "Unpaid"}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
-              <p className="mt-2 whitespace-pre-wrap">{entry.reason}</p>
-              <div className="mt-2 grid gap-2 sm:grid-cols-2">
-                <p>Sale total: {typeof before.totalAmount === "string" ? formatLKR(before.totalAmount) : "—"} → {typeof after.totalAmount === "string" ? formatLKR(after.totalAmount) : "—"}</p>
-                <p>Schedule revision: {entry.scheduleRevisionId ?? "None"}</p>
-                {salesperson && <p>Salesperson: {String((salesperson.before as Record<string, unknown> | null)?.name ?? "Unassigned")} → {String((salesperson.after as Record<string, unknown> | null)?.name ?? "Unassigned")}</p>}
-              </div>
-              {commissionTransfers.length > 0 && <ul className="mt-2 space-y-1 text-muted-foreground">
-                {commissionTransfers.map((raw, index) => {
-                  const transfer = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
-                  return <li key={index}>{String(transfer.productName ?? "Sale item")}: original entitlement adjusted to zero; corrected entitlement {typeof transfer.entitlement === "string" ? formatLKR(transfer.entitlement) : "unresolved"} using preserved historical rate {typeof transfer.preservedUnitRate === "string" ? formatLKR(transfer.preservedUnitRate) : "unresolved"}</li>;
-                })}
-              </ul>}
-              {items.length > 0 && <ul className="mt-2 space-y-1 text-muted-foreground">
-                {items.map((raw, index) => {
-                  const item = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
-                  return <li key={index}>{String(item.productName ?? "Product")} · qty {String(item.quantity ?? "—")} · unit {typeof item.unitPrice === "string" ? formatLKR(item.unitPrice) : "—"}</li>;
-                })}
-              </ul>}
-              {replacements.length > 0 && <ul className="mt-2 space-y-1">
-                {replacements.map((raw, index) => {
-                  const replacement = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
-                  const original = beforeItems.map((value) => value && typeof value === "object" ? value as Record<string, unknown> : {})
-                    .find((item) => item.id === replacement.originalSaleItemId);
-                  const corrected = items.map((value) => value && typeof value === "object" ? value as Record<string, unknown> : {})
-                    .find((item) => item.productId === replacement.replacementProductId && item.productBrandId === replacement.replacementProductBrandId);
-                  return <li key={index} className="text-muted-foreground">Replaced {String(original?.productName ?? replacement.originalProductId ?? "original item")} / {String(original?.brandName ?? "No brand")} with {String(corrected?.productName ?? replacement.replacementProductId ?? "replacement")} / {String(corrected?.brandName ?? "No brand")}</li>;
-                })}
-              </ul>}
-              {scheduleItems.length > 0 && <div className="mt-2 rounded-md bg-muted/30 p-2"><p className="font-medium">Remaining schedule after correction</p><ul className="mt-1 grid gap-x-3 sm:grid-cols-2">{scheduleItems.map((raw, index) => {
-                const installment = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
-                return <li key={index}>#{String(installment.installmentNumber ?? "")} · {String(installment.dueDate ?? "")} · {typeof installment.scheduledAmount === "string" ? formatLKR(installment.scheduledAmount) : "—"}</li>;
-              })}</ul></div>}
-              <p className="mt-2 text-muted-foreground">Inventory evidence: {entry.inventoryMovementIds.length ? entry.inventoryMovementIds.join(", ") : "None"}</p>
-              <p className="text-muted-foreground">Commission evidence: {entry.commissionAdjustmentIds.length ? entry.commissionAdjustmentIds.join(", ") : "None"}</p>
-              <p className="text-muted-foreground">Commission source references: {entry.commissionSourceIds.length ? entry.commissionSourceIds.join(", ") : "None"}</p>
-              <p className="text-muted-foreground">Employee credit references: {entry.commissionCreditIds.length ? entry.commissionCreditIds.join(", ") : "None"}</p>
-            </article>;
-          })}
+              {sale.installments.length > visibleInstallments.length && (
+                <p className="text-[11px] text-muted-foreground">
+                  Showing the first {visibleInstallments.length} of{" "}
+                  {sale.installments.length} scheduled installments.
+                </p>
+              )}
+            </div>
+          )}
         </div>
-      </details>}
+      </details>
+
+      {sale.corrections.length > 0 && (
+        <details className="group overflow-hidden rounded-xl border border-border/70">
+          <summary className="flex cursor-pointer list-none items-center gap-2 border-b border-border/60 bg-muted/25 px-4 py-2.5 [&::-webkit-details-marker]:hidden">
+            <FileText
+              className="size-4 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <span className="text-sm font-semibold">
+              Financial correction history
+            </span>
+            <span className="ms-auto text-xs text-muted-foreground group-open:hidden">
+              Show
+            </span>
+            <span className="ms-auto hidden text-xs text-muted-foreground group-open:block">
+              Hide
+            </span>
+          </summary>
+          <div className="space-y-3 p-4">
+            {sale.corrections.map((entry) => {
+              const before =
+                entry.beforeData && typeof entry.beforeData === "object"
+                  ? (entry.beforeData as Record<string, unknown>)
+                  : {};
+              const after =
+                entry.afterData && typeof entry.afterData === "object"
+                  ? (entry.afterData as Record<string, unknown>)
+                  : {};
+              const items = Array.isArray(after.items) ? after.items : [];
+              const beforeItems = Array.isArray(before.items)
+                ? before.items
+                : [];
+              const replacements = Array.isArray(after.replacements)
+                ? after.replacements
+                : [];
+              const salesperson =
+                after.salesperson && typeof after.salesperson === "object"
+                  ? (after.salesperson as Record<string, unknown>)
+                  : null;
+              const commissionTransfers = Array.isArray(
+                after.commissionTransfers,
+              )
+                ? after.commissionTransfers
+                : [];
+              const scheduleAfter =
+                entry.scheduleAfter && typeof entry.scheduleAfter === "object"
+                  ? (entry.scheduleAfter as Record<string, unknown>)
+                  : {};
+              const scheduleItems = Array.isArray(scheduleAfter.installments)
+                ? scheduleAfter.installments
+                : [];
+              return (
+                <article
+                  key={entry.id}
+                  className="rounded-lg border border-border/60 p-3 text-xs"
+                >
+                  <div className="flex flex-wrap justify-between gap-2">
+                    <p className="font-semibold">
+                      Correction #{entry.sequence} ·{" "}
+                      {formatDate(entry.createdAt)}
+                    </p>
+                    <p className="text-muted-foreground">
+                      Administrator: {entry.administrator}
+                    </p>
+                  </div>
+                  <p className="mt-2 whitespace-pre-wrap">{entry.reason}</p>
+                  <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                    <p>
+                      Sale total:{" "}
+                      {typeof before.totalAmount === "string"
+                        ? formatLKR(before.totalAmount)
+                        : "—"}{" "}
+                      →{" "}
+                      {typeof after.totalAmount === "string"
+                        ? formatLKR(after.totalAmount)
+                        : "—"}
+                    </p>
+                    <p>
+                      Schedule revision: {entry.scheduleRevisionId ?? "None"}
+                    </p>
+                    {salesperson && (
+                      <p>
+                        Salesperson:{" "}
+                        {String(
+                          (salesperson.before as Record<string, unknown> | null)
+                            ?.name ?? "Unassigned",
+                        )}{" "}
+                        →{" "}
+                        {String(
+                          (salesperson.after as Record<string, unknown> | null)
+                            ?.name ?? "Unassigned",
+                        )}
+                      </p>
+                    )}
+                  </div>
+                  {commissionTransfers.length > 0 && (
+                    <ul className="mt-2 space-y-1 text-muted-foreground">
+                      {commissionTransfers.map((raw, index) => {
+                        const transfer =
+                          raw && typeof raw === "object"
+                            ? (raw as Record<string, unknown>)
+                            : {};
+                        return (
+                          <li key={index}>
+                            {String(transfer.productName ?? "Sale item")}:
+                            original entitlement adjusted to zero; corrected
+                            entitlement{" "}
+                            {typeof transfer.entitlement === "string"
+                              ? formatLKR(transfer.entitlement)
+                              : "unresolved"}{" "}
+                            using preserved historical rate{" "}
+                            {typeof transfer.preservedUnitRate === "string"
+                              ? formatLKR(transfer.preservedUnitRate)
+                              : "unresolved"}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                  {items.length > 0 && (
+                    <ul className="mt-2 space-y-1 text-muted-foreground">
+                      {items.map((raw, index) => {
+                        const item =
+                          raw && typeof raw === "object"
+                            ? (raw as Record<string, unknown>)
+                            : {};
+                        return (
+                          <li key={index}>
+                            {String(item.productName ?? "Product")} · qty{" "}
+                            {String(item.quantity ?? "—")} · unit{" "}
+                            {typeof item.unitPrice === "string"
+                              ? formatLKR(item.unitPrice)
+                              : "—"}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                  {replacements.length > 0 && (
+                    <ul className="mt-2 space-y-1">
+                      {replacements.map((raw, index) => {
+                        const replacement =
+                          raw && typeof raw === "object"
+                            ? (raw as Record<string, unknown>)
+                            : {};
+                        const original = beforeItems
+                          .map((value) =>
+                            value && typeof value === "object"
+                              ? (value as Record<string, unknown>)
+                              : {},
+                          )
+                          .find(
+                            (item) =>
+                              item.id === replacement.originalSaleItemId,
+                          );
+                        const corrected = items
+                          .map((value) =>
+                            value && typeof value === "object"
+                              ? (value as Record<string, unknown>)
+                              : {},
+                          )
+                          .find(
+                            (item) =>
+                              item.productId ===
+                                replacement.replacementProductId &&
+                              item.productBrandId ===
+                                replacement.replacementProductBrandId,
+                          );
+                        return (
+                          <li key={index} className="text-muted-foreground">
+                            Replaced{" "}
+                            {String(
+                              original?.productName ??
+                                replacement.originalProductId ??
+                                "original item",
+                            )}{" "}
+                            / {String(original?.brandName ?? "No brand")} with{" "}
+                            {String(
+                              corrected?.productName ??
+                                replacement.replacementProductId ??
+                                "replacement",
+                            )}{" "}
+                            / {String(corrected?.brandName ?? "No brand")}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                  {scheduleItems.length > 0 && (
+                    <div className="mt-2 rounded-md bg-muted/30 p-2">
+                      <p className="font-medium">
+                        Remaining schedule after correction
+                      </p>
+                      <ul className="mt-1 grid gap-x-3 sm:grid-cols-2">
+                        {scheduleItems.map((raw, index) => {
+                          const installment =
+                            raw && typeof raw === "object"
+                              ? (raw as Record<string, unknown>)
+                              : {};
+                          return (
+                            <li key={index}>
+                              #{String(installment.installmentNumber ?? "")} ·{" "}
+                              {String(installment.dueDate ?? "")} ·{" "}
+                              {typeof installment.scheduledAmount === "string"
+                                ? formatLKR(installment.scheduledAmount)
+                                : "—"}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  )}
+                  <p className="mt-2 text-muted-foreground">
+                    Inventory evidence:{" "}
+                    {entry.inventoryMovementIds.length
+                      ? entry.inventoryMovementIds.join(", ")
+                      : "None"}
+                  </p>
+                  <p className="text-muted-foreground">
+                    Commission evidence:{" "}
+                    {entry.commissionAdjustmentIds.length
+                      ? entry.commissionAdjustmentIds.join(", ")
+                      : "None"}
+                  </p>
+                  <p className="text-muted-foreground">
+                    Commission source references:{" "}
+                    {entry.commissionSourceIds.length
+                      ? entry.commissionSourceIds.join(", ")
+                      : "None"}
+                  </p>
+                  <p className="text-muted-foreground">
+                    Employee credit references:{" "}
+                    {entry.commissionCreditIds.length
+                      ? entry.commissionCreditIds.join(", ")
+                      : "None"}
+                  </p>
+                </article>
+              );
+            })}
+          </div>
+        </details>
+      )}
     </div>
   );
 }
@@ -641,7 +853,15 @@ export function RecentSalesTable({ sales }: { sales: RecentSaleRow[] }) {
                     <Dialog.Title className="text-base font-semibold">
                       Bill {selectedRow?.billNumber}
                     </Dialog.Title>
-                    {details && <StatusBadge status={details.suspended ? "COLLECTIONS_SUSPENDED" : details.status} />}
+                    {details && (
+                      <StatusBadge
+                        status={
+                          details.suspended
+                            ? "COLLECTIONS_SUSPENDED"
+                            : details.status
+                        }
+                      />
+                    )}
                   </div>
                   <Dialog.Description className="mt-1 text-xs text-muted-foreground">
                     {selectedRow?.customerName}
@@ -680,11 +900,24 @@ export function RecentSalesTable({ sales }: { sales: RecentSaleRow[] }) {
                     {error}
                   </div>
                 )}
-                {!loading && details && <>
-                  <div className="mb-3"><SaleCollectionActions key={details.id} saleId={details.id}
-                    onChanged={() => { void getRecentSaleDetails(details.id).then(next => { if (next.success) setDetails(next.sale); }).catch(() => undefined); }} /></div>
-                  <DetailsContent sale={details} />
-                </>}
+                {!loading && details && (
+                  <>
+                    <div className="mb-3">
+                      <SaleCollectionActions
+                        key={details.id}
+                        saleId={details.id}
+                        onChanged={() => {
+                          void getRecentSaleDetails(details.id)
+                            .then((next) => {
+                              if (next.success) setDetails(next.sale);
+                            })
+                            .catch(() => undefined);
+                        }}
+                      />
+                    </div>
+                    <DetailsContent sale={details} />
+                  </>
+                )}
               </div>
             </Dialog.Popup>
           </Dialog.Viewport>
