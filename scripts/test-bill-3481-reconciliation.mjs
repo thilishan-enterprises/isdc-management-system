@@ -131,6 +131,40 @@ try {
   const posted = await applySaleCorrection("reconcile-admin", subsequentDraft, subsequent.value.stateDigest, subsequent.value.payloadDigest);
   assert.equal(posted.success, true, posted.error);
   assert.equal(posted.value.sequence, 2);
+  await pg.query("SET session_replication_role=replica");
+  await pg.query(`
+    UPDATE "Sale" SET "billNumber"='3480' WHERE id='sale-3481';
+    INSERT INTO "Sale" (id,"billNumber","customerId","salesEmployeeId","saleDate","totalAmount","advancePayment",status,"createdAt","updatedAt")
+    VALUES ('parent-only','3481','reconcile-customer','reconcile-sales',CURRENT_DATE,56600,10000,'ACTIVE',NOW(),NOW());
+    INSERT INTO "SaleItem" (id,"saleId","productId","productName",quantity,"unitPrice","lineTotal","stockDeducted",effective) VALUES
+      ('parent-putu','parent-only','putu-product','Vintage Putu',1,19900,19900,false,true),
+      ('parent-other','parent-only','other-product','Steel Half Amlari',1,26800,26800,false,true);
+    INSERT INTO "Installment" (id,"saleId","installmentNumber","dueDate","scheduledAmount","scheduleCurrent","createdAt","updatedAt")
+      SELECT 'parent-inst-'||n,'parent-only',n,CURRENT_DATE+30*n,CASE WHEN n=1 THEN 31600 ELSE 2500 END,true,NOW(),NOW()
+      FROM generate_series(1,7) n;
+    INSERT INTO "Payment" (id,"saleId","collectionBatchId","collectedById",amount,"paymentDate",status,"commissionAmount","createdAt","updatedAt")
+      VALUES ('parent-payment','parent-only','batch-1','reconcile-sales',31500,NOW(),'POSTED',0,NOW(),NOW());
+    INSERT INTO "PaymentAllocation" (id,"paymentId","installmentId",amount) VALUES
+      ('parent-allocation','parent-payment','parent-inst-1',31500);
+  `);
+  await pg.query("SET session_replication_role=origin");
+  const parentPreview = JSON.parse(run(cli, env).stdout);
+  assert.equal(parentPreview.review.financials.currentTotal, "56600.00");
+  assert.equal(parentPreview.review.financials.proposedTotal, "46700.00");
+  assert.equal(parentPreview.review.financials.grossReceived, "41500.00");
+  assert.equal(parentPreview.review.financials.proposedOutstanding, "5200.00");
+  const ordinaryParentReview = await reviewSaleCorrection("reconcile-admin", parentPreview.draft);
+  assert.equal(ordinaryParentReview.success, false);
+  assert.match(ordinaryParentReview.error, /does not match its effective product lines/);
+  writeFileSync(previewFile, JSON.stringify(parentPreview));
+  assert.equal(JSON.parse(run(applyArgs, env).stdout).totalAmount, "46700.00");
+  const parentState = (await pg.query(`SELECT
+    (SELECT amount::text FROM "PaymentAllocation" WHERE id='parent-allocation') AS allocation,
+    (SELECT sum("scheduledAmount")::text FROM "Installment" WHERE "saleId"='parent-only' AND "scheduleCurrent") AS schedule,
+    (SELECT count(*)::int FROM "Installment" WHERE "saleId"='parent-only' AND NOT "scheduleCurrent") AS historical
+  `)).rows[0];
+  assert.deepEqual(parentState, { allocation: "31500.00", schedule: "5200.00", historical: 7 });
+  process.stdout.write("PASS parent-total-only reconciliation with exact historical totals and preserved allocations\n");
   process.stdout.write("PASS target and authorization guards, zero-finding audit, customer summary, collections report, CSV export, and subsequent ordinary correction\n");
   process.stdout.write("PASS preview, exact totals, payments, schedule revision, commission/inventory preservation, bill 4252 no-op, and idempotent replay\n");
 } finally {

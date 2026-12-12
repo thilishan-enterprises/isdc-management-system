@@ -307,15 +307,20 @@ function assertHistoricalReconciliationScope(sale: CorrectionSale, draft: Normal
     return !current || current.productId !== line.productId || current.productBrandId !== line.productBrandId || current.quantity !== line.quantity ||
       (current.id !== target.id && money(current.unitPrice) !== line.unitPrice);
   })) throw new Error("Historical reconciliation cannot change products, quantities, brands, or salesperson attribution.");
-  if (BigInt(target.quantity) * saleCorrectionCents(scope.correctUnitPrice) === saleCorrectionCents(money(target.lineTotal))) {
-    throw new Error("The identified Vintage Putu line is already reconciled; no write is required.");
-  }
   for (const item of effectiveItems) {
     if (item.id !== target.id && BigInt(item.quantity) * saleCorrectionCents(money(item.unitPrice)) !== saleCorrectionCents(money(item.lineTotal))) {
       throw new Error("Another sale line is inconsistent; the one-time bill 3481 reconciliation cannot proceed.");
     }
   }
   const storedLines = effectiveItems.reduce((sum, item) => sum + saleCorrectionCents(money(item.lineTotal)), BigInt(0));
+  const targetLineMatches = BigInt(target.quantity) * saleCorrectionCents(scope.correctUnitPrice) === saleCorrectionCents(money(target.lineTotal));
+  if (targetLineMatches) {
+    if (target.quantity === 1 && money(target.unitPrice) === scope.correctUnitPrice &&
+        effectiveItems.length === 2 && storedLines === saleCorrectionCents("46700.00") &&
+        money(sale.totalAmount) === "56600.00" && effectiveItems.some((item) =>
+          item.productName.trim() === "Steel Half Amlari" && item.quantity === 1 && money(item.unitPrice) === "26800.00")) return;
+    throw new Error("The sale does not match the reviewed parent-total-only discrepancy.");
+  }
   if (storedLines !== saleCorrectionCents(money(sale.totalAmount))) {
     throw new Error("The stored sale total has an unexpected inconsistency outside the approved stale-line pattern.");
   }
@@ -334,7 +339,7 @@ function calculateReview(sale: CorrectionSale, draft: NormalizedDraft, latestAdj
     }
     recordedLineTotal += saleCorrectionCents(money(item.lineTotal));
   }
-  if (recordedLineTotal !== saleCorrectionCents(money(sale.totalAmount))) {
+  if (!historicalScope && recordedLineTotal !== saleCorrectionCents(money(sale.totalAmount))) {
     throw new Error("This sale total does not match its effective product lines. Run the read-only Financial Integrity Audit and resolve the historical evidence before correcting it.");
   }
   if (draft.lines.some((line) => line.saleItemId && !effectiveItems.some((item) => item.id === line.saleItemId))) {
@@ -658,7 +663,7 @@ export async function reviewHistoricalSaleReconciliation(actorId: string, rawDra
     const sources = sale.items.flatMap((item) => item.commissionSources.map((source) => source.id));
     const adjustments = await latestCommissionAdjustments(prisma, sources);
     const catalogue = await loadAddedCatalogue(prisma, draft);
-    const employeeIds = [...new Set(sale.items.flatMap((item) => item.commissionSources.map((source) => source.employeeId)))].filter(Boolean);
+    const employeeIds = [...new Set([...sale.items.flatMap((item) => item.commissionSources.map((source) => source.employeeId)), draft.salesEmployeeId])].filter(Boolean);
     const postingEvidence = await commissionPostingEvidence(prisma as unknown as Prisma.TransactionClient, employeeIds);
     return { success: true, value: calculateReview(sale, draft, adjustments, catalogue, postingEvidence, scope) };
   } catch (error) {
