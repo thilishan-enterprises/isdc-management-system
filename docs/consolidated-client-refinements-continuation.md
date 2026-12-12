@@ -2,6 +2,12 @@
 
 > The dated checklist below is historical; its unchecked boxes reflect the point when each section was first recorded. The final closure notice at the end and the current authoritative Financial Sale Correction matrix supersede those historical checkboxes.
 
+## Current closure and handoff — 2026-12-12
+
+Production schema recovery and the separate bill 3481 reconciliation are closed. The owner verified migration 45, the promoted release and restored client access. The subsequent historical correction preserved receipts and allocations, retained the original schedule history, and cleared the last finding in the full 14-check Production financial audit. The final UI checks passed. See the [recovery record](production-schema-recovery.md) and [reconciliation record](historical-sale-financial-reconciliation-progress.md).
+
+Repository finalization is pending owner review. The intermittent scrolling defect remains deferred to Application Stability. Settings and User Management is the next major module after repository finalization.
+
 ## Recovered state
 
 - [x] Preserve the existing working tree; no reset, stash, or discard performed.

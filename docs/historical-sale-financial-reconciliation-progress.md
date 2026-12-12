@@ -1,5 +1,19 @@
 # Historical Sale Financial Reconciliation — Progress
 
+## CLOSED — Production reconciliation verified on 2026-12-12
+
+The owner confirmed that bill 3481 remains ACTIVE. Its sale total changed from LKR 56,600 to LKR 46,700 and outstanding changed from LKR 15,100 to LKR 5,200. The separate LKR 10,000 advance and LKR 31,500 posted collections were preserved, for LKR 41,500 gross received.
+
+The current schedule has one LKR 5,200 installment due 10 May 2026. All seven original installment records, posted payments, and allocations were preserved. Inventory, costing, and commission fingerprints matched. Bill 4252 remained unchanged. SaleCorrection and SaleScheduleRevision evidence was verified.
+
+All 14 full read-only Production audit checks completed with zero findings. All five final read-only UI checks passed. The private operator result and supporting evidence remain in restricted storage outside Git. No further reconciliation run is needed.
+
+## Earlier Production preview checkpoint
+
+Production schema recovery is closed and normal client operations have resumed. The isolated parent-total-only regression passed, including the schedule replacement, retained original installments and payment allocation, and ordinary Sale Edit rejection of the inconsistent baseline. The updated CLI can preview the reported pattern.
+
+Only read-only Production preview preparation is authorized. Use the incident reader and a current active ADMIN actor, keep the preview JSON in restricted local storage, and recheck current receipts, allocations, and lifecycle state. Treat prior figures as comparison evidence, not current facts. Confirm receipt provenance against actual receipt evidence where needed. Review the proposed schedule dates and amounts before any approval. Apply requires a separate owner authorization and fresh concurrency checks. Bill 4252 remains untouched.
+
 ## Approved scope
 
 This task implements a narrowly scoped, one-time utility for the known historical inconsistency on bill `3481`, product `Vintage Putu`, whose correct unit price is LKR 19,900. A direct database edit changed the unit price without recalculating the stored line and sale totals. The utility must reconcile the affected financial values without changing posted payments, advance payments, inventory quantities, or costing history.
