@@ -70,7 +70,7 @@ async function CommissionReport({ searchParams }: Props) {
       <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2">
         <div><h2 className="text-base font-semibold">Daily commission overview</h2><p className="text-sm text-muted-foreground">Review posted earnings, confirmed payments and settlement assumptions for a business date.</p></div>
         <div className="flex flex-wrap items-center gap-2">
-          {user.role === "ADMIN" && <Link className={buttonVariants({ size: "sm", variant: "outline" })} href="/employees/commissions/settings">Commission settings</Link>}
+          {user.role === "ADMIN" && <Link className={buttonVariants({ size: "sm", variant: "outline" })} href="/settings?category=commission">Commission settings</Link>}
           <Link className={buttonVariants({ size: "sm", variant: "outline" })} href="/sales/product-commissions">Product commissions</Link>
           {employee && <HeaderBackLink href={"/sales/employee-commissions?day=" + day}>Daily overview</HeaderBackLink>}
         </div>

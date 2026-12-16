@@ -83,7 +83,7 @@ async function DailyAssignmentsContent({ searchParams }: DailyAssignmentsProps) 
     </header>
     <section className="min-w-0 space-y-3 rounded-xl border bg-card p-4">
       <div><h2 className="text-sm font-semibold">Add assignment</h2><p className="text-xs text-muted-foreground">Choose an employee and one or more duties for {selectedDay}.</p></div>
-        <EmployeeForm key={selectedDay + (preselected?.id ?? "")} save={addEmployeeAssignments} label="Add Assignments">
+        <EmployeeForm key={selectedDay + (preselected?.id ?? "")} save={addEmployeeAssignments} label="Add Assignments" trackDraft>
           <input type="hidden" name="day" value={selectedDay} />
           <AssignmentEntry tasks={taskOptions} driverTaskId={driverTaskId} driverAmount={driverRate ?? undefined} day={selectedDay}
             initial={preselected ? { value: preselected.id, label: preselected.fullName } : undefined} />

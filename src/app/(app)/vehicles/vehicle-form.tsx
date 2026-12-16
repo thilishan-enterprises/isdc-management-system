@@ -25,6 +25,8 @@ export function VehicleRegistrationForm() {
   const [vehicleType, setVehicleType] = useState("");
   const [lastDate, setLastDate] = useState("");
   const [nextDate, setNextDate] = useState("");
+  const [licenceExpiryDate, setLicenceExpiryDate] = useState("");
+  const [insuranceExpiryDate, setInsuranceExpiryDate] = useState("");
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const posting = useRef(false);
@@ -100,6 +102,21 @@ export function VehicleRegistrationForm() {
             </FormField>
           </div>
           <input type="hidden" name="vehicleType" value={vehicleType} />
+        </section>
+        <section className="space-y-3 border-t pt-4">
+          <h2 className="text-sm font-semibold">Vehicle records</h2>
+          <p className="text-xs text-muted-foreground">Odometer is the latest known reading; no reading history is implied.</p>
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            <FormField label="Last odometer (km)" htmlFor="vehicle-odometer">
+              <AppInput id="vehicle-odometer" name="currentOdometerKm" inputMode="numeric" pattern="[0-9]*" maxLength={10} placeholder="Not recorded" />
+            </FormField>
+            <FormField label="License expiry date" htmlFor="vehicle-licence-expiry">
+              <AppDatePicker id="vehicle-licence-expiry" name="licenceExpiryDate" value={licenceExpiryDate} onChange={value => { setLicenceExpiryDate(value); setDirty(true); }} allowTyping />
+            </FormField>
+            <FormField label="Insurance expiry date" htmlFor="vehicle-insurance-expiry">
+              <AppDatePicker id="vehicle-insurance-expiry" name="insuranceExpiryDate" value={insuranceExpiryDate} onChange={value => { setInsuranceExpiryDate(value); setDirty(true); }} allowTyping />
+            </FormField>
+          </div>
         </section>
         <section className="space-y-3 border-t pt-4">
           <h2 className="text-sm font-semibold">Known maintenance dates</h2>

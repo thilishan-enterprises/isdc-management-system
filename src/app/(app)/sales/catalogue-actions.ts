@@ -58,9 +58,10 @@ export async function searchSaleCatalogue(
   return rows.map(row => ({ value: row.id, label: row.name }));
 }
 
-export async function resolveSaleProduct(id: string, brand?: string, autoBrand = false) {
+export async function resolveSaleProduct(id: string, brand?: string, autoBrand = false, variantId?: string) {
   const session = await getActiveSession();
-  if (!session || !validId(id) || (brand !== undefined && !validId(brand))) return null;
+  if (!session || !validId(id) || (brand !== undefined && !validId(brand)) ||
+    (variantId !== undefined && !validId(variantId))) return null;
   const showCost = session.user.role === "ADMIN";
   const stockFields = { price: true, stockQuantity: true, stockInitialized: true, knownInventoryCost: showCost, inventoryCostKnown: showCost } as const;
   const product = await prisma.product.findFirst({
@@ -69,7 +70,7 @@ export async function resolveSaleProduct(id: string, brand?: string, autoBrand =
       id: true, name: true, category: { select: { id: true, name: true } },
       ...stockFields,
       productBrands: {
-        where: { ...eligibleVariant, brandId: brand }, take: 2, orderBy: { id: "asc" },
+        where: { ...eligibleVariant, brandId: brand, id: variantId }, take: 2, orderBy: { id: "asc" },
         select: { id: true, brand: { select: { id: true, name: true } }, ...stockFields },
       },
       _count: { select: { productBrands: true } },
@@ -78,7 +79,7 @@ export async function resolveSaleProduct(id: string, brand?: string, autoBrand =
   if (!product) return null;
 
   const branded = product._count.productBrands > 0;
-  const variant = branded && (brand || autoBrand) && product.productBrands.length === 1
+  const variant = branded && (brand || variantId || autoBrand) && product.productBrands.length === 1
     ? product.productBrands[0] : null;
   const stock = branded ? variant : product;
   return {

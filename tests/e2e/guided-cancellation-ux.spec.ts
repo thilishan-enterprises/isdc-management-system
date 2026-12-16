@@ -5,8 +5,8 @@ import { writeFile } from "node:fs/promises";
 test("guided stage navigation protects drafts and fits four widths in light and dark mode", async ({ page }, info) => {
   test.skip(info.project.name !== "desktop", "This test explicitly covers all four viewport widths.");
   await page.goto("/login");
-  await page.getByLabel("Username").fill(process.env.RETURNS_E2E_ADMIN!);
-  await page.getByLabel("Password").fill(process.env.RETURNS_E2E_PASSWORD!);
+  await page.getByLabel("Username", { exact: true }).fill(process.env.RETURNS_E2E_ADMIN!);
+  await page.getByLabel("Password", { exact: true }).fill(process.env.RETURNS_E2E_PASSWORD!);
   await page.getByRole("button", {name:"Sign in"}).click();
   await expect(page).not.toHaveURL(/\/login/);
   const fixture=JSON.parse(process.env.RETURNS_E2E_FINANCIAL!);

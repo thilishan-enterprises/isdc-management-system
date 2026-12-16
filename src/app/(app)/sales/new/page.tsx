@@ -59,7 +59,7 @@ async function RegisterSaleContent({ searchParams }: PageProps) {
     params.created === "1" ? `created:${params.bill ?? ""}:${params.reset ?? ""}` : "new";
   const session = await requireUser();
 
-  const [employees, recentSales] = await Promise.all([
+  const [employees, recentSales, commission] = await Promise.all([
     prisma.employee.findMany({
       where: { isActive: true },
       orderBy: { fullName: "asc" },
@@ -112,6 +112,7 @@ async function RegisterSaleContent({ searchParams }: PageProps) {
         },
       },
     }),
+    prisma.employeeCommissionSettings.findUniqueOrThrow({ where: { id: 1 }, select: { driverDailyAmount: true } }),
   ]);
 
   const recentSaleRows = recentSales.map((sale) => {
@@ -149,6 +150,7 @@ async function RegisterSaleContent({ searchParams }: PageProps) {
         employees={operationalEmployeeOptions(employees, getTodayInSriLanka())}
         canManageEmployees={session.user.role === "ADMIN"}
         today={getTodayInSriLanka()}
+        currentDriverRate={commission.driverDailyAmount.toFixed(2)}
       />
 
       {/* Recent sales */}

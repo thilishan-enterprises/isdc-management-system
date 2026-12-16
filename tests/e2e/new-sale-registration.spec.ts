@@ -49,8 +49,9 @@ async function verifyCustomer(page: Page, bill: string, info: TestInfo) {
 test("shows a Driver suggestion, a deliberate override and already assigned state", async ({ page }, info) => {
   test.skip(!process.env.SALE_DRIVER_E2E || info.project.name !== "desktop", "Requires disposable Driver fixtures.");
   await page.goto("/login");
-  await page.getByLabel("Username").fill(process.env.RETURNS_E2E_STAFF!);
-  await page.getByLabel("Password").fill(process.env.RETURNS_E2E_PASSWORD!);
+  await page.getByText("Staff", { exact: true }).click();
+  await page.getByLabel("Username", { exact: true }).fill(process.env.RETURNS_E2E_STAFF!);
+  await page.getByLabel("Password", { exact: true }).fill(process.env.RETURNS_E2E_PASSWORD!);
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page).not.toHaveURL(/\/login/);
   await page.goto("/sales/new");
@@ -83,8 +84,9 @@ test("registers with an explicitly selected active salesman", async ({ page }, i
     if (/hydration|unique.*key.*prop|client.query.*already executing|unstable value.*crypto|blocking route/i.test(message.text())) errors.push(message.text().match(/unstable value.*while prerendering/i)?.[0] ?? message.type());
   });
   await page.goto("/login");
-  await page.getByLabel("Username").fill(process.env[`RETURNS_E2E_${role}`]!);
-  await page.getByLabel("Password").fill(process.env.RETURNS_E2E_PASSWORD!);
+  if (role === "STAFF") await page.getByText("Staff", { exact: true }).click();
+  await page.getByLabel("Username", { exact: true }).fill(process.env[`RETURNS_E2E_${role}`]!);
+  await page.getByLabel("Password", { exact: true }).fill(process.env.RETURNS_E2E_PASSWORD!);
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page).not.toHaveURL(/\/login/);
   if (admin) {
@@ -323,8 +325,8 @@ test("discovers compatible stock from category, product or brand", async ({ page
   test.setTimeout(110_000);
   page.setDefaultTimeout(12_000);
   await page.goto("/login");
-  await page.getByLabel("Username").fill(process.env.RETURNS_E2E_ADMIN!);
-  await page.getByLabel("Password").fill(process.env.RETURNS_E2E_PASSWORD!);
+  await page.getByLabel("Username", { exact: true }).fill(process.env.RETURNS_E2E_ADMIN!);
+  await page.getByLabel("Password", { exact: true }).fill(process.env.RETURNS_E2E_PASSWORD!);
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page).not.toHaveURL(/\/login/);
   await page.goto("/sales/new", { waitUntil: "domcontentloaded" });

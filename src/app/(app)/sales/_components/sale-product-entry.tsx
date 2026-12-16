@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { CirclePlus, Package } from "lucide-react";
 import { NumericStepperInput } from "@/components/common/numeric-stepper-input";
 import {
@@ -29,9 +29,16 @@ export type SaleDraftItem = {
   averageCost?: string | null;
 };
 
-type ProductSelection = NonNullable<
+export type ProductSelection = NonNullable<
   Awaited<ReturnType<typeof resolveSaleProduct>>
 >;
+export type SaleProductInputDraft = {
+  category: AppSearchOption | null;
+  brand: AppSearchOption | null;
+  product: AppSearchOption | null;
+  price: string;
+  quantity: string;
+};
 const currency = new Intl.NumberFormat("en-LK", {
   style: "currency",
   currency: "LKR",
@@ -42,20 +49,29 @@ export function SaleProductEntry({
   items,
   verified,
   pending,
+  initial,
+  draftSaved,
+  onDraftChange,
   onAdd,
 }: {
   items: SaleDraftItem[];
   verified: boolean;
   pending: boolean;
+  initial?: { input: SaleProductInputDraft; selection: ProductSelection | null };
+  draftSaved: boolean;
+  onDraftChange: (input: SaleProductInputDraft | null) => void;
   onAdd: (item: SaleDraftItem) => void;
 }) {
-  const [category, setCategory] = useState<AppSearchOption | null>(null);
-  const [brand, setBrand] = useState<AppSearchOption | null>(null);
-  const [selection, setSelection] = useState<ProductSelection | null>(null);
-  const [price, setPrice] = useState("");
-  const [quantity, setQuantity] = useState("1");
+  const [category, setCategory] = useState(initial?.input.category ?? null);
+  const [brand, setBrand] = useState(initial?.input.brand ?? null);
+  const [selection, setSelection] = useState<ProductSelection | null>(initial?.selection ??
+    (initial?.input.product ? { product: initial.input.product, category: initial.input.category,
+      branded: !!initial.input.brand, stock: null } : null));
+  const [price, setPrice] = useState(initial?.input.price ?? "");
+  const [quantity, setQuantity] = useState(initial?.input.quantity ?? "1");
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(initial?.input.product && !initial.selection?.stock
+    ? "Review product and brand availability before adding this line." : "");
   const version = useRef(0);
 
   const entryLocked = !verified || pending;
@@ -91,7 +107,15 @@ export function SaleProductEntry({
     setError("");
   }, []);
   const hasDraft = Boolean(category || brand || selection || loading);
-  useUnsavedChanges(hasDraft, { onDiscard: clear });
+  useUnsavedChanges(hasDraft && !draftSaved, { onDiscard: clear });
+  useEffect(() => {
+    const product = selection?.product ?? null;
+    onDraftChange(category || brand || product || price || quantity !== "1" ? {
+      category: category && { value: category.value, label: category.label },
+      brand: brand && { value: brand.value, label: brand.label },
+      product: product && { value: product.value, label: product.label }, price, quantity,
+    } : null);
+  }, [brand, category, onDraftChange, price, quantity, selection]);
 
   function changeCategory(next: AppSearchOption | null) {
     setCategory(next);

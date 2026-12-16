@@ -10,8 +10,9 @@ for (const role of ["ADMIN", "STAFF"] as const) {
     const pageErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(error.name));
     await page.goto("/login");
-    await page.getByLabel("Username").fill(user);
-    await page.getByLabel("Password").fill(password);
+    if (role === "STAFF") await page.getByText("Staff", { exact: true }).click();
+    await page.getByLabel("Username", { exact: true }).fill(user);
+    await page.getByLabel("Password", { exact: true }).fill(password);
     await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page).not.toHaveURL(/\/login/);
     console.log(`Chrome ${browser.version()}`);

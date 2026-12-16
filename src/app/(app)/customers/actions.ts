@@ -1,6 +1,7 @@
 "use server";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth-guards";
+import { DraftPostingError, formDraftDigest, lockDraftForPosting, matchDraftForm, parseDraftRef, retireUserDraft } from "@/lib/user-drafts";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import {
@@ -48,7 +49,11 @@ export async function createCustomer(
   _previousState: CustomerRegistrationState,
   formData: FormData,
 ): Promise<CustomerRegistrationState> {
-  await requireUser();
+  const session = await requireUser();
+  const draftRef = parseDraftRef(formData);
+  const draftFields = { fullName: "fullName", nic: "nic", mobile: "mobile", additionalMobile: "additionalMobile",
+    address: "address", area: "area", guarantorDetails: "guarantorDetails", notes: "notes" };
+  const submissionDigest = draftRef ? formDraftDigest(formData, draftFields) : "";
   const fullName = String(formData.get("fullName") ?? "").trim();
   const nic = normalizeNic(String(formData.get("nic") ?? ""));
   const mobile = normalizePhone(String(formData.get("mobile") ?? ""));
@@ -102,6 +107,12 @@ export async function createCustomer(
       try {
         await prisma.$transaction(
           async (tx) => {
+            const draft = draftRef && await lockDraftForPosting(tx, session.user, "CUSTOMER", draftRef);
+            if (draft?.receipt) {
+              if (!draft.receipt.startsWith(`${submissionDigest}:`)) throw new DraftPostingError();
+              return;
+            }
+            if (draft) matchDraftForm(draft.payload, formData, draftFields);
             const phoneNumbers = [mobile, additionalMobile].filter(Boolean);
             const [nicOwner, phoneOwners] =
               await Promise.all([
@@ -137,7 +148,7 @@ export async function createCustomer(
               throw new CustomerRegistrationConflict(duplicateErrors);
             }
 
-            await tx.customer.create({
+            const customer = await tx.customer.create({
               data: {
                 fullName,
                 nic,
@@ -149,6 +160,7 @@ export async function createCustomer(
                 notes: notes || null,
               },
             });
+            if (draft) await retireUserDraft(tx, draft, `${submissionDigest}:${customer.id}`);
           },
           { isolationLevel: "Serializable" },
         );
@@ -159,6 +171,7 @@ export async function createCustomer(
       }
     }
   } catch (error: unknown) {
+    if (error instanceof DraftPostingError) return { formError: error.message };
     if (error instanceof CustomerRegistrationConflict) {
       return { fieldErrors: error.fieldErrors };
     }

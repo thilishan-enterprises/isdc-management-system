@@ -18,6 +18,8 @@ type ConfirmationDialogProps = {
   pendingLabel?: string;
   finalFocus?: RefObject<HTMLElement | null>;
   compact?: boolean;
+  dismissible?: boolean;
+  hideCancel?: boolean;
   tone?: "destructive" | "neutral";
   onConfirm: () => void;
   onCancel: () => void;
@@ -36,25 +38,28 @@ export function ConfirmationDialog({
   pendingLabel = "Please wait...",
   finalFocus,
   compact = false,
+  dismissible = true,
+  hideCancel = false,
   tone = "destructive",
   onConfirm,
   onCancel,
   children,
 }: ConfirmationDialogProps) {
   const cancelButtonRef = useRef<HTMLButtonElement>(null);
+  const confirmButtonRef = useRef<HTMLButtonElement>(null);
 
   return (
     <AlertDialog.Root
       open={open}
       onOpenChange={(nextOpen) => {
-        if (!nextOpen && !pending && !cancelDisabled) onCancel();
+        if (!nextOpen && dismissible && !pending && !cancelDisabled) onCancel();
       }}
     >
       <AlertDialog.Portal>
         <AlertDialog.Backdrop className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] data-closed:animate-out data-closed:fade-out-0 data-open:animate-in data-open:fade-in-0" />
         <AlertDialog.Viewport className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto p-4">
           <AlertDialog.Popup
-            initialFocus={cancelButtonRef}
+            initialFocus={cancelDisabled || hideCancel ? confirmButtonRef : cancelButtonRef}
             finalFocus={finalFocus}
             className={cn("w-full max-w-md overflow-hidden rounded-xl border border-border bg-background outline-none data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95",
               compact ? "flex max-h-[calc(100dvh-2rem)] flex-col shadow-lg" : "shadow-2xl")}
@@ -71,7 +76,7 @@ export function ConfirmationDialog({
                 </div>
               </div>
 
-              <Button
+              {dismissible && <Button
                 type="button"
                 variant="ghost"
                 size="icon"
@@ -81,7 +86,7 @@ export function ConfirmationDialog({
                 className="-mr-1 -mt-1"
               >
                 <X className="size-4" />
-              </Button>
+              </Button>}
             </div>
 
             <div className={cn(compact ? "min-h-0 space-y-3 overflow-y-auto overscroll-contain p-3 sm:p-4" : "space-y-4 p-5")}>
@@ -92,7 +97,7 @@ export function ConfirmationDialog({
             </div>
 
             <div className={cn("flex flex-wrap justify-end gap-2 border-t border-border/70", compact ? "shrink-0 bg-muted/30 p-3 sm:p-4" : "px-5 py-4")}>
-              <Button
+              {!hideCancel && <Button
                 ref={cancelButtonRef}
                 type="button"
                 variant="outline"
@@ -101,8 +106,9 @@ export function ConfirmationDialog({
                 disabled={pending || cancelDisabled}
               >
                 {cancelLabel}
-              </Button>
+              </Button>}
               <Button
+                ref={confirmButtonRef}
                 type="button"
                 variant={tone === "neutral" ? "default" : "destructive"}
                 size={compact ? "default" : "lg"}

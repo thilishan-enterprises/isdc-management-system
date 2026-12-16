@@ -592,7 +592,7 @@ async function CollectionsContent({
     const initial = record ? await readCollectionSale(record, today) : null;
     const settings = await prisma.employeeCommissionSettings.findUniqueOrThrow({
       where: { id: 1 },
-      select: { collectionRate: true, version: true },
+      select: { collectionRate: true, driverDailyAmount: true, version: true },
     });
     content = (
       <CollectionForm
@@ -600,6 +600,7 @@ async function CollectionsContent({
         today={today}
         collectors={operationalEmployeeOptions(collectors, today)}
         commissionRate={settings.collectionRate.toFixed(2)}
+        currentDriverRate={settings.driverDailyAmount.toFixed(2)}
         settingsVersion={settings.version}
         initialBill={initial}
         returnHref={back}

@@ -5,8 +5,9 @@ test("staff can edit the per-unit rate without inventory cost access", async ({ 
   test.skip(!process.env.EMPLOYEE_COMMISSION_E2E || info.project.name !== "desktop",
     "Requires the isolated authenticated commission fixture.");
   await page.goto("/login");
-  await page.getByLabel("Username").fill(process.env.RETURNS_E2E_STAFF!);
-  await page.getByLabel("Password").fill(process.env.RETURNS_E2E_PASSWORD!);
+  await page.getByText("Staff", { exact: true }).click();
+  await page.getByLabel("Username", { exact: true }).fill(process.env.RETURNS_E2E_STAFF!);
+  await page.getByLabel("Password", { exact: true }).fill(process.env.RETURNS_E2E_PASSWORD!);
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page).not.toHaveURL(/\/login/);
   await page.goto("/sales/product-commissions?q=Commission+unknown");
@@ -55,8 +56,8 @@ test("administrator can view commission settings and activation status", async (
   test.skip(!process.env.EMPLOYEE_COMMISSION_E2E || info.project.name !== "desktop",
     "Requires the isolated authenticated commission fixture.");
   await page.goto("/login");
-  await page.getByLabel("Username").fill(process.env.RETURNS_E2E_ADMIN!);
-  await page.getByLabel("Password").fill(process.env.RETURNS_E2E_PASSWORD!);
+  await page.getByLabel("Username", { exact: true }).fill(process.env.RETURNS_E2E_ADMIN!);
+  await page.getByLabel("Password", { exact: true }).fill(process.env.RETURNS_E2E_PASSWORD!);
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page).not.toHaveURL(/\/login/);
   await page.goto("/sales/employee-commissions?day=2026-01-15");

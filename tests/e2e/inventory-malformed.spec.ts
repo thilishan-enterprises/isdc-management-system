@@ -25,8 +25,8 @@ for (const kind of ["product", "receipt"]) {
     const headers = stock ? receipt : product;
     const row = stock ? receiptRow : productRow;
     await page.goto("/login");
-    await page.getByLabel("Username").fill(process.env.RETURNS_E2E_ADMIN!);
-    await page.getByLabel("Password").fill(process.env.RETURNS_E2E_PASSWORD!);
+    await page.getByLabel("Username", { exact: true }).fill(process.env.RETURNS_E2E_ADMIN!);
+    await page.getByLabel("Password", { exact: true }).fill(process.env.RETURNS_E2E_PASSWORD!);
     await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page).not.toHaveURL(/\/login/);
     await page.goto(stock ? "/products/import?kind=stock" : "/products/import");

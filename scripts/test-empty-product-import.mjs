@@ -102,8 +102,8 @@ try {
   const page = await browser.newPage({ baseURL: origin });
   page.setDefaultTimeout(15000);
   await page.goto("/login");
-  await page.getByLabel("Username").fill("import_test_admin");
-  await page.getByLabel("Password").fill(loginPassword);
+  await page.getByLabel("Username", { exact: true }).fill("import_test_admin");
+  await page.getByLabel("Password", { exact: true }).fill(loginPassword);
   await page.getByRole("button", { name: "Sign in" }).click();
   await page.waitForURL(url => url.pathname !== "/login");
   const template = await page.request.get("/products/export?scope=template");

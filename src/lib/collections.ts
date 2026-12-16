@@ -1,14 +1,16 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
+import { DraftPostingError, lockDraftForPosting, retireUserDraft, type DraftRef } from "@/lib/user-drafts";
 import { acquireSaleLifecycleLocks } from "@/lib/sale-lifecycle-lock";
 import { ACTIVE_CANCELLATION_STATUSES } from "@/lib/sale-cancellation";
 import { normalizePhone } from "@/lib/customer-contact";
 import { employedOnSql } from "@/lib/employee-employment";
-import { recordDriverDecision, type DriverDecision } from "@/lib/employee-driver";
+import { DriverRateChanged, recordDriverDecision, type DriverDecision } from "@/lib/employee-driver";
+import { lockCommissionRates, parseCommissionRate } from "@/lib/commission-settings";
 import { lockEmployeeCommission } from "@/lib/employee-commission-adjustment";
 import { recordVehicleDriverDay } from "@/lib/vehicle-management";
-import { allocateCollection, collectionCents, collectionDate, collectionDay, collectionDecimal } from "./collection-money";
+import { allocateCollection, collectionCents, collectionDate, collectionDay, collectionDecimal, overdueCollectionCents, remainingCollectionCents } from "./collection-money";
 import { parseCollectionExpense, reconcileCollectionExpenses, type ExpenseInput } from "./collection-expenses";
 
 export const collectibleWhere = {
@@ -41,7 +43,7 @@ const readFields = {
     where: { scheduleCurrent: true },
     orderBy: [{ dueDate: "asc" }, { installmentNumber: "asc" }, { id: "asc" }],
     select: { id: true, dueDate: true, installmentNumber: true, scheduledAmount: true,
-      allocations: { where: { payment: { status: "POSTED" } }, select: { amount: true, payment: { select: { saleId: true } } } } },
+      allocations: { select: { amount: true, payment: { select: { saleId: true, status: true } } } } },
   },
 } satisfies Prisma.SaleSelect;
 
@@ -61,8 +63,8 @@ function summarize(sale: Prisma.SaleGetPayload<{ select: typeof readFields }>, d
   const installments = sale.installments.map(row => ({
     id: row.id, number: row.installmentNumber, due: collectionDay(row.dueDate),
     scheduled: cents(row.scheduledAmount),
-    remaining: cents(row.scheduledAmount) - row.allocations.reduce((total, entry) => total + cents(entry.amount), 0),
-    foreignAllocation: row.allocations.some(entry => entry.payment.saleId !== sale.id),
+    remaining: remainingCollectionCents(cents(row.scheduledAmount), row.allocations.map(entry => ({ amount: cents(entry.amount), status: entry.payment.status }))),
+    foreignAllocation: row.allocations.some(entry => entry.payment.status === "POSTED" && entry.payment.saleId !== sale.id),
   }));
   const unpaid = installments.filter(item => item.remaining > 0);
   const consistent = installments.every(row => row.remaining >= 0 && !row.foreignAllocation) &&
@@ -77,7 +79,7 @@ function summarize(sale: Prisma.SaleGetPayload<{ select: typeof readFields }>, d
     total: cents(sale.totalAmount), advance: cents(sale.advancePayment), posted, suspended,
     cancellationActive: sale.cancellations.length > 0, manageable,
     eligible: manageable && !suspended,
-    overdue: unpaid.filter(row => row.due < day).reduce((sum, row) => sum + row.remaining, 0),
+    overdue: overdueCollectionCents(unpaid, day),
     nextDue: unpaid[0]?.due ?? null, regular: sale.installments.find(row => row.installmentNumber === 1)?.scheduledAmount.toFixed(2) ?? null,
     installments: unpaid.map(({ id, number, due, remaining }) => ({ id, number, due, remaining })),
     revision: hash([sale.updatedAt, sale.status, sale.collectionSuspendedAt, sale.cancellations, outstanding, sale.payments, installments]),
@@ -100,6 +102,15 @@ export async function readCollectionSale(id: string, day: string, db: Prisma.Tra
   return sale ? summarize(sale, day) : null;
 }
 
+export async function readCollectionSales(references: { id: string; day: string }[]) {
+  const rows = await prisma.sale.findMany({ where: { id: { in: references.map(row => row.id) } }, select: readFields });
+  const sales = new Map(rows.map(row => [row.id, row]));
+  return references.map(({ id, day }) => {
+    const sale = sales.get(id);
+    return sale ? summarize(sale, day) : null;
+  });
+}
+
 export type CollectionEntry = {
   saleId: string; amount: string; method: "CASH" | "BANK_TRANSFER"; notes: string; revision: string; expense?: ExpenseInput;
   day?: string; employeeId?: string; driverDecision?: DriverDecision; vehicleId?: string;
@@ -110,11 +121,14 @@ export function collectionEntryDigestValue(entry: CollectionEntry) {
     expense ? [expense.cents, expense.description, expense.type ?? null, expense.vehicleId ?? null] : null,
     entry.day ?? null, entry.employeeId ?? null, entry.driverDecision ?? null, entry.vehicleId ?? null];
 }
+type CollectionDraft = { actor: Parameters<typeof lockDraftForPosting>[1]; ref: DraftRef };
 export type CollectionCommand = {
   requestKey: string; kind: "INDIVIDUAL" | "BATCH" | "MULTI_PAYMENT"; day: string; employeeId: string; entries: CollectionEntry[];
   vehicleId?: string;
   sharedExpense?: ExpenseInput;
   reviewedSettingsVersion?: number;
+  reviewedCollectionRate?: string;
+  reviewedDriverRate?: string;
   driverDecision?: DriverDecision;
 };
 
@@ -122,13 +136,31 @@ class CollectionError extends Error {
   constructor(message: string, readonly saleId?: string) { super(message); }
 }
 
-async function postMultiplePayments(actor: string, command: CollectionCommand, digest: string) {
+class CollectionRateChanged extends Error {
+  constructor(readonly previous: string | null, readonly current: string) {
+    super("Review the current collection commission before posting.");
+  }
+}
+
+function verifyCollectionRate(command: CollectionCommand, rates: Awaited<ReturnType<typeof lockCommissionRates>>) {
+  if (command.reviewedCollectionRate !== undefined) {
+    const reviewed = parseCommissionRate("collectionRate", command.reviewedCollectionRate);
+    if (!reviewed?.eq(rates.collectionRate)) throw new CollectionRateChanged(reviewed?.toFixed(2) ?? null, rates.collectionRate.toFixed(2));
+  } else if (command.reviewedSettingsVersion !== undefined && command.reviewedSettingsVersion !== rates.version) {
+    throw new CollectionError("Commission settings changed. Refresh and review the payments again.");
+  }
+}
+
+async function postMultiplePayments(actor: string, command: CollectionCommand, digest: string, recovery?: CollectionDraft) {
   const { requestKey, entries } = command;
   const saleId = entries[0]?.saleId;
   if (!saleId || command.vehicleId || command.driverDecision) {
     throw new CollectionError("Multiple-payment details must be recorded separately for each payment.");
   }
   return await prisma.$transaction(async tx => {
+    const draft = recovery && await lockDraftForPosting(tx, recovery.actor, "COLLECTION", recovery.ref);
+    if (draft?.receipt) return replayDraftCollection(draft.receipt, digest);
+    if (draft) matchDraftCollection(draft.payload, command);
     const users = await tx.$queryRaw<{ employeeId: string | null }[]>`
       SELECT "employeeId" FROM "User" WHERE "id"=${actor} AND "isActive" FOR SHARE
     `;
@@ -142,6 +174,7 @@ async function postMultiplePayments(actor: string, command: CollectionCommand, d
     const prior = await tx.collectionSubmission.findUnique({ where: { enteredByUserId_requestKey: { enteredByUserId: actor, requestKey } } });
     if (prior) {
       if (prior.requestDigest !== digest) throw new CollectionError("This request has already been used. Review the saved payments before trying again.");
+      if (draft) await retireUserDraft(tx, draft, `${digest}:${prior.id}`);
       return { success: true as const, id: prior.id };
     }
     const priorSingle = await tx.collectionBatch.findUnique({ where: { enteredByUserId_requestKey: { enteredByUserId: actor, requestKey } } });
@@ -187,14 +220,9 @@ async function postMultiplePayments(actor: string, command: CollectionCommand, d
       return { entry, amount, allocation: allocation.allocations, expense };
     });
 
-    const [settings] = await tx.$queryRaw<{ collectionRate: Prisma.Decimal; version: number }[]>`
-      SELECT "collectionRate", version FROM "EmployeeCommissionSettings" WHERE id=1 FOR SHARE
-    `;
-    if (!settings) throw new CollectionError("Commission settings are unavailable.");
+    const settings = await lockCommissionRates(tx);
+    verifyCollectionRate(command, settings);
     for (const employeeId of employeeIds) await lockEmployeeCommission(tx, employeeId);
-    if (command.reviewedSettingsVersion !== undefined && command.reviewedSettingsVersion !== settings.version) {
-      throw new CollectionError("Commission settings changed. Refresh and review the payments again.");
-    }
     const attributedVehicleIds = [...new Set(reviewed.flatMap(row => [
       ...(row.expense.cents && row.expense.vehicleId ? [row.expense.vehicleId] : []),
       ...(row.entry.vehicleId ? [row.entry.vehicleId] : []),
@@ -230,7 +258,8 @@ async function postMultiplePayments(actor: string, command: CollectionCommand, d
       if (entry.vehicleId && entry.driverDecision === "decline") throw new CollectionError("A vehicle association requires Driver duty.", saleId);
       const driver = entry.vehicleId && entry.driverDecision !== "assign" && entry.driverDecision !== "suggested"
         ? "assign" : entry.driverDecision;
-      if (driver) await recordDriverDecision(tx, entry.employeeId!, new Date(entry.day! + "T00:00:00Z"), actor, driver, "COLLECTIONS");
+      if (driver) await recordDriverDecision(tx, entry.employeeId!, new Date(entry.day! + "T00:00:00Z"), actor, driver,
+        "COLLECTIONS", command.reviewedDriverRate);
     }
     const vehicleOrder = recorded.filter(row => row.entry.vehicleId).sort((a, b) =>
       a.entry.employeeId!.localeCompare(b.entry.employeeId!) || a.entry.vehicleId!.localeCompare(b.entry.vehicleId!) ||
@@ -273,11 +302,31 @@ async function postMultiplePayments(actor: string, command: CollectionCommand, d
       userId: actor, action: "MULTI_PAYMENT_COLLECTION_POSTED", entityType: "CollectionSubmission", entityId: submission.id,
       afterData: { saleId, payments: reviewed.length, gross: collectionDecimal(reviewed.reduce((sum, row) => sum + row.amount, 0)), batchIds: (await tx.collectionBatch.findMany({ where: { submissionId: submission.id }, select: { id: true } })).map(row => row.id) },
     } });
+    if (draft) await retireUserDraft(tx, draft, `${digest}:${submission.id}`);
     return { success: true as const, id: submission.id };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted, timeout: 45_000 });
 }
 
-export async function postCollections(actor: string, command: CollectionCommand) {
+function replayDraftCollection(receipt: string, digest: string) {
+  const [originalDigest, id] = receipt.split(":");
+  if (originalDigest !== digest || !id) throw new DraftPostingError();
+  return { success: true as const, id };
+}
+
+function matchDraftCollection(payload: Prisma.JsonValue, command: CollectionCommand) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload) || !Array.isArray(payload.entries)) throw new DraftPostingError();
+  const multi = command.kind === "MULTI_PAYMENT";
+  const batch = command.kind === "BATCH";
+  if ((!batch && payload.recordingMode !== (multi ? "MULTIPLE" : "SINGLE")) ||
+    (!multi && (payload.day !== command.day || payload.employee !== command.employeeId ||
+      (payload.vehicleId || undefined) !== command.vehicleId || (payload.driverDecision ?? undefined) !== command.driverDecision)) ||
+    JSON.stringify(parseCollectionExpense(payload.sharedExpense as ExpenseInput | undefined)) !==
+      JSON.stringify(parseCollectionExpense(command.sharedExpense))) throw new DraftPostingError();
+  if (JSON.stringify(payload.entries.map(entry => collectionEntryDigestValue(entry as CollectionEntry))) !==
+    JSON.stringify(command.entries.map(collectionEntryDigestValue))) throw new DraftPostingError();
+}
+
+export async function postCollections(actor: string, command: CollectionCommand, recovery?: CollectionDraft) {
   try {
     if (!command || typeof command !== "object") throw new CollectionError("Invalid collection details.");
     const { requestKey, kind, day, employeeId, entries } = command;
@@ -305,15 +354,22 @@ export async function postCollections(actor: string, command: CollectionCommand)
     const shared = parseCollectionExpense(command.sharedExpense);
     if (!shared || ((kind === "INDIVIDUAL" || kind === "MULTI_PAYMENT") && shared.cents > 0)) throw new CollectionError("Enter a valid shared batch expense and description.");
     const version = command.reviewedSettingsVersion;
+    if ([command.reviewedCollectionRate, command.reviewedDriverRate].some(rate =>
+      rate !== undefined && (typeof rate !== "string" || rate.length > 16))) throw new CollectionError("Review the current commission rates.");
     const driver = command.driverDecision;
     if (driver !== undefined && driver !== "assign" && driver !== "decline" && driver !== "suggested") throw new CollectionError("Review the Driver assignment.");
     if (version !== undefined && (!Number.isSafeInteger(version) || version < 0)) throw new CollectionError("Review the current commission settings.");
     if (command.vehicleId !== undefined && (typeof command.vehicleId !== "string" || command.vehicleId.length > 100)) throw new CollectionError("Select a valid vehicle.");
     const digest = hash([kind, day, employeeId, command.vehicleId ?? null, entries.map(collectionEntryDigestValue),
       (() => { const parsed = parseCollectionExpense(command.sharedExpense); return [parsed?.cents ?? null, parsed?.description ?? null, parsed?.type ?? null, parsed?.vehicleId ?? null]; })(), version ?? null,
-    ...(driver ? [{ driver }] : [])]);
-    if (kind === "MULTI_PAYMENT") return await postMultiplePayments(actor, command, digest);
+    ...(driver ? [{ driver }] : []),
+    ...(command.reviewedCollectionRate !== undefined || command.reviewedDriverRate !== undefined
+      ? [{ collectionRate: command.reviewedCollectionRate ?? null, driverRate: command.reviewedDriverRate ?? null }] : [])]);
+    if (kind === "MULTI_PAYMENT") return await postMultiplePayments(actor, command, digest, recovery);
     return await prisma.$transaction(async tx => {
+      const draft = recovery && await lockDraftForPosting(tx, recovery.actor, kind === "BATCH" ? "BATCH" : "COLLECTION", recovery.ref);
+      if (draft?.receipt) return replayDraftCollection(draft.receipt, digest);
+      if (draft) matchDraftCollection(draft.payload, command);
       const users = await tx.$queryRaw<{ employeeId: string | null }[]>`
         SELECT "employeeId" FROM "User" WHERE "id"=${actor} AND "isActive" FOR SHARE
       `;
@@ -327,6 +383,7 @@ export async function postCollections(actor: string, command: CollectionCommand)
       const prior = await tx.collectionBatch.findUnique({ where: { enteredByUserId_requestKey: { enteredByUserId: actor, requestKey } } });
       if (prior) {
         if (prior.requestDigest !== digest) throw new CollectionError("This request has already been used. Review the saved collection before trying again.");
+        if (draft) await retireUserDraft(tx, draft, `${digest}:${prior.id}`);
         return { success: true as const, id: prior.id };
       }
       const collectors = await tx.$queryRaw<{ id: string }[]>`
@@ -355,12 +412,9 @@ export async function postCollections(actor: string, command: CollectionCommand)
         if (!expense || expense.cents > amount) throw new CollectionError("Enter a valid expense and description within the customer payment.", entry.saleId);
         return { entry, sale, amount, allocations, expense };
       });
-      const [settings] = await tx.$queryRaw<{ collectionRate: Prisma.Decimal; version: number }[]>`
-        SELECT "collectionRate", version FROM "EmployeeCommissionSettings" WHERE id=1 FOR SHARE
-      `;
-      if (!settings) throw new CollectionError("Commission settings are unavailable.");
+      const settings = await lockCommissionRates(tx);
+      verifyCollectionRate(command, settings);
       await lockEmployeeCommission(tx, employeeId);
-      if (version !== undefined && version !== settings.version) throw new CollectionError("Commission settings changed. Refresh and review the collection.");
       const rate = settings.collectionRate;
       const totals = reconcileCollectionExpenses(reviewed.map(row => ({ gross: row.amount, expense: row.expense.cents })), shared.cents, rate.toFixed(2));
       if (!totals) throw new CollectionError("Total expenses cannot exceed gross collections.");
@@ -376,10 +430,11 @@ export async function postCollections(actor: string, command: CollectionCommand)
           net: collectionDecimal(totals.net), amount: collectionDecimal(totals.amount) },
       });
       const businessDate = new Date(day + "T00:00:00Z");
-      if (driver) await recordDriverDecision(tx, employeeId, businessDate, actor, driver, "COLLECTIONS");
+      if (driver) await recordDriverDecision(tx, employeeId, businessDate, actor, driver, "COLLECTIONS", command.reviewedDriverRate);
       if (command.vehicleId) {
         if (driver === "decline") throw new CollectionError("A vehicle association requires the Driver duty.");
-        if (driver !== "assign" && driver !== "suggested") await recordDriverDecision(tx, employeeId, businessDate, actor, "assign", "COLLECTIONS");
+        if (driver !== "assign" && driver !== "suggested") await recordDriverDecision(tx, employeeId, businessDate, actor, "assign",
+          "COLLECTIONS", command.reviewedDriverRate);
         await recordVehicleDriverDay(tx, { actorId: actor, employeeId, vehicleId: command.vehicleId, day: businessDate, sourceType: kind === "BATCH" ? "BATCH" : "COLLECTION", sourceId: batch.id });
       }
       const attributedVehicleIds = [...new Set([
@@ -414,9 +469,15 @@ export async function postCollections(actor: string, command: CollectionCommand)
             afterData: { saleId: sale.id, batchId: batch.id, collectorId: employeeId, day, method: entry.method, amount: decimal.toFixed(2) } },
         });
       }
+      if (draft) await retireUserDraft(tx, draft, `${digest}:${batch.id}`);
       return { success: true as const, id: batch.id };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted, timeout: 45_000 });
   } catch (error) {
+    if (error instanceof DriverRateChanged) return { success: false as const, error: error.message,
+      rateChange: { field: "driver" as const, ...error.change } };
+    if (error instanceof CollectionRateChanged) return { success: false as const, error: error.message,
+      rateChange: { field: "collection" as const, previous: error.previous, current: error.current } };
+    if (error instanceof DraftPostingError) return { success: false as const, error: error.message };
     if (error instanceof CollectionError) return { success: false as const, error: error.message, saleId: error.saleId };
     console.error("Collection transaction could not be confirmed.");
     return { success: false as const, uncertain: true as const, error: "Could not confirm the collection. Retry the same review to check whether it was recorded." };

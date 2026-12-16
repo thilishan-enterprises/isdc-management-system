@@ -1,14 +1,26 @@
 import type { Prisma } from "@/generated/prisma/client";
 import { dateText } from "./employee-dates";
 import { lockEmployeeCommission } from "./employee-commission-adjustment";
+import { lockCommissionRates, parseCommissionRate } from "./commission-settings";
 
 export const driverTaskId = "employee-task-driver";
 export type DriverDecision = "assign" | "decline" | "suggested";
 type Origin = "SALES" | "COLLECTIONS" | "ASSIGNMENT" | "COPY";
 
+export type DriverRateChange = { previous: string | null; current: string };
+
+export class DriverRateChanged extends Error {
+  constructor(readonly change: DriverRateChange) {
+    super("Review the current daily Driver commission before posting.");
+  }
+}
+
 export async function recordDriverDecision(
   tx: Prisma.TransactionClient, employeeId: string, day: Date, actor: string, decision: DriverDecision, source: Origin,
+  reviewedRate?: string | null,
 ) {
+  // Sale and Collection already hold this share lock before their employee locks.
+  const rates = decision === "decline" ? null : await lockCommissionRates(tx);
   const key = employeeId + ":" + dateText(day);
   await lockEmployeeCommission(tx, employeeId);
   await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtext('employee-driver-day'), hashtext(${key}))`;
@@ -34,9 +46,13 @@ export async function recordDriverDecision(
     if (!(source === "SALES" ? employee.drivesForSales : employee.drivesForCollections)) return;
   }
   const now = new Date();
-  const settings = assigned ? await tx.employeeCommissionSettings.findUniqueOrThrow({
-    where: { id: 1 }, select: { driverDailyAmount: true, version: true },
-  }) : null;
+  const settings = assigned ? rates : null;
+  if (settings && reviewedRate !== undefined) {
+    const previous = typeof reviewedRate === "string" ? parseCommissionRate("driverDailyAmount", reviewedRate) : null;
+    if (!previous?.eq(settings.driverDailyAmount)) {
+      throw new DriverRateChanged({ previous: previous?.toFixed(2) ?? null, current: settings.driverDailyAmount.toFixed(2) });
+    }
+  }
   const after = await tx.employeeDriverDay.upsert({ where,
     create: { employeeId, day, assigned, source, amount: settings?.driverDailyAmount, postedAt: now },
     update: { assigned, source, amount: settings?.driverDailyAmount ?? null, postedAt: now },

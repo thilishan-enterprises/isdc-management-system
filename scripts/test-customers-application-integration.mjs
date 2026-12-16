@@ -192,7 +192,7 @@ async function request(path, options = {}, jar) {
   return response;
 }
 
-async function signIn(username, password) {
+async function signIn(username, password, role = "ADMIN") {
   const jar = new CookieJar();
   const csrfResponse = await request("/api/auth/csrf", {}, jar);
   assert.equal(csrfResponse.status, 200);
@@ -200,7 +200,7 @@ async function signIn(username, password) {
   const response = await request("/api/auth/callback/credentials", {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ csrfToken, username, password, callbackUrl: `${origin}/dashboard` }),
+    body: new URLSearchParams({ csrfToken, username, password, role, callbackUrl: `${origin}/dashboard` }),
   }, jar);
   return { jar, response };
 }
@@ -538,11 +538,11 @@ async function main() {
   const manifest = devReview ? null : await actionManifest();
   assert.equal(adminSession.user.id, adminId);
   assert.equal(adminSession.user.role, "ADMIN");
-  const staffLogin = await signIn(staffName, password);
+  const staffLogin = await signIn(staffName, password, "STAFF");
   assert.ok([302, 303].includes(staffLogin.response.status));
   assert.equal((await session(staffLogin.jar)).user.role, "STAFF");
-  assert.equal((await signIn(disabledName, password)).jar.values.has("authjs.session-token"), false);
-  assert.equal((await signIn(disabledEmployeeName, password)).jar.values.has("authjs.session-token"), false);
+  assert.equal((await signIn(disabledName, password, "STAFF")).jar.values.has("authjs.session-token"), false);
+  assert.equal((await signIn(disabledEmployeeName, password, "STAFF")).jar.values.has("authjs.session-token"), false);
 
   if (saleMetadataReview) {
     startStage("Sale metadata correction, audit evidence, authorization, stale state and concurrent bill uniqueness", 240_000);
@@ -2466,7 +2466,7 @@ async function main() {
     const diagnosticStaffId = unique("diagnostic-staff");
     const diagnosticStaffName = unique("diagnostic-staff-user");
     await db.query(`INSERT INTO "User" (id,username,"passwordHash",role,"isActive","updatedAt") VALUES ($1,$2,$3,'STAFF',true,NOW())`, [diagnosticStaffId, diagnosticStaffName, passwordHash]);
-    const diagnosticLogin = await signIn(diagnosticStaffName, password);
+    const diagnosticLogin = await signIn(diagnosticStaffName, password, "STAFF");
     const diagnosticApprovals = await Promise.all(Array.from({ length: 8 }, () =>
       callAction(manifest, "src/app/(app)/customers/management-actions.ts", "deleteCustomers", [{ customerIds: ["missing"], adminPassword: "wrong" }], diagnosticLogin.jar),
     ));
@@ -2574,7 +2574,7 @@ async function main() {
   const concurrentStaffId = unique("concurrent-staff");
   const concurrentStaffName = unique("concurrent-staff-user");
   await db.query(`INSERT INTO "User" (id,username,"passwordHash",role,"isActive","updatedAt") VALUES ($1,$2,$3,'STAFF',true,NOW())`, [concurrentStaffId, concurrentStaffName, passwordHash]);
-  const concurrentLogin = await signIn(concurrentStaffName, password);
+  const concurrentLogin = await signIn(concurrentStaffName, password, "STAFF");
   const concurrentApprovals = await Promise.all(Array.from({ length: 8 }, () =>
     callAction(manifest, "src/app/(app)/customers/management-actions.ts", "deleteCustomers", [{ customerIds: ["missing"], adminPassword: "wrong" }], concurrentLogin.jar),
   ));
@@ -2616,7 +2616,7 @@ async function main() {
   const validConcurrentStaffId = unique("valid-concurrent-staff");
   const validConcurrentStaffName = unique("valid-concurrent-staff-user");
   await db.query(`INSERT INTO "User" (id,username,"passwordHash",role,"isActive","updatedAt") VALUES ($1,$2,$3,'STAFF',true,NOW())`, [validConcurrentStaffId, validConcurrentStaffName, passwordHash]);
-  const validConcurrentLogin = await signIn(validConcurrentStaffName, password);
+  const validConcurrentLogin = await signIn(validConcurrentStaffName, password, "STAFF");
   const validConcurrentApprovals = await Promise.all(Array.from({ length: 8 }, () =>
     callAction(manifest, "src/app/(app)/customers/management-actions.ts", "deleteCustomers", [{ customerIds: ["missing"], adminPassword: password }], validConcurrentLogin.jar),
   ));

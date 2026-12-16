@@ -3,6 +3,7 @@ import {
   BookUser,
   BriefcaseBusiness,
   CarFront,
+  ChartNoAxesCombined,
   HandCoins,
   LayoutDashboard,
   Package,
@@ -40,6 +41,17 @@ export const navigationGroups: readonly NavigationGroup[] = [
         href: "/dashboard",
         icon: LayoutDashboard,
         allowedRoles: ALL_ROLES,
+      },
+    ],
+  },
+  {
+    title: "Reporting",
+    items: [
+      {
+        title: "Reports",
+        href: "/reports",
+        icon: ChartNoAxesCombined,
+        allowedRoles: ADMIN_ONLY,
       },
     ],
   },

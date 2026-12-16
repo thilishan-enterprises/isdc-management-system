@@ -9,6 +9,7 @@ import { AppMain } from "@/components/layout/app-main";
 import { UnsavedChangesGuard } from "@/components/common/unsaved-changes-guard";
 import { ApplicationLayoutDiagnostics } from "@/components/layout/application-layout-diagnostics";
 import type { AppRole } from "@/lib/navigation";
+import { SessionMonitor } from "@/components/common/session-monitor";
 
 type AppLayoutProps = {
   children: ReactNode;
@@ -38,6 +39,7 @@ async function AuthenticatedWorkspace({ children }: AppLayoutProps) {
   return (
     <SidebarProvider className="h-svh min-h-0 overflow-hidden">
       <UnsavedChangesGuard>
+        {session.user.timing && <SessionMonitor initial={session.user.timing} />}
         <ApplicationLayoutDiagnostics />
         <AppHeaderDetailsProvider>
           <AppSidebar role={role} username={username} />

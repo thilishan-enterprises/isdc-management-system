@@ -21,6 +21,22 @@ export function allocateCollection<T extends { remaining: number }>(installments
   return { allocations, unapplied };
 }
 
+export function overdueCollectionCents<T extends { due: string; remaining: number }>(installments: T[], collectionDay: string) {
+  return installments.reduce((sum, installment) =>
+    installment.due <= collectionDay && installment.remaining > 0
+      ? sum + installment.remaining
+      : sum, 0);
+}
+
+export function remainingCollectionCents<T extends { amount: number; status: string }>(scheduled: number, allocations: T[]) {
+  return scheduled - allocations.reduce((sum, allocation) =>
+    allocation.status === "POSTED" ? sum + allocation.amount : sum, 0);
+}
+
+export function collectionAmountShortcut(cents: number) {
+  return collectionDecimal(cents);
+}
+
 const businessFormatter = new Intl.DateTimeFormat("en-CA", {
   timeZone: "Asia/Colombo", year: "numeric", month: "2-digit", day: "2-digit",
 });

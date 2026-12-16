@@ -7,8 +7,9 @@ import { vehicleMaintenanceStatus } from "@/lib/vehicle-management";
 
 type Context = { assigned: boolean; vehicles: AppSearchOption[] };
 
-export function VehicleDriverSelector({ employeeId, day, value, onChange, disabled = false, id = "driver-vehicle" }: {
+export function VehicleDriverSelector({ employeeId, day, value, onChange, disabled = false, id = "driver-vehicle", restoredId }: {
   employeeId: string; day: string; value: string; onChange: (vehicleId: string) => void; disabled?: boolean; id?: string;
+  restoredId?: string;
 }) {
   const [current, setCurrent] = useState<AppSearchOption | null>(null);
   const contextKey = `${employeeId}:${day}`;
@@ -18,8 +19,13 @@ export function VehicleDriverSelector({ employeeId, day, value, onChange, disabl
   useEffect(() => {
     let active = true;
     if (!employeeId || !day) return () => { active = false; };
-    void getVehicleDriverContext(employeeId, day).then(result => {
+    void getVehicleDriverContext(employeeId, day, restoredId).then(result => {
       if (!active) return;
+      if (restoredId !== undefined) {
+        setCurrent(restoredId ? result.restored ?? { value: restoredId, label: "Saved vehicle unavailable" } : null);
+        setLoaded({ key: contextKey, context: result });
+        return;
+      }
       setCurrent(null);
       changeRef.current("");
       if (result.vehicles.length === 1) {
@@ -29,7 +35,7 @@ export function VehicleDriverSelector({ employeeId, day, value, onChange, disabl
       setLoaded({ key: contextKey, context: result });
     });
     return () => { active = false; };
-  }, [employeeId, day, contextKey]);
+  }, [employeeId, day, contextKey, restoredId]);
 
   const search = useCallback(async (query: string) => {
     const rows = await searchVehicleOptions(query, day, employeeId);

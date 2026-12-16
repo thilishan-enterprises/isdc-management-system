@@ -61,7 +61,7 @@ async function VehicleDetailsContent({ params, searchParams }: Params) {
   const maintenanceTotal = expenseSum(row => row.type === "Maintenance");
   const otherTotal = expenseSum(row => row.type !== "Fuel" && row.type !== "Maintenance");
   const unknownMaintenanceCosts = entries.filter(row => row.type === "Maintenance" && row.amount === "Unknown").length;
-  const data = { id: vehicle.id, name: vehicle.name, registrationNumber: vehicle.registrationNumber, vehicleType: vehicle.vehicleType, notes: vehicle.notes, version: vehicle.version, isActive: vehicle.isActive, lastMaintenanceDate: d(newest) ?? "", nextMaintenanceDate: d(vehicle.nextMaintenanceDate) ?? "" };
+  const data = { id: vehicle.id, name: vehicle.name, registrationNumber: vehicle.registrationNumber, vehicleType: vehicle.vehicleType, notes: vehicle.notes, version: vehicle.version, isActive: vehicle.isActive, currentOdometerKm: vehicle.currentOdometerKm, licenceExpiryDate: d(vehicle.licenceExpiryDate) ?? "", insuranceExpiryDate: d(vehicle.insuranceExpiryDate) ?? "", lastMaintenanceDate: d(newest) ?? "", nextMaintenanceDate: d(vehicle.nextMaintenanceDate) ?? "" };
   const badge = { OVERDUE: "Overdue", DUE_TODAY: "Due today", DUE_SOON: "Due soon", UP_TO_DATE: "Up to date", NOT_SCHEDULED: "Not scheduled" }[maintenanceStatus];
   const destinations: ModuleDestination[] = sections.map(([href, label, icon]) => [`/vehicles/${id}${href}${month ? `&month=${month}` : ""}&back=${encodeURIComponent(back)}`, label, icon]);
   const active = `/vehicles/${id}?section=${section}&month=${month}&back=${encodeURIComponent(back)}`;

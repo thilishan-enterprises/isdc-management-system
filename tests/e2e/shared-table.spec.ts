@@ -12,8 +12,8 @@ test("shared directory layout and catalogue actions", async ({ page }, info) => 
   test.skip(!process.env.SHARED_TABLE_E2E, "Requires the isolated shared table fixture.");
   test.setTimeout(145_000);
   await open(page, "/login");
-  await page.getByLabel("Username").fill(process.env.RETURNS_E2E_ADMIN!);
-  await page.getByLabel("Password").fill(process.env.RETURNS_E2E_PASSWORD!);
+  await page.getByLabel("Username", { exact: true }).fill(process.env.RETURNS_E2E_ADMIN!);
+  await page.getByLabel("Password", { exact: true }).fill(process.env.RETURNS_E2E_PASSWORD!);
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page).not.toHaveURL(/\/login/);
 

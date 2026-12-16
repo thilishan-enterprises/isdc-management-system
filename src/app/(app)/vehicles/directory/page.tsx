@@ -39,7 +39,7 @@ async function VehicleDirectoryContent({ searchParams }: { searchParams: Promise
   const rows = await prisma.vehicle.findMany({
     where: { ...(status === "ACTIVE" ? { isActive: true } : status === "INACTIVE" ? { isActive: false } : {}), ...(query ? { OR: [{ name: { contains: query, mode: "insensitive" } }, { registrationNumber: { contains: query, mode: "insensitive" } }] } : {}) },
     orderBy: [{ isActive: "desc" }, { name: "asc" }, { registrationNumber: "asc" }],
-    select: { id: true, name: true, registrationNumber: true, vehicleType: true, isActive: true, lastMaintenanceDate: true, nextMaintenanceDate: true, maintenance: { orderBy: [{ maintenanceDate: "desc" }, { createdAt: "desc" }], take: 1, select: { maintenanceDate: true } } },
+    select: { id: true, name: true, registrationNumber: true, vehicleType: true, isActive: true, currentOdometerKm: true, licenceExpiryDate: true, insuranceExpiryDate: true, lastMaintenanceDate: true, nextMaintenanceDate: true, maintenance: { orderBy: [{ maintenanceDate: "desc" }, { createdAt: "desc" }], take: 1, select: { maintenanceDate: true } } },
   });
   const filtered = rows.map(row => ({ ...row, last: latestMaintenanceDate(row.lastMaintenanceDate, row.maintenance.map(item => item.maintenanceDate)), maintenanceStatus: vehicleMaintenanceStatus(row.nextMaintenanceDate?.toISOString().slice(0, 10) ?? null, today) }))
     .filter(row => !params.maintenance || !Object.hasOwn(maintenanceNames, params.maintenance) || row.maintenanceStatus === params.maintenance);
@@ -61,9 +61,11 @@ async function VehicleDirectoryContent({ searchParams }: { searchParams: Promise
     ]} clearFilterKeys={[]} actions={<Link href="/vehicles/new" className="inline-flex h-8 items-center justify-center rounded-lg bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primary/90">Register Vehicle</Link>} />
     <DataTable fillHeight nowrap columns={[
       { key: "vehicle", header: "Vehicle" }, { key: "registration", header: "Registration Number" }, { key: "type", header: "Vehicle Type" },
+      { key: "odometer", header: "Last Odometer" }, { key: "licence", header: "License Expiry Date" }, { key: "insurance", header: "Insurance Expiry Date" },
       { key: "last", header: "Last Maintenance" }, { key: "next", header: "Next Maintenance" }, { key: "maintenance", header: "Maintenance Status" }, { key: "status", header: "Vehicle Status" },
     ]} selectable selectionScope="catalogue" selectionContent={<VehicleDirectorySelection />} rows={pageRows.map(row => ({ id: row.id, href: `/vehicles/${row.id}?back=${encodeURIComponent(returnTo)}`, cells: {
       vehicle: <Link href={`/vehicles/${row.id}?back=${encodeURIComponent(returnTo)}`} className="font-medium text-primary hover:underline">{row.name}</Link>, registration: row.registrationNumber, type: row.vehicleType ?? "Not specified",
+      odometer: row.currentOdometerKm === null ? "Not recorded" : `${row.currentOdometerKm.toLocaleString("en-LK")} km`, licence: dateLabel(row.licenceExpiryDate), insurance: dateLabel(row.insuranceExpiryDate),
       last: dateLabel(row.last), next: row.nextMaintenanceDate ? dateLabel(row.nextMaintenanceDate) : "Not scheduled", maintenance: statusBadge(row.maintenanceStatus),
       status: <span className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium ${row.isActive ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300" : "bg-muted text-muted-foreground"}`}>{row.isActive ? statusNames.ACTIVE : statusNames.INACTIVE}</span>,
     } }))} page={window.page} pageSize={window.pageSize} totalRows={filtered.length} pageHref={links.pageHref} pageSizeHref={links.pageSizeHref} emptyTitle="No vehicles found" emptyDescription="Try changing the search or filters." />

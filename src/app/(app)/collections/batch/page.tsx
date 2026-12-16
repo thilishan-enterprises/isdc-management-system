@@ -25,12 +25,13 @@ async function BatchWorkspace({ searchParams }: Props) {
     where: { isActive: true }, orderBy: [{ fullName: "asc" }, { id: "asc" }], select: { id: true, fullName: true, resignationDate: true },
   });
   const settings = await prisma.employeeCommissionSettings.findUniqueOrThrow({ where: { id: 1 },
-    select: { collectionRate: true, version: true } });
+    select: { collectionRate: true, driverDailyAmount: true, version: true } });
   const view = new URL(back, "http://localhost").searchParams.get("view") ?? "overview";
   return <PageWorkspace scrollMode="shell" header={<><CollectionTabs view={view} /><PageHeader title="Batch Collection" compact actions={
     <HeaderBackLink href={back}>Back to Collections</HeaderBackLink>
   } /></>}>
     <CollectionForm today={collectionDay()} collectors={operationalEmployeeOptions(collectors, collectionDay())}
-      commissionRate={settings.collectionRate.toFixed(2)} settingsVersion={settings.version} returnHref={back} batch />
+      commissionRate={settings.collectionRate.toFixed(2)} currentDriverRate={settings.driverDailyAmount.toFixed(2)}
+      settingsVersion={settings.version} returnHref={back} batch />
   </PageWorkspace>;
 }

@@ -5,7 +5,7 @@ import { Prisma } from "@/generated/prisma/client";
 import { getActiveSession } from "@/lib/auth-guards";
 import { collectionDate, collectionDay } from "@/lib/collection-money";
 import { prisma } from "@/lib/prisma";
-import { findCollectionSales, postCollections, readCollectionSale, type CollectionCommand } from "@/lib/collections";
+import { findCollectionSales, postCollections, readCollectionSale, readCollectionSales, type CollectionCommand } from "@/lib/collections";
 
 export async function searchCollectionBills(query: string, employeeId: string, day: string, restricted = false) {
   if (!await getActiveSession() || typeof query !== "string" || typeof employeeId !== "string" ||
@@ -21,10 +21,20 @@ export async function reviewCollectionBill(id: string, day: string) {
   return readCollectionSale(id, day);
 }
 
-export async function saveCollections(command: CollectionCommand) {
+export async function reviewDraftCollectionBills(references: { id: string; day: string }[]) {
+  if (!await getActiveSession() || !Array.isArray(references) || references.length > 101 ||
+    references.some(row => !row || typeof row.id !== "string" || !row.id || row.id.length > 100 ||
+      typeof row.day !== "string" || row.day.length !== 10)) return null;
+  return readCollectionSales(references);
+}
+
+export async function saveCollections(command: CollectionCommand, draft?: import("@/lib/user-drafts").DraftRef) {
   const session = await getActiveSession();
   if (!session || !["ADMIN", "STAFF"].includes(session.user.role)) return { success: false as const, error: "Sign in to record a collection." };
-  const result = await postCollections(session.user.id, command);
+  if (typeof command?.reviewedCollectionRate !== "string" || typeof command.reviewedDriverRate !== "string") {
+    return { success: false as const, error: "Reload the collection form and review the commission preview." };
+  }
+  const result = await postCollections(session.user.id, command, draft ? { actor: session.user, ref: draft } : undefined);
   if (result.success) {
     revalidatePath("/collections");
     revalidatePath("/sales");

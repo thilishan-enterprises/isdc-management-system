@@ -9,10 +9,16 @@ import { ConfirmationDialog } from "@/components/common/confirmation-dialog";
 import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
 import { notify } from "@/lib/notify";
 import { FormField } from "@/components/common/form-field";
+import { DriverRateReview } from "@/components/common/driver-rate-review";
+import type { DriverRateChange } from "@/lib/employee-driver";
 
-type Outcome = { ok: true; id: string | void } | { ok: false; error: string };
+type Outcome = { ok: true; id: string | void } | { ok: false; error: string; driverRateChange?: DriverRateChange };
 export type Save = (data: FormData) => Promise<Outcome>;
 const MarkEmployeeDraft = createContext<() => void>(() => {});
+export const ConfirmedDriverRate = createContext<string | undefined>(undefined);
+export function useMarkEmployeeDraft() {
+  return useContext(MarkEmployeeDraft);
+}
 
 export function DateField({ name, label, initial = "", required }: { name: string; label: string; initial?: string; required?: boolean }) {
   const [day, setDay] = useState(initial);
@@ -32,6 +38,8 @@ export function EmployeeForm({ save, children, label, redirectTo, confirm, track
   const [dirty, setDirty] = useState(false);
   const [revision, setRevision] = useState(0);
   const [hasName, setHasName] = useState(false);
+  const [driverChange, setDriverChange] = useState<DriverRateChange>();
+  const [confirmedDriverRate, setConfirmedDriverRate] = useState<string>();
   useUnsavedChanges(Boolean(trackDraft && dirty), { onDiscard: () => { setDirty(false); setHasName(false); setRevision(n => n + 1); } });
 
   async function submit(data: FormData) {
@@ -40,7 +48,13 @@ export function EmployeeForm({ save, children, label, redirectTo, confirm, track
     setBusy(true);
     try {
       const result = await save(data);
-      if (!result.ok) { notify.error(result.error); return; }
+      if (!result.ok) {
+        if (result.driverRateChange) {
+          setDraft(null);
+          setDriverChange(result.driverRateChange);
+        } else notify.error(result.error);
+        return;
+      }
       notify.success("Saved successfully");
       setDraft(null);
       setDirty(false);
@@ -62,6 +76,7 @@ export function EmployeeForm({ save, children, label, redirectTo, confirm, track
   }
   return <>
     <MarkEmployeeDraft.Provider value={() => setDirty(true)}>
+      <ConfirmedDriverRate.Provider value={confirmedDriverRate}>
       <form key={revision} onSubmit={prepare} onChange={event => {
         setDirty(true);
         if (requireName && event.target instanceof HTMLInputElement && event.target.name === "fullName") {
@@ -72,7 +87,11 @@ export function EmployeeForm({ save, children, label, redirectTo, confirm, track
           <div className="flex justify-end"><Button size="sm" type="submit" disabled={busy || (requireName && !hasName)}>{busy ? "Saving…" : label}</Button></div>
         </fieldset>
       </form>
+      </ConfirmedDriverRate.Provider>
     </MarkEmployeeDraft.Provider>
+    <DriverRateReview change={driverChange}
+      onAccept={rate => { setConfirmedDriverRate(rate); setDriverChange(undefined); }}
+      onCancel={() => setDriverChange(undefined)} />
     {confirm && <ConfirmationDialog compact tone="neutral" open={Boolean(draft)} title={label} description={confirm}
       confirmLabel="Confirm" pending={busy} onCancel={() => setDraft(null)} onConfirm={() => { if (draft) void submit(draft); }} />}
   </>;

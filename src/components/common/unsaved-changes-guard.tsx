@@ -130,9 +130,14 @@ export function UnsavedChangesGuard({ children }: { children: ReactNode }) {
       event.preventDefault();
       event.returnValue = "";
     }
+    const endSession = () => { bypassBeforeUnload.current = true; };
 
     window.addEventListener("beforeunload", handleBeforeUnload);
-    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+    window.addEventListener("isdc-session-ending", endSession);
+    return () => {
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+      window.removeEventListener("isdc-session-ending", endSession);
+    };
   }, [isDirty]);
 
   const value = useMemo(

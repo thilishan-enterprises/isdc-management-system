@@ -9,6 +9,11 @@ declare module "next-auth" {
       username: string;
       role: AppRole;
       employeeId: string | null;
+      sessionVersion?: number;
+      authenticatedUntil?: number;
+      mustChangePassword?: boolean;
+      sessionKey?: string;
+      timing?: { at: number; idleUntil: number; now: number; reason: "idle" | "midnight" | "absolute" };
     } & DefaultSession["user"];
   }
 
@@ -16,14 +21,19 @@ declare module "next-auth" {
     username: string;
     role: AppRole;
     employeeId: string | null;
+    sessionVersion: number;
+    sessionKey?: string;
   }
 }
 
-declare module "next-auth/jwt" {
+declare module "@auth/core/jwt" {
   interface JWT {
     id?: string;
     username?: string;
     role?: AppRole;
     employeeId?: string | null;
+    sessionVersion?: number;
+    authenticatedUntil?: number;
+    sessionKey?: string;
   }
 }

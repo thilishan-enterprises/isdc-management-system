@@ -1,0 +1,200 @@
+[
+  {
+    "name": "20261020183109_init",
+    "sha256": "893b3f50b6139398c88e90baeb2651270800dc4ce3ee98443616e648d33c8392"
+  },
+  {
+    "name": "20261026171823_allow_shared_customer_addresses",
+    "sha256": "5f942d5cd28b14bc84fda933d94ebee504d93eb9c0c0f5daa5e14f592077e324"
+  },
+  {
+    "name": "20261028211838_add_customer_additional_mobile",
+    "sha256": "d80955af93cd778419922f373858a50a3d60a6cab186b8d1abafa337f84133b2"
+  },
+  {
+    "name": "20261029181512_add_product_brand_options",
+    "sha256": "52a44415823c8baf84bbb60d9253000a9ff7862342738a08651729e53e0e3927",
+    "supportFiles": [
+      {
+        "name": "migration.sql.backup",
+        "sha256": "06fab8ff64ac3e7979747d6eb4be459713af48fc45361c18e07d66357c5c2f68"
+      }
+    ]
+  },
+  {
+    "name": "20261029203224_remove_legacy_product_brand",
+    "sha256": "e006a774e1132b0b26b5ad4a3495cf989adcdf686fc7cdf4260460991d94c4cd"
+  },
+  {
+    "name": "20261113194950_remove_customer_notes",
+    "sha256": "ce048e7512bcac2957c313705df1028df54f7acc58f4f8d5f4ed77ab84503475"
+  },
+  {
+    "name": "20261114082631_add_written_off_sale_status",
+    "sha256": "c03ea792d1c3af71a22364aabc916a0d89d4ee11b3ae7db21f35a9adcd7b27e7"
+  },
+  {
+    "name": "20261114183028_add_sale_customer_snapshots",
+    "sha256": "2821e1d0be9ccc1612cd76ddfe287b4ea8c307126102b373de68eaa3d53faa67"
+  },
+  {
+    "name": "20261118090000_add_import_jobs",
+    "sha256": "8ef8080515cf1537f3a886ef00f180cd71e5c36f47bedfc72fd6452a831aed2f"
+  },
+  {
+    "name": "20261118150000_add_customer_phone_registry",
+    "sha256": "db67f8074cf41292490c98f35cf6ce02bcf53d020af3b44f5a767a2f6ea708d2"
+  },
+  {
+    "name": "20261120120000_remove_product_warranty",
+    "sha256": "89ae061668e73f5991898c833374fdcd9f5bb7a0bf3fe6fcb1961873853abc28"
+  },
+  {
+    "name": "20261124150000_add_sale_cancellation_foundation",
+    "sha256": "0a7a21e76b4e9feca44df0cb9c4c670cb56191cb119fe2f2876f82330776e8c6"
+  },
+  {
+    "name": "20261124190000_add_sale_return_evidence",
+    "sha256": "125b6e06499540ea017df4680c7203ee5be49e1ab13818532f62b2e6421de1ad"
+  },
+  {
+    "name": "20261125230000_add_sale_settlement_revisions",
+    "sha256": "05ecfe29b3860bbf89e9fc25545c9d4feaa218a668611c73a74627c884479dd1"
+  },
+  {
+    "name": "20261126090000_add_refund_planning_enums",
+    "sha256": "64fd4b31ce0a1e06ff36b0e19c6a787205417af68ab249048099dc7d5a975c4c"
+  },
+  {
+    "name": "20261126091000_add_refund_planning_structure",
+    "sha256": "7b668c901c5cc4b25d4764d2ea803e5b66aae0b46a206cf7fc147adc2c11eab1"
+  },
+  {
+    "name": "20261126092000_guard_refund_planning",
+    "sha256": "75a01dcd851ca79da79236d9430bb183367368dc8128eb8d5404e27514d52f94"
+  },
+  {
+    "name": "20261126093000_harden_settlement_guard_search_paths",
+    "sha256": "8afca43f2ec378cbafc64823c517f2f91fea6a88ab690df14a7b00ea95fdda0e"
+  },
+  {
+    "name": "20261127100000_add_refund_execution_structure",
+    "sha256": "a120556f2309590251b15e20f75cfc8f9aedce664a9d78082dffece3cf1c4fb2"
+  },
+  {
+    "name": "20261127101000_guard_refund_execution_foundation",
+    "sha256": "4780ce0af10eefc29c3b6f74d7298d2798b4b2c06a8c5ec9c876dac69911dd58"
+  },
+  {
+    "name": "20261128100000_guard_cash_refund_transitions",
+    "sha256": "f567caf7d59d7ed37397395952d1051eea60d08f26afebdfc80ec74ece452e66"
+  },
+  {
+    "name": "20261128110000_guard_refund_return_exceptions",
+    "sha256": "bf07026919edf8f8b0c605a0a1acbd039b5b273dc24f480850843c82fd620e63"
+  },
+  {
+    "name": "20261128120000_guard_refund_reference_channels",
+    "sha256": "d7e873f4c9af5954353fb8f9ab48641b370878b29f022af83efb83655137eb49"
+  },
+  {
+    "name": "20261128130000_guard_refund_incident_resolution",
+    "sha256": "e51c73da938392b956670efaacebf36a48594472a6c9706e29515e0c62ecc71f"
+  },
+  {
+    "name": "20261128140000_guard_refund_recovery_clearance",
+    "sha256": "f0168ee1d6cd1772edf1c223e93a7995c30e1b141868f54f87fdbb7eba990946"
+  },
+  {
+    "name": "20261128150000_guard_verified_no_movement_amendment",
+    "sha256": "697229876b6d3f95771cbd50b5fdd17afcf6746d8b1869bc0b3103b14a7f333c"
+  },
+  {
+    "name": "20261129100000_guard_sale_cancellation_completion",
+    "sha256": "06640ea79b6765b5be525456a7494c8a58d2f239f58d6444d9377d35707d289c"
+  },
+  {
+    "name": "20261201120000_add_collection_recording",
+    "sha256": "795d4cfca1863875438df82dcc374b02beac8a74529895de672bb835a699480f"
+  },
+  {
+    "name": "20261201180000_add_sale_collection_restrictions",
+    "sha256": "9a3cdd1208bca662cde4a28bac7fed4f3e7c8842eb0588bf36b942131d987932"
+  },
+  {
+    "name": "20261203180000_add_inventory_movement_types",
+    "sha256": "9defd6aa8c21a5291d4cffe73ecef8922e1aa0302589c0ab9de490ea2fe4cf45"
+  },
+  {
+    "name": "20261203181000_add_products_inventory_management",
+    "sha256": "9dfe3d6b92a1d05a51b04ad9c654ea307b013f7b528cbb086cb01b0cac3719cb"
+  },
+  {
+    "name": "20261203190000_add_inventory_costing",
+    "sha256": "07f8afcf8d2e5d12f9849860c5df1150d7dd3b0ecccfdc73548a5f891412546c"
+  },
+  {
+    "name": "20261205100000_add_employee_operations",
+    "sha256": "12955713b0d5f8e436399659141e9f3f99d7ef829d767944e0628caf66614288"
+  },
+  {
+    "name": "20261206100000_add_deferred_inventory",
+    "sha256": "8e64dcd3ab2fb8266c734c64966f246efe05bbdfb6a3c0f78a4f30378b0e43f8"
+  },
+  {
+    "name": "20261206110000_add_product_registration_order",
+    "sha256": "40339ac4f889e0905c3fbccf1f4f00714f180fc3562aa9acf414b73b70399871"
+  },
+  {
+    "name": "20261206120000_add_sales_commission_sources",
+    "sha256": "7e1bcd5cfdfbe73fbe6f8e8994871f09fa3306c4072ba487ff23f299992ac6ec"
+  },
+  {
+    "name": "20261206130000_add_employee_employment_periods",
+    "sha256": "0ea8104ffbea3ad13c2d9df53489b27069c9c814162e7301754b05e4e2789b46"
+  },
+  {
+    "name": "20261206140000_add_employee_commission_adjustments",
+    "sha256": "70849c4fe889356d670b73facde8f91b1d4fabf3f9b805752bcde99e6f151116"
+  },
+  {
+    "name": "20261207100000_vehicle_management",
+    "sha256": "436bf537d02c4083062e4a3aa134557f7dc6f9afb0cd2e9837d22cae0d394cd7"
+  },
+  {
+    "name": "20261208100000_sale_correction_foundation",
+    "sha256": "a35330c16503fa621810d5d736b2711b7a544cec783de588195efd569be418b1"
+  },
+  {
+    "name": "20261208120000_collection_area_registry",
+    "sha256": "6a12f66e50c090f875e0ce06789d2746983475a26302ec93476acc05bf787fa2"
+  },
+  {
+    "name": "20261208140000_collection_submission",
+    "sha256": "65d552836dffcd0d77aa000e616b99f81d108dc7e075450ae13930367ca01cb8"
+  },
+  {
+    "name": "20261208160000_sale_correction_inventory_enum",
+    "sha256": "31edb99221788a73e53b9642f71ee32e90cc01a587d4215513160c6d9ebdd6b6"
+  },
+  {
+    "name": "20261208170000_sale_correction_inventory_evidence",
+    "sha256": "167bef5c281c53b1bdcbe9415f04bec8aa3bff18ff3fe46b1a0b3170e2faebe4"
+  },
+  {
+    "name": "20261209100000_sales_commission_source_history",
+    "sha256": "273e5f57efe5a654e3d3e238b900772b28d278bca55309c4554c5d50aa524903"
+  },
+  {
+    "name": "20261213120000_user_security_foundation",
+    "sha256": "26e7e9b12867eab606536a79a1ad4373908c9b97efb2c2e11658b49f999f8af9"
+  },
+  {
+    "name": "20261213130000_session_security",
+    "sha256": "f15c971d7c457388932fa0e72a5f3b420f784eb02ce68b714da4c4d762a6de8e"
+  },
+  {
+    "name": "20261213140000_user_drafts",
+    "sha256": "ff15d0d563c90624a18e48c0bdfbe36df66d7ef773da9da00a7c16d7025c321e"
+  }
+]

@@ -1,6 +1,8 @@
 "use client";
 
-import { useActionState, useEffect, useRef, useState } from "react";
+import { startTransition, Suspense, useActionState, useEffect, useRef, useState } from "react";
+import { DraftStatus } from "@/components/common/draft-status";
+import { useUserDraft } from "@/hooks/use-user-draft";
 import {
   createCustomer,
   type CustomerRegistrationField,
@@ -47,6 +49,14 @@ const initialValues: Record<CustomerRegistrationField, string> = {
 export default function NewCustomerPage() {
   const [formKey, setFormKey] = useState(0);
 
+  function resetRegistration() {
+    const url = new URL(window.location.href);
+    url.searchParams.delete("draft");
+    url.searchParams.delete("revision");
+    window.history.replaceState(null, "", url);
+    setFormKey((current) => current + 1);
+  }
+
   return (
     <div className="mx-auto w-full max-w-[1440px] space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -64,10 +74,10 @@ export default function NewCustomerPage() {
         </span>
       </div>
 
-      <CustomerRegistrationForm
+      <Suspense fallback={null}><CustomerRegistrationForm
         key={formKey}
-        onReset={() => setFormKey((current) => current + 1)}
-      />
+        onReset={resetRegistration}
+      /></Suspense>
     </div>
   );
 }
@@ -75,7 +85,8 @@ export default function NewCustomerPage() {
 function CustomerRegistrationForm({ onReset }: { onReset: () => void }) {
   const [values, setValues] = useState(initialValues);
   const isDirty = useFormDirtyState(initialValues, values);
-  useUnsavedChanges(isDirty, { onDiscard: onReset });
+  const draft = useUserDraft("CUSTOMER", values, isDirty, setValues);
+  useUnsavedChanges(isDirty && !draft.clean, { onDiscard: onReset });
   const [correctedFields, setCorrectedFields] = useState<
     Set<CustomerRegistrationField>
   >(new Set());
@@ -136,9 +147,10 @@ function CustomerRegistrationForm({ onReset }: { onReset: () => void }) {
     <>
       <form
         ref={formRef}
-        action={formAction}
         className="space-y-4"
-        onSubmit={(event) => {
+        onSubmit={async (event) => {
+          event.preventDefault();
+          if (pending || draft.loading) return;
           if (
             values.additionalMobile &&
             values.additionalMobile === values.mobile
@@ -153,6 +165,14 @@ function CustomerRegistrationForm({ onReset }: { onReset: () => void }) {
           }
 
           setCorrectedFields(new Set());
+          const data = new FormData(event.currentTarget);
+          const ref = await draft.prepareSubmission();
+          if (ref === false) return;
+          if (ref) {
+            data.set("draftId", ref.id);
+            data.set("draftVersion", String(ref.version));
+          }
+          startTransition(() => formAction(data));
         }}
         onInput={(event) => {
           const fieldName = (event.target as HTMLInputElement).name;
@@ -165,6 +185,8 @@ function CustomerRegistrationForm({ onReset }: { onReset: () => void }) {
           }
         }}
       >
+        <DraftStatus draft={draft} />
+        <fieldset className="contents" disabled={draft.loading}>
         <Card className="border-border/70 shadow-sm">
           <CardContent className="space-y-5 p-4 sm:p-5">
             <FormSectionTitle
@@ -422,12 +444,15 @@ function CustomerRegistrationForm({ onReset }: { onReset: () => void }) {
             </Button>
           </div>
         </div>
+        </fieldset>
       </form>
 
       <ConfirmationDialog
         open={resetDialogOpen}
         title="Reset Customer Form?"
-        description="All entered customer information will be cleared. This action cannot be undone."
+        description={draft.savedAt
+          ? "The current form will be cleared. The last saved draft will remain in My Drafts."
+          : "All entered customer information will be cleared. This action cannot be undone."}
         confirmLabel="Reset Form"
         cancelLabel="Cancel"
         pending={pending}

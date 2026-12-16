@@ -1,7 +1,8 @@
 "use client";
 
-import { usePathname, useRouter } from "next/navigation";
-import { ChevronRight, LogOut, UserRound } from "lucide-react";
+import { Suspense, useState } from "react";
+import { usePathname, useSearchParams } from "next/navigation";
+import { ChevronRight, KeyRound, LogOut, Unplug } from "lucide-react";
 import { signOut } from "next-auth/react";
 import { ThemeToggle } from "@/components/theme/theme-toggle";
 import { SidebarTrigger } from "@/components/ui/sidebar";
@@ -9,6 +10,7 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
@@ -19,7 +21,19 @@ import { Button } from "@/components/ui/button";
 import type { AppRole } from "@/lib/navigation";
 import { getAppHeaderMetadata } from "@/lib/app-header-metadata";
 import { useAppHeaderDetails } from "@/components/layout/app-header-details";
-import { useUnsavedChangesGuard } from "@/components/common/unsaved-changes-guard";
+import { UnsavedChangesLink, useUnsavedChangesGuard } from "@/components/common/unsaved-changes-guard";
+import { announceSignOut } from "@/components/common/session-monitor";
+import { ConfirmationDialog } from "@/components/common/confirmation-dialog";
+import { signOutAllDevices } from "@/app/(app)/account-actions";
+import { notify } from "@/lib/notify";
+import { DraftRecovery } from "@/components/common/draft-recovery";
+
+function SignInDraftRecovery() {
+  const params = useSearchParams();
+  const path = usePathname();
+  if (path !== "/dashboard" || params.get("recoverDrafts") !== "1") return null;
+  return <DraftRecovery afterSignIn onClose={() => window.history.replaceState(null, "", "/dashboard")} />;
+}
 
 type AppHeaderProps = {
   username: string;
@@ -27,8 +41,10 @@ type AppHeaderProps = {
 };
 
 export function AppHeader({ username, role }: AppHeaderProps) {
-  const router = useRouter();
   const { requestNavigation } = useUnsavedChangesGuard();
+  const [revokeOpen, setRevokeOpen] = useState(false);
+  const [draftsOpen, setDraftsOpen] = useState(false);
+  const [revoking, setRevoking] = useState(false);
   const pathname = usePathname();
   const pageDetails = useAppHeaderDetails(pathname);
   const metadata = getAppHeaderMetadata(pathname);
@@ -46,12 +62,26 @@ export function AppHeader({ username, role }: AppHeaderProps) {
 
   async function performSignOut() {
     await signOut({ redirect: false });
-    router.replace("/login");
-    router.refresh();
+    announceSignOut();
   }
 
   function handleSignOut() {
     requestNavigation(performSignOut);
+  }
+
+  async function revokeSessions() {
+    if (revoking) return;
+    setRevoking(true);
+    try {
+      const result = await signOutAllDevices();
+      if (result.ok) announceSignOut();
+      else notify.error(result.message);
+    } catch {
+      notify.error("Sign-out could not be confirmed. Check whether your session is still active.");
+    } finally {
+      setRevoking(false);
+      setRevokeOpen(false);
+    }
   }
 
   return (
@@ -103,31 +133,45 @@ export function AppHeader({ username, role }: AppHeaderProps) {
         </DropdownMenuTrigger>
 
         <DropdownMenuContent align="end" className="w-56">
-          <DropdownMenuLabel className="font-normal">
-            <div className="flex flex-col gap-1">
-              <span className="truncate text-sm font-medium">{username}</span>
-              <span className="text-xs text-muted-foreground">
-                {role === "ADMIN" ? "Administrator" : "Staff member"}
-              </span>
-            </div>
-          </DropdownMenuLabel>
+          <DropdownMenuGroup>
+            <DropdownMenuLabel className="font-normal">
+              <div className="flex flex-col gap-1">
+                <span className="truncate text-sm font-medium">{username}</span>
+                <span className="text-xs text-muted-foreground">
+                  {role === "ADMIN" ? "Administrator" : "Staff member"}
+                </span>
+              </div>
+            </DropdownMenuLabel>
 
-          <DropdownMenuSeparator />
+            <DropdownMenuSeparator />
 
-          <DropdownMenuItem disabled>
-            <UserRound aria-hidden="true" />
-            Account
-          </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => setDraftsOpen(true)}>My Drafts</DropdownMenuItem>
 
-          <DropdownMenuSeparator />
+            <DropdownMenuItem render={<UnsavedChangesLink href="/change-password" prefetch={false} />}>
+              <KeyRound aria-hidden="true" />
+              Change password
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => requestNavigation(() => setRevokeOpen(true))}>
+              <Unplug aria-hidden="true" />
+              Sign out of all devices
+            </DropdownMenuItem>
 
-          <DropdownMenuItem variant="destructive" onClick={handleSignOut}>
-            <LogOut aria-hidden="true" />
-            Sign out
-            <ChevronRight className="ml-auto size-4" aria-hidden="true" />
-          </DropdownMenuItem>
+            <DropdownMenuSeparator />
+
+            <DropdownMenuItem variant="destructive" onClick={handleSignOut}>
+              <LogOut aria-hidden="true" />
+              Sign out
+              <ChevronRight className="ml-auto size-4" aria-hidden="true" />
+            </DropdownMenuItem>
+          </DropdownMenuGroup>
         </DropdownMenuContent>
       </DropdownMenu>
+      {draftsOpen && <DraftRecovery onClose={() => setDraftsOpen(false)} />}
+      <Suspense fallback={null}>{!draftsOpen && <SignInDraftRecovery />}</Suspense>
+      <ConfirmationDialog open={revokeOpen} title="Sign out of all devices"
+        description="All sessions for your account will end, including this browser. You will need to sign in again."
+        confirmLabel="Sign out of all devices" pending={revoking}
+        onConfirm={() => void revokeSessions()} onCancel={() => setRevokeOpen(false)} />
     </header>
   );
 }

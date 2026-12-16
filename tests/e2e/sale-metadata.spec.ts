@@ -27,8 +27,9 @@ const fixture = process.env.SALE_METADATA_E2E ? JSON.parse(process.env.SALE_META
 
 async function signIn(page: Page, role: "ADMIN" | "STAFF" = "ADMIN") {
   await page.goto("/login");
-  await page.getByLabel("Username").fill(role === "ADMIN" ? process.env.RETURNS_E2E_ADMIN! : process.env.RETURNS_E2E_STAFF!);
-  await page.getByLabel("Password").fill(process.env.RETURNS_E2E_PASSWORD!);
+  if (role === "STAFF") await page.getByText("Staff", { exact: true }).click();
+  await page.getByLabel("Username", { exact: true }).fill(role === "ADMIN" ? process.env.RETURNS_E2E_ADMIN! : process.env.RETURNS_E2E_STAFF!);
+  await page.getByLabel("Password", { exact: true }).fill(process.env.RETURNS_E2E_PASSWORD!);
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page).not.toHaveURL(/\/login/);
 }
@@ -36,8 +37,8 @@ async function signIn(page: Page, role: "ADMIN" | "STAFF" = "ADMIN") {
 test("invalid credentials retain the generic sign-in message", async ({ page }) => {
   test.skip(!fixture, "Uses the dedicated synthetic login fixture.");
   await page.goto("/login");
-  await page.getByLabel("Username").fill(process.env.RETURNS_E2E_ADMIN!);
-  await page.getByLabel("Password").fill("intentionally-invalid-test-password");
+  await page.getByLabel("Username", { exact: true }).fill(process.env.RETURNS_E2E_ADMIN!);
+  await page.getByLabel("Password", { exact: true }).fill("intentionally-invalid-test-password");
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page.getByText("Invalid username or password. Please try again.", { exact: true })).toBeVisible();
 });

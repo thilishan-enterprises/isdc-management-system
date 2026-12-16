@@ -8,8 +8,9 @@ function syntheticSale(name: string) {
 
 async function signIn(page: Page, role: "ADMIN" | "STAFF") {
   await page.goto("/login");
-  await page.getByLabel("Username").fill(process.env[`RETURNS_E2E_${role}`]!);
-  await page.getByLabel("Password").fill(process.env.RETURNS_E2E_PASSWORD!);
+  if (role === "STAFF") await page.getByText("Staff", { exact: true }).click();
+  await page.getByLabel("Username", { exact: true }).fill(process.env[`RETURNS_E2E_${role}`]!);
+  await page.getByLabel("Password", { exact: true }).fill(process.env.RETURNS_E2E_PASSWORD!);
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page).not.toHaveURL(/\/login/);
 }

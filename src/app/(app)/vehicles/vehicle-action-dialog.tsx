@@ -17,7 +17,7 @@ import { notify } from "@/lib/notify";
 import { addCalendarMonths } from "@/lib/vehicle-management";
 import { assignVehicleDriver, changeVehicleStatus, getVehicleDriverContext, recordMaintenance, recordVehicleExpense, rescheduleMaintenance, searchVehicleEmployees, updateVehicle } from "./actions";
 
-type VehicleInfo = { id: string; name: string; registrationNumber: string; vehicleType: string | null; notes: string | null; version: number; isActive: boolean; lastMaintenanceDate: string; nextMaintenanceDate: string };
+type VehicleInfo = { id: string; name: string; registrationNumber: string; vehicleType: string | null; notes: string | null; version: number; isActive: boolean; lastMaintenanceDate: string; nextMaintenanceDate: string; currentOdometerKm?: number | null; licenceExpiryDate?: string; insuranceExpiryDate?: string };
 type Mode = "edit" | "maintenance" | "schedule" | "expense" | "assign" | "status";
 const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Colombo" }).format(new Date());
 
@@ -31,6 +31,8 @@ export function VehicleActionDialog({ vehicle, mode, children, quiet = false, on
   const [scheduleMode, setScheduleMode] = useState("interval");
   const [interval, setInterval] = useState("3");
   const [manualDate, setManualDate] = useState("");
+  const [licenceExpiryDate, setLicenceExpiryDate] = useState(vehicle.licenceExpiryDate ?? "");
+  const [insuranceExpiryDate, setInsuranceExpiryDate] = useState(vehicle.insuranceExpiryDate ?? "");
   const [driverDay, setDriverDay] = useState(today);
   const [requestKey, setRequestKey] = useState(() => globalThis.crypto.randomUUID());
   const [maintenanceRequestKey, setMaintenanceRequestKey] = useState(() => globalThis.crypto.randomUUID());
@@ -74,7 +76,7 @@ export function VehicleActionDialog({ vehicle, mode, children, quiet = false, on
 
   if (mode === "status") return <StatusControl vehicle={vehicle} quiet={quiet} onSaved={onSaved}>{children}</StatusControl>;
   return <>
-    <Button type="button" size="sm" variant={mode === "maintenance" ? "default" : "outline"} onClick={() => setOpen(true)}>{children}</Button>
+    <Button type="button" size="sm" variant={mode === "maintenance" ? "default" : "outline"} onClick={() => { setLicenceExpiryDate(vehicle.licenceExpiryDate ?? ""); setInsuranceExpiryDate(vehicle.insuranceExpiryDate ?? ""); setOpen(true); }}>{children}</Button>
     {open && <Dialog.Root open onOpenChange={value => { if (!value) close(); }}>
       <Dialog.Portal><Dialog.Backdrop className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px]" />
         <Dialog.Viewport className="fixed inset-0 z-50 grid place-items-center overflow-y-auto p-3">
@@ -89,6 +91,11 @@ export function VehicleActionDialog({ vehicle, mode, children, quiet = false, on
                   <FormField label="Vehicle name" htmlFor="edit-vehicle-name" required><AppInput id="edit-vehicle-name" name="name" defaultValue={vehicle.name} required maxLength={120} /></FormField>
                   <FormField label="Registration number" htmlFor="edit-vehicle-registration" required><AppInput id="edit-vehicle-registration" name="registrationNumber" defaultValue={vehicle.registrationNumber} required maxLength={32} /></FormField>
                   <FormField label="Vehicle type" htmlFor="edit-vehicle-type"><AppSelect id="edit-vehicle-type" name="vehicleType" defaultValue={vehicle.vehicleType ?? ""} options={[{ value: "", label: "Not specified" }, ...["Car", "Van", "Lorry", "Three-wheeler", "Motorcycle", "Other", ...(vehicle.vehicleType && !["Car", "Van", "Lorry", "Three-wheeler", "Motorcycle", "Other"].includes(vehicle.vehicleType) ? [vehicle.vehicleType] : [])].map(value => ({ value, label: value }))]} placeholder="Not specified" /></FormField>
+                </div></section>
+                <section className="space-y-3 border-t pt-3"><h3 className="text-sm font-semibold">Vehicle records</h3><p className="text-[11px] text-muted-foreground">Odometer is the latest known reading; no reading history is implied.</p><div className="grid gap-3 sm:grid-cols-2">
+                  <FormField label="Last odometer (km)" htmlFor="edit-vehicle-odometer"><AppInput id="edit-vehicle-odometer" name="currentOdometerKm" inputMode="numeric" pattern="[0-9]*" maxLength={10} defaultValue={vehicle.currentOdometerKm?.toString() ?? ""} placeholder="Not recorded" /></FormField>
+                  <FormField label="License expiry date" htmlFor="edit-vehicle-licence-expiry"><AppDatePicker id="edit-vehicle-licence-expiry" name="licenceExpiryDate" value={licenceExpiryDate} onChange={setLicenceExpiryDate} allowTyping /></FormField>
+                  <FormField label="Insurance expiry date" htmlFor="edit-vehicle-insurance-expiry"><AppDatePicker id="edit-vehicle-insurance-expiry" name="insuranceExpiryDate" value={insuranceExpiryDate} onChange={setInsuranceExpiryDate} allowTyping /></FormField>
                 </div></section>
                 <section className="space-y-2 border-t pt-3"><h3 className="text-sm font-semibold">Maintenance information</h3><p className="text-[11px] text-muted-foreground">Dates are read-only here. Record service or change the schedule in the Maintenance section to preserve its history.</p><dl className="grid gap-2 text-xs sm:grid-cols-2"><div><dt className="text-muted-foreground">Last maintenance</dt><dd className="mt-0.5 font-medium">{vehicle.lastMaintenanceDate || "Not recorded"}</dd></div><div><dt className="text-muted-foreground">Next maintenance</dt><dd className="mt-0.5 font-medium">{vehicle.nextMaintenanceDate || "Not scheduled"}</dd></div></dl></section>
                 <section className="space-y-3 border-t pt-3"><h3 className="text-sm font-semibold">Additional information</h3><FormField label="Notes" htmlFor="edit-vehicle-notes" description="Optional vehicle notes."><AppTextarea id="edit-vehicle-notes" name="notes" defaultValue={vehicle.notes ?? ""} maxLength={2000} rows={3} /></FormField></section>

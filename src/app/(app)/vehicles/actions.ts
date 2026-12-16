@@ -8,10 +8,12 @@ import { employedOnSql } from "@/lib/employee-employment";
 import { recordDriverDecision } from "@/lib/employee-driver";
 import { prisma } from "@/lib/prisma";
 import { addCalendarMonths, latestMaintenanceDate, normalizeVehicleRegistration, recordVehicleDriverDay } from "@/lib/vehicle-management";
+import { parseVehicleMetadata } from "@/lib/vehicle-metadata";
 
 const dayPattern = /^\d{4}-\d{2}-\d{2}$/;
 function field(form: FormData, name: string) { const value = form.get(name); return typeof value === "string" ? value.trim() : ""; }
 function day(value: string) { if (!dayPattern.test(value)) return null; const parsed = new Date(`${value}T00:00:00.000Z`); return Number.isNaN(+parsed) || parsed.toISOString().slice(0, 10) !== value ? null : parsed; }
+function dateText(value: Date | null) { return value?.toISOString().slice(0, 10) ?? null; }
 function decimal(value: string, positive = false) {
   if (!/^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/.test(value)) return null;
   const amount = new Prisma.Decimal(value);
@@ -30,11 +32,13 @@ export async function readVehicleSelectionInfo(id: string) {
   if (!id || id.length > 64) return null;
   return prisma.vehicle.findUnique({
     where: { id },
-    select: { id: true, name: true, registrationNumber: true, vehicleType: true, notes: true, version: true, isActive: true, lastMaintenanceDate: true, nextMaintenanceDate: true },
+    select: { id: true, name: true, registrationNumber: true, vehicleType: true, notes: true, version: true, isActive: true, currentOdometerKm: true, licenceExpiryDate: true, insuranceExpiryDate: true, lastMaintenanceDate: true, nextMaintenanceDate: true },
   }).then(vehicle => vehicle ? {
     ...vehicle,
     lastMaintenanceDate: vehicle.lastMaintenanceDate?.toISOString().slice(0, 10) ?? "",
     nextMaintenanceDate: vehicle.nextMaintenanceDate?.toISOString().slice(0, 10) ?? "",
+    licenceExpiryDate: vehicle.licenceExpiryDate?.toISOString().slice(0, 10) ?? "",
+    insuranceExpiryDate: vehicle.insuranceExpiryDate?.toISOString().slice(0, 10) ?? "",
   } : null);
 }
 
@@ -54,7 +58,9 @@ export async function registerVehicle(form: FormData) {
   const name = field(form, "name"), registration = normalizeVehicleRegistration(field(form, "registrationNumber"));
   const type = field(form, "vehicleType"), notes = field(form, "notes");
   const last = field(form, "lastMaintenanceDate"), next = field(form, "nextMaintenanceDate");
+  const metadata = parseVehicleMetadata({ currentOdometerKm: field(form, "currentOdometerKm"), licenceExpiryDate: field(form, "licenceExpiryDate"), insuranceExpiryDate: field(form, "insuranceExpiryDate") });
   if (!name || name.length > 120 || !registration || registration.display.length > 32 || type.length > 40 || notes.length > 2000) return { success: false as const, error: "Enter a vehicle name, valid registration number and concise details." };
+  if (!metadata.success) return metadata;
   const lastDate = last ? day(last) : null, nextDate = next ? day(next) : null;
   if ((last && !lastDate) || (next && !nextDate) || (nextDate && lastDate && nextDate <= lastDate)) return { success: false as const, error: "Enter valid maintenance dates. The next date must follow the last maintenance date." };
   try {
@@ -64,9 +70,10 @@ export async function registerVehicle(form: FormData) {
       const created = await tx.vehicle.create({ data: {
         name, registrationNumber: registration.display, registrationNormalized: registration.normalized,
         vehicleType: type || null, notes: notes || null, lastMaintenanceDate: lastDate, nextMaintenanceDate: nextDate,
+        currentOdometerKm: metadata.currentOdometerKm, licenceExpiryDate: metadata.licenceExpiryDate, insuranceExpiryDate: metadata.insuranceExpiryDate,
       } });
       if (nextDate) await tx.vehicleMaintenanceSchedule.create({ data: { vehicleId: created.id, nextDate, reason: "Initial schedule", actorId: session.user.id } });
-      await tx.auditLog.create({ data: { userId: session.user.id, entityType: "Vehicle", entityId: created.id, action: "VEHICLE_REGISTERED", afterData: { name, registrationNumber: registration.display, vehicleType: type || null, lastMaintenanceDate: last || null, nextMaintenanceDate: next || null } } });
+      await tx.auditLog.create({ data: { userId: session.user.id, entityType: "Vehicle", entityId: created.id, action: "VEHICLE_REGISTERED", afterData: { name, registrationNumber: registration.display, vehicleType: type || null, lastMaintenanceDate: last || null, nextMaintenanceDate: next || null, currentOdometerKm: metadata.currentOdometerKm, licenceExpiryDate: dateText(metadata.licenceExpiryDate), insuranceExpiryDate: dateText(metadata.insuranceExpiryDate) } } });
       return created;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }));
     invalidate();
@@ -78,7 +85,9 @@ export async function updateVehicle(form: FormData) {
   const session = await requireUser();
   const id = field(form, "id"), name = field(form, "name"), reg = normalizeVehicleRegistration(field(form, "registrationNumber"));
   const type = field(form, "vehicleType"), notes = field(form, "notes"), version = Number(field(form, "version"));
+  const metadata = parseVehicleMetadata({ currentOdometerKm: field(form, "currentOdometerKm"), licenceExpiryDate: field(form, "licenceExpiryDate"), insuranceExpiryDate: field(form, "insuranceExpiryDate") });
   if (!id || id.length > 100 || !name || name.length > 120 || !reg || reg.display.length > 32 || type.length > 40 || notes.length > 2000 || !Number.isSafeInteger(version)) return { success: false as const, error: "Enter valid vehicle details." };
+  if (!metadata.success) return metadata;
   try {
     await prisma.$transaction(async tx => {
       const before = await tx.vehicle.findUnique({ where: { id } });
@@ -86,8 +95,8 @@ export async function updateVehicle(form: FormData) {
       await tx.$queryRaw`SELECT id FROM "Vehicle" WHERE id=${id} FOR UPDATE`;
       const duplicate = await tx.vehicle.findUnique({ where: { registrationNormalized: reg.normalized }, select: { id: true } });
       if (duplicate && duplicate.id !== id) throw new Error("That registration number is already in use.");
-      const after = await tx.vehicle.update({ where: { id }, data: { name, registrationNumber: reg.display, registrationNormalized: reg.normalized, vehicleType: type || null, notes: notes || null, version: { increment: 1 } } });
-      await tx.auditLog.create({ data: { userId: session.user.id, entityType: "Vehicle", entityId: id, action: "VEHICLE_METADATA_UPDATED", beforeData: { name: before.name, registrationNumber: before.registrationNumber, vehicleType: before.vehicleType, notes: before.notes }, afterData: { name, registrationNumber: reg.display, vehicleType: type || null, notes: notes || null } } });
+      const after = await tx.vehicle.update({ where: { id }, data: { name, registrationNumber: reg.display, registrationNormalized: reg.normalized, vehicleType: type || null, notes: notes || null, currentOdometerKm: metadata.currentOdometerKm, licenceExpiryDate: metadata.licenceExpiryDate, insuranceExpiryDate: metadata.insuranceExpiryDate, version: { increment: 1 } } });
+      await tx.auditLog.create({ data: { userId: session.user.id, entityType: "Vehicle", entityId: id, action: "VEHICLE_METADATA_UPDATED", beforeData: { name: before.name, registrationNumber: before.registrationNumber, vehicleType: before.vehicleType, notes: before.notes, currentOdometerKm: before.currentOdometerKm, licenceExpiryDate: dateText(before.licenceExpiryDate), insuranceExpiryDate: dateText(before.insuranceExpiryDate) }, afterData: { name, registrationNumber: reg.display, vehicleType: type || null, notes: notes || null, currentOdometerKm: metadata.currentOdometerKm, licenceExpiryDate: dateText(metadata.licenceExpiryDate), insuranceExpiryDate: dateText(metadata.insuranceExpiryDate) } } });
       return after;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     invalidate();
@@ -213,7 +222,10 @@ export async function assignVehicleDriver(input: { vehicleId: string; employeeId
   if (!date || input.day.length > 10 || !input.vehicleId || !input.employeeId) return { success: false as const, error: "Choose a vehicle, employee and valid date." };
   try {
     await withSerializableRetry(() => prisma.$transaction(async tx => {
-      const employed = await tx.$queryRaw<{ id: string }[]>`SELECT e.id FROM "Employee" e WHERE e.id=${input.employeeId} AND ${employedOnSql(input.day)}`;
+      const employed = await tx.$queryRaw<{ id: string }[]>`
+        SELECT e.id FROM "Employee" e WHERE e.id=${input.employeeId} AND ${employedOnSql(input.day)}
+        FOR SHARE OF e
+      `;
       if (!employed.length) throw new Error("The employee was outside their employment period on this date.");
       const driverDay = await tx.employeeDriverDay.findUnique({ where: { employeeId_day: { employeeId: input.employeeId, day: date } }, select: { assigned: true } });
       if (!driverDay?.assigned) await recordDriverDecision(tx, input.employeeId, date, session.user.id, "assign", "ASSIGNMENT");
@@ -241,15 +253,19 @@ export async function searchVehicleOptions(query: string, dayText: string, emplo
   return vehicles.map(vehicle => ({ value: vehicle.id, label: `${vehicle.name} · ${vehicle.registrationNumber}`, maintenanceDate: vehicle.nextMaintenanceDate?.toISOString().slice(0, 10) ?? null, associated: associatedIds.has(vehicle.id) }));
 }
 
-export async function getVehicleDriverContext(employeeId: string, dayText: string) {
+export async function getVehicleDriverContext(employeeId: string, dayText: string, restoredId?: string) {
   await requireUser();
   const date = day(dayText);
   if (!employeeId || !date) return { assigned: false, vehicles: [] as { value: string; label: string }[] };
-  const [driver, rows] = await Promise.all([
+  const [driver, rows, restored] = await Promise.all([
     prisma.employeeDriverDay.findUnique({ where: { employeeId_day: { employeeId, day: date } }, select: { assigned: true } }),
     prisma.vehicleDriverDay.findMany({ where: { employeeId, day: date, isActive: true }, orderBy: { vehicle: { name: "asc" } }, select: { vehicleId: true, vehicle: { select: { name: true, registrationNumber: true } } } }),
+    typeof restoredId === "string" && restoredId.length <= 150 && restoredId
+      ? prisma.vehicle.findFirst({ where: { id: restoredId, OR: [{ isActive: true }, { deactivatedAt: { gte: date } }] },
+        select: { id: true, name: true, registrationNumber: true } }) : null,
   ]);
-  return { assigned: Boolean(driver?.assigned), vehicles: rows.map(row => ({ value: row.vehicleId, label: `${row.vehicle.name} · ${row.vehicle.registrationNumber}` })) };
+  return { assigned: Boolean(driver?.assigned), vehicles: rows.map(row => ({ value: row.vehicleId, label: `${row.vehicle.name} · ${row.vehicle.registrationNumber}` })),
+    restored: restored ? { value: restored.id, label: `${restored.name} · ${restored.registrationNumber}` } : null };
 }
 
 export async function searchVehicleEmployees(query: string, dayText: string) {

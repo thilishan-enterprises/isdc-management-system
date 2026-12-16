@@ -75,6 +75,9 @@ async function VehicleOverview({ searchParams }: PageProps) {
       registrationNumber: true,
       vehicleType: true,
       isActive: true,
+      currentOdometerKm: true,
+      licenceExpiryDate: true,
+      insuranceExpiryDate: true,
       lastMaintenanceDate: true,
       nextMaintenanceDate: true,
       maintenance: {
@@ -259,6 +262,9 @@ async function VehicleOverview({ searchParams }: PageProps) {
     ["Registration Number", (vehicle) => vehicle.registrationNumber],
     ["Vehicle Type", (vehicle) => vehicle.vehicleType ?? "Not specified"],
     ["Status", (vehicle) => (vehicle.isActive ? "Active" : "Inactive")],
+    ["Last Odometer", (vehicle) => vehicle.currentOdometerKm === null ? "Not recorded" : `${vehicle.currentOdometerKm.toLocaleString("en-LK")} km`],
+    ["License Expiry Date", (vehicle) => displayDate(vehicle.licenceExpiryDate)],
+    ["Insurance Expiry Date", (vehicle) => displayDate(vehicle.insuranceExpiryDate)],
     [
       "Last Maintenance",
       (vehicle) => displayDate(latestService.get(vehicle.id) ?? null),
@@ -367,8 +373,8 @@ async function VehicleOverview({ searchParams }: PageProps) {
             </thead>
             <tbody>
               {rows.flatMap(([label, value], index) => [
-                ...(index === 0 || index === 3 || index === 6 || index === 9
-                  ? [<tr key={`group-${index}`} className="bg-muted/60"><th className="sticky left-0 z-10 w-36 min-w-36 max-w-36 border-b border-r bg-muted/90 px-3 py-2 text-left text-[10px] font-semibold uppercase tracking-wide text-muted-foreground sm:w-48 sm:min-w-48 sm:max-w-48">{index === 0 ? "General information" : index === 3 ? "Maintenance" : index === 6 ? "Driver assignments" : "Monthly expenses"}</th><td colSpan={vehicles.length} className="border-b bg-muted/60 p-0" /></tr>]
+                ...(index === 0 || index === 6 || index === 9 || index === 12
+                  ? [<tr key={`group-${index}`} className="bg-muted/60"><th className="sticky left-0 z-10 w-36 min-w-36 max-w-36 border-b border-r bg-muted/90 px-3 py-2 text-left text-[10px] font-semibold uppercase tracking-wide text-muted-foreground sm:w-48 sm:min-w-48 sm:max-w-48">{index === 0 ? "General information" : index === 6 ? "Maintenance" : index === 9 ? "Driver assignments" : "Monthly expenses"}</th><td colSpan={vehicles.length} className="border-b bg-muted/60 p-0" /></tr>]
                   : []),
                 <tr key={label} className="even:bg-muted/20">
                   <th

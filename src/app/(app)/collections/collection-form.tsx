@@ -15,21 +15,33 @@ import { FormField } from "@/components/common/form-field";
 import { ConfirmationDialog } from "@/components/common/confirmation-dialog";
 import { notify } from "@/lib/notify";
 import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
-import { allocateCollection, collectionCents, collectionDecimal } from "@/lib/collection-money";
+import { allocateCollection, collectionAmountShortcut, collectionCents, collectionDecimal } from "@/lib/collection-money";
 import { collectionCommissionCents, parseCollectionExpense, reconcileCollectionExpenses, type ExpenseInput } from "@/lib/collection-expenses";
 import type { CollectionCommand, CollectionEntry, CollectionSale } from "@/lib/collections";
-import { reviewCollectionBill, saveCollections, searchCollectionBills } from "./actions";
+import { reviewCollectionBill, reviewDraftCollectionBills, saveCollections, searchCollectionBills } from "./actions";
 import { useRouter } from "next/navigation";
 import { UnsavedChangesLink } from "@/components/common/unsaved-changes-guard";
 import { SaleCollectionActions } from "../sales/_components/sale-collection-actions";
 import { VehicleDriverSelector } from "@/components/vehicles/vehicle-driver-selector";
 import { VehicleOptionPicker } from "@/components/vehicles/vehicle-option-picker";
+import { DraftStatus } from "@/components/common/draft-status";
+import { useUserDraft } from "@/hooks/use-user-draft";
 
 const currency = new Intl.NumberFormat("en-LK", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 export function money(cents: number) { return `LKR ${currency.format(cents / 100)}`; }
 const methods = [{ value: "CASH", label: "Cash" }, { value: "BANK_TRANSFER", label: "Bank transfer" }];
 type Result = Awaited<ReturnType<typeof searchCollectionBills>>[number];
 type Draft = { key: string; sale: CollectionSale; entry: CollectionEntry };
+type SavedEntry = CollectionEntry & { key: string; billNumber: string };
+
+function unavailableBill(id: string, bill: string, revision: string): CollectionSale {
+  return {
+    id, bill, revision, customer: "Unavailable bill", mobile: "", products: "", saleDay: "",
+    outstanding: 0, status: "ACTIVE", total: 0, advance: 0, posted: 0, suspended: false,
+    cancellationActive: false, manageable: false, eligible: false, overdue: 0, nextDue: "",
+    regular: null, installments: [],
+  };
+}
 
 function BillSearch({ day, employee, onSelect, inputRef, disabled, restricted }: {
   day: string; employee: string; onSelect: (id: string) => void; disabled: boolean;
@@ -151,9 +163,10 @@ function ExpenseFields({ label, value, onChange, day, employeeId, preferredVehic
   </details>;
 }
 
-export function CollectionForm({ today, collectors, commissionRate, settingsVersion, batch = false, initialBill, returnHref = "/collections" }: {
+export function CollectionForm({ today, collectors, commissionRate: initialCollectionRate, currentDriverRate, settingsVersion,
+  batch = false, initialBill, returnHref = "/collections" }: {
   today: string; collectors: { id: string; fullName: string; currentEligible: boolean }[]; batch?: boolean; initialBill?: CollectionSale | null; returnHref?: string;
-  commissionRate: string; settingsVersion: number;
+  commissionRate: string; currentDriverRate: string; settingsVersion: number;
 }) {
   const router = useRouter();
   const [day, setDay] = useState(today);
@@ -172,6 +185,9 @@ export function CollectionForm({ today, collectors, commissionRate, settingsVers
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [editing, setEditing] = useState<string | null>(null);
   const [review, setReview] = useState<CollectionCommand | null>(null);
+  const [commissionRate, setCommissionRate] = useState(initialCollectionRate);
+  const [driverRate, setDriverRate] = useState(currentDriverRate);
+  const [rateChange, setRateChange] = useState<{ field: "driver" | "collection"; previous: string | null; current: string }>();
   const [receipt, setReceipt] = useState("");
   const [busy, setBusy] = useState(false);
   const [uncertain, setUncertain] = useState(false);
@@ -179,12 +195,20 @@ export function CollectionForm({ today, collectors, commissionRate, settingsVers
   const [errorSale, setErrorSale] = useState("");
   const [clearOpen, setClearOpen] = useState(false);
   const [entryStatus, setEntryStatus] = useState("");
+  const [savedRevision, setSavedRevision] = useState<{ saleId: string; revision: string } | null>(null);
+  const [restoredDriver, setRestoredDriver] = useState<{ employee: string; day: string; decision?: DriverDecision; vehicle: string }>();
+  const [draftDefaults, setDraftDefaults] = useState<{
+    day: string; employee: string; driverDecision?: DriverDecision; vehicleId: string; recordingMode: "SINGLE" | "MULTIPLE";
+  }>({ day: today, employee: "", vehicleId: "", recordingMode: "SINGLE" });
+  const matchingDriver = restoredDriver?.employee === employee && restoredDriver.day === day ? restoredDriver : undefined;
   const input = useRef<HTMLInputElement>(null);
   const amountInput = useRef<HTMLInputElement>(null);
   const reviewButton = useRef<HTMLButtonElement>(null);
   const selection = useRef(0);
   const posting = useRef(false);
   const multiplePayments = !batch && recordingMode === "MULTIPLE";
+  const previewsDriverRate = !!vehicleId || driverDecision === "assign" || driverDecision === "suggested" ||
+    drafts.some(({ entry }) => entry.vehicleId || entry.driverDecision === "assign" || entry.driverDecision === "suggested");
   const hasDraftList = batch || multiplePayments;
   const locked = (batch && drafts.length > 0) || Boolean(review) || busy;
   function clearEntry() {
@@ -194,7 +218,46 @@ export function CollectionForm({ today, collectors, commissionRate, settingsVers
     setAmount(""); setNotes(""); setExpense(noExpense); setEditing(null);
   }
   const expenseDraft = Boolean(expense.amount || expense.description || sharedExpense.amount || sharedExpense.description);
-  useUnsavedChanges(drafts.length > 0 || Boolean(amount || notes || expenseDraft || review || (sale && method !== "CASH")), {
+  const meaningful = drafts.length > 0 || Boolean((sale && sale.id !== initialBill?.id) || amount || notes || expenseDraft ||
+    employee !== draftDefaults.employee || day !== draftDefaults.day || vehicleId !== draftDefaults.vehicleId ||
+    driverDecision !== draftDefaults.driverDecision || recordingMode !== draftDefaults.recordingMode);
+  const entries: SavedEntry[] = drafts.map(({ key, sale: row, entry }) => {
+    if (batch) return { key, billNumber: row.bill, saleId: entry.saleId, amount: entry.amount,
+      method: entry.method, notes: entry.notes, revision: entry.revision };
+    return { ...entry, key, billNumber: row.bill };
+  });
+  const payload = {
+    day, employee, driverDecision, vehicleId, saleId: sale?.id ?? null, billNumber: sale?.bill ?? "",
+    revision: sale && savedRevision?.saleId === sale.id ? savedRevision.revision : sale?.revision ?? "",
+    amount, method, notes, editing, entries, driverRate: previewsDriverRate ? driverRate : undefined,
+    ...(batch ? { sharedExpense } : { recordingMode, expense }),
+  };
+  const recovery = useUserDraft(batch ? "BATCH" : "COLLECTION", payload, meaningful, async data => {
+    const refs = data.entries.map(entry => ({ id: entry.saleId, day: entry.day || data.day || today }));
+    if (data.saleId) refs.push({ id: data.saleId, day: data.day || today });
+    const sales = refs.length ? await reviewDraftCollectionBills(refs) : [];
+    if (!sales) throw new Error("Draft bill review unavailable");
+    const current = data.saleId
+      ? sales.at(-1) ?? unavailableBill(data.saleId, data.billNumber, data.revision) : null;
+    const rows = data.entries.map(({ key, billNumber, ...entry }, index) => ({
+      key, entry, sale: sales[index] ?? unavailableBill(entry.saleId, billNumber, entry.revision),
+    }));
+    setDay(data.day); setEmployee(data.employee); setDriverDecision(data.driverDecision); setVehicleId(data.vehicleId);
+    setDriverRate(data.driverRate ?? currentDriverRate);
+    setRateChange(undefined);
+    setRestoredDriver({ employee: data.employee, day: data.day, decision: data.driverDecision, vehicle: data.vehicleId });
+    setSale(current); setSavedRevision(current ? { saleId: current.id, revision: data.revision } : null);
+    setAmount(data.amount); setMethod(data.method); setNotes(data.notes); setEditing(data.editing);
+    setRecordingMode("recordingMode" in data ? data.recordingMode ?? "SINGLE" : "SINGLE");
+    setExpense("expense" in data ? data.expense ?? noExpense : noExpense);
+    setSharedExpense("sharedExpense" in data ? data.sharedExpense ?? noExpense : noExpense);
+    setDrafts(rows); setReview(null);
+    setErrorSale("");
+    const changed = rows.filter(row => !row.sale.eligible || row.sale.revision !== row.entry.revision).map(row => row.sale.bill);
+    if (current && (!current.eligible || current.revision !== data.revision)) changed.push(current.bill);
+    setError(changed.length ? `Review current balances or eligibility before posting bills ${[...new Set(changed)].join(", ")}.` : "");
+  });
+  useUnsavedChanges((meaningful || Boolean(review)) && !recovery.clean, {
     onDiscard: () => { setDrafts([]); setReview(null); clearEntry(); setSharedExpense(noExpense); },
   });
 
@@ -215,6 +278,12 @@ export function CollectionForm({ today, collectors, commissionRate, settingsVers
   }
 
   function startReview(values: Draft[]) {
+    const stale = values.find(row => !row.sale.eligible || row.sale.revision !== row.entry.revision);
+    if (stale) {
+      setError(`Refresh bill ${stale.sale.bill} and review its current balance before posting.`);
+      setErrorSale(stale.sale.id);
+      return;
+    }
     if (multiplePayments && values.length < 2) {
       setError("Add at least two payments for this bill before reviewing.");
       return;
@@ -225,17 +294,22 @@ export function CollectionForm({ today, collectors, commissionRate, settingsVers
     }
     setError("");
     setErrorSale("");
+    setRateChange(undefined);
     setReview({ requestKey: crypto.randomUUID(), kind: batch ? "BATCH" : multiplePayments ? "MULTI_PAYMENT" : "INDIVIDUAL",
       day: multiplePayments ? values[0].entry.day ?? day : day,
       employeeId: multiplePayments ? values[0].entry.employeeId ?? employee : employee,
       entries: values.map(draft => draft.entry), sharedExpense: batch ? sharedExpense : undefined,
-      reviewedSettingsVersion: settingsVersion, driverDecision: multiplePayments ? undefined : driverDecision,
+      reviewedSettingsVersion: settingsVersion, reviewedCollectionRate: commissionRate, reviewedDriverRate: driverRate,
+      driverDecision: multiplePayments ? undefined : driverDecision,
       vehicleId: multiplePayments ? undefined : vehicleId || undefined });
   }
 
   function add(event: FormEvent) {
     event.preventDefault();
     if (!sale?.eligible || busy || review) return;
+    if (savedRevision?.saleId === sale.id && savedRevision.revision !== sale.revision) {
+      setError("Refresh the bill balance and review the amount before adding this payment."); setErrorSale(sale.id); return;
+    }
     const cents = collectionCents(amount.trim());
     if (!employee || !day || day > today || day < sale.saleDay) { setError("Select an active collector and a collection date between the sale date and today."); return; }
     const alreadyDrafted = multiplePayments ? drafts.filter(row => row.sale.id === sale.id)
@@ -269,6 +343,7 @@ export function CollectionForm({ today, collectors, commissionRate, settingsVers
       if (!next?.eligible) { setError("This bill is no longer eligible. Review the row before removing it."); return; }
       setDrafts(rows => rows.map(row => row.sale.id === id ? { ...row, sale: next, entry: { ...row.entry, revision: next.revision } } : row));
       if (sale?.id === id) setSale(next);
+      if (savedRevision?.saleId === id) setSavedRevision(null);
       setReview(null);
       setErrorSale("");
       const reviewedAmount = drafts.filter(row => row.sale.id === id)
@@ -288,13 +363,19 @@ export function CollectionForm({ today, collectors, commissionRate, settingsVers
     posting.current = true;
     setBusy(true); setError(""); setErrorSale("");
     try {
-      const result = await saveCollections(review);
+      const draftRef = await recovery.prepareSubmission();
+      if (draftRef === false) { setError("Resolve the draft status before posting."); return; }
+      const result = await saveCollections(review, draftRef ?? undefined);
       if (result.success) {
         notify.success(batch ? "Batch recorded" : multiplePayments ? "Multiple payments recorded" : "Collection recorded");
+        recovery.complete();
+        setDraftDefaults({ day, employee, driverDecision, vehicleId, recordingMode });
+        setSavedRevision(null);
         setReceipt(result.id); setReview(null); setDrafts([]); setSharedExpense(noExpense); setUncertain(false); clearEntry(); router.refresh();
         requestAnimationFrame(() => input.current?.focus({ preventScroll: true }));
       } else {
         setError(result.error);
+        if ("rateChange" in result) setRateChange(result.rateChange);
         setErrorSale("saleId" in result ? result.saleId ?? "" : "");
         setUncertain("uncertain" in result && Boolean(result.uncertain));
       }
@@ -333,6 +414,11 @@ export function CollectionForm({ today, collectors, commissionRate, settingsVers
     ? Boolean(sale && drafts.reduce((sum, row) => sum + (row.sale.id === sale.id ? collectionCents(row.entry.amount) ?? 0 : 0), 0) > sale.outstanding)
     : drafts.some(row => collectionCents(row.entry.amount)! > row.sale.outstanding);
   const affectedBill = drafts.find(row => row.sale.id === errorSale)?.sale.bill;
+  const staleBills = new Map(drafts.filter(row => row.sale.eligible && row.entry.revision !== row.sale.revision)
+    .map(row => [row.sale.id, row.sale.bill]));
+  if (sale?.eligible && savedRevision?.saleId === sale.id && savedRevision.revision !== sale.revision) {
+    staleBills.set(sale.id, sale.bill);
+  }
   const totalSummary = <dl className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs tabular-nums">
     <div><dt className="sr-only">Entries</dt><dd>{drafts.length} {drafts.length === 1 ? "payment" : "payments"}</dd></div>
     <div className="flex items-center gap-1"><dt className="flex items-center gap-1"><Banknote aria-hidden="true" className="size-3.5" />Cash</dt><dd>{money(totals.CASH)}</dd></div>
@@ -353,6 +439,8 @@ export function CollectionForm({ today, collectors, commissionRate, settingsVers
     </>}
   </dl>;
   return <section className="@container min-w-0 space-y-3 pb-2">
+    <DraftStatus draft={recovery} />
+    <fieldset className="contents" disabled={recovery.loading}>
     {receipt && <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-card p-3">
       <span className="flex items-center gap-2"><CheckCircle2 className="size-4 text-emerald-600" />{batch ? "Batch recorded" : "Collection recorded"}</span>
       <UnsavedChangesLink className="break-all text-sm underline" href={`/collections?view=payments&receipt=${receipt}&returnTo=${encodeURIComponent(returnHref)}`}>Reference {receipt}</UnsavedChangesLink>
@@ -394,6 +482,7 @@ export function CollectionForm({ today, collectors, commissionRate, settingsVers
               if (value !== day) {
                 const selectedSale = sale;
                 setDay(value); setVehicleId(""); setDriverDecision(undefined);
+                setRestoredDriver(undefined);
                 if (multiplePayments) {
                   if (!editing) clearPaymentFields();
                 } else if (selectedSale) {
@@ -410,14 +499,16 @@ export function CollectionForm({ today, collectors, commissionRate, settingsVers
         </FormField>
         <FormField label="Collected by" htmlFor="collection-employee" required>
           <AppSelect id="collection-employee" value={employee} disabled={locked} placeholder="Select a collector"
-            onValueChange={value => { setEmployee(value); setVehicleId(""); setDriverDecision(undefined); }} options={collectors.filter(collector => collector.currentEligible || day < today)
+            onValueChange={value => { setEmployee(value); setVehicleId(""); setDriverDecision(undefined); setRestoredDriver(undefined); }} options={collectors.filter(collector => collector.currentEligible || day < today)
               .map(collector => ({ value: collector.id, label: collector.fullName }))} />
         </FormField>
       </div>
       }
       {batch && <>
-        <DriverOption employeeId={employee} day={day} activity="COLLECTIONS" locked={busy || Boolean(review)} onDecision={setDriverDecision} />
-        <VehicleDriverSelector employeeId={employee} day={day} value={vehicleId} onChange={setVehicleId} disabled={locked || driverDecision === "decline"} />
+        <DriverOption employeeId={employee} day={day} activity="COLLECTIONS" locked={busy || Boolean(review)}
+          restoredDecision={matchingDriver?.decision} preserveRestoredDecision={!!matchingDriver} onDecision={setDriverDecision} />
+        <VehicleDriverSelector employeeId={employee} day={day} value={vehicleId} restoredId={matchingDriver?.vehicle}
+          onChange={setVehicleId} disabled={locked || driverDecision === "decline"} />
       </>}
       {batch && drafts.length > 0 && <p className="mt-2 text-xs text-muted-foreground">Shared fields are locked while this batch has entries.</p>}
 
@@ -463,14 +554,16 @@ export function CollectionForm({ today, collectors, commissionRate, settingsVers
         </p>}
         <div className="flex flex-wrap gap-1.5">
           {([["Regular installment", collectionCents(sale.regular ?? "") ?? 0], ["Overdue amount", sale.overdue], ["Full outstanding", availableBalance]] as const).filter(([, value]) => value > 0 && value <= (multiplePayments ? availableBalance : sale.outstanding)).map(([label, value]) =>
-            <Button key={label} type="button" size="sm" variant="outline" onClick={() => setAmount(collectionDecimal(value))}>{label}</Button>)}
+            <Button key={label} type="button" size="sm" variant="outline" onClick={() => setAmount(collectionAmountShortcut(value))}>{label}</Button>)}
         </div>
         <details open={notes ? true : undefined} className="text-xs"><summary className="cursor-pointer text-muted-foreground">Notes or reference</summary>
           <AppTextarea aria-label="Notes or reference" className="mt-2 min-h-14" maxLength={1000} value={notes} onChange={event => setNotes(event.target.value)} />
         </details>
         {!batch && <>
-          <DriverOption employeeId={employee} day={day} activity="COLLECTIONS" locked={busy || Boolean(review)} onDecision={setDriverDecision} />
-          <VehicleDriverSelector employeeId={employee} day={day} value={vehicleId} onChange={setVehicleId} disabled={locked || driverDecision === "decline"} />
+          <DriverOption key={editing} employeeId={employee} day={day} activity="COLLECTIONS" locked={busy || Boolean(review)}
+            restoredDecision={matchingDriver?.decision} preserveRestoredDecision={!!matchingDriver} onDecision={setDriverDecision} />
+          <VehicleDriverSelector key={editing} employeeId={employee} day={day} value={vehicleId}
+            restoredId={matchingDriver?.vehicle} onChange={setVehicleId} disabled={locked || driverDecision === "decline"} />
         </>}
         {batch && !!typedAmount && typedAmount <= sale.outstanding && <div className="rounded-lg bg-muted/55 p-2"><p className="mb-1 text-xs font-semibold">Expected allocation</p>
           <Allocation draft={{ key: "current-batch-entry", sale, entry: { saleId: sale.id, amount, notes, method, revision: sale.revision } }} /></div>}
@@ -481,7 +574,8 @@ export function CollectionForm({ today, collectors, commissionRate, settingsVers
       </>}
     {error && !review && <div role="alert" className="space-y-1 rounded-lg border border-destructive/40 p-2 text-sm text-destructive">
       <p>{affectedBill && `Bill ${affectedBill}: `}{error}</p>
-
+      {[...staleBills].map(([id, bill]) => <Button key={id} type="button" variant="outline" size="sm" disabled={busy}
+        onClick={() => void refreshBill(id)}>Refresh bill {bill}</Button>)}
     </div>}
     </div>
     {hasDraftList ? <section className="min-w-0 overflow-hidden rounded-xl border border-border/70 bg-card shadow-sm">
@@ -513,7 +607,17 @@ export function CollectionForm({ today, collectors, commissionRate, settingsVers
                   <td className="whitespace-nowrap text-right tabular-nums">{money(before - received)}</td>
                   <td className="whitespace-nowrap text-right">
                     <Button type="button" size="icon-sm" variant="ghost" aria-label={`Edit payment ${position + 1}`} title="Edit draft payment" disabled={Boolean(sale && !multiplePayments) || busy}
-                      onClick={() => { setEditing(key); setSale(row); setAmount(entry.amount); setMethod(entry.method); setNotes(entry.notes); setExpense(entry.expense ?? noExpense); if (multiplePayments) { setDay(entry.day ?? day); setEmployee(entry.employeeId ?? ""); setDriverDecision(entry.driverDecision); setVehicleId(entry.vehicleId ?? ""); } }}><Pencil className="size-3.5" /></Button>
+                      onClick={() => {
+                        setEditing(key); setSale(row); setAmount(entry.amount); setMethod(entry.method);
+                        setNotes(entry.notes); setExpense(entry.expense ?? noExpense);
+                        if (multiplePayments) {
+                          const entryDay = entry.day ?? day;
+                          const collector = entry.employeeId ?? "";
+                          const vehicle = entry.vehicleId ?? "";
+                          setDay(entryDay); setEmployee(collector); setDriverDecision(entry.driverDecision); setVehicleId(vehicle);
+                          setRestoredDriver({ day: entryDay, employee: collector, decision: entry.driverDecision, vehicle });
+                        }
+                      }}><Pencil className="size-3.5" /></Button>
                     <Button type="button" size="icon-sm" variant="ghost" className="text-destructive hover:text-destructive" aria-label={`Remove payment ${position + 1}`} title="Remove draft payment"
                       disabled={editing === key || busy} onClick={() => {
                         setDrafts(rows => rows.filter(draft => draft.key !== key));
@@ -562,15 +666,30 @@ export function CollectionForm({ today, collectors, commissionRate, settingsVers
     <ConfirmationDialog compact open={Boolean(review)} tone="neutral" title={batch ? "Review batch" : multiplePayments ? "Review multiple payments" : "Review collection"}
       description={day + " · Collected by " + (collectors.find(collector => collector.id === employee)?.fullName ?? "")}
       finalFocus={reviewButton}
-      cancelLabel="Return to editing" pending={busy} pendingLabel="Saving…" cancelDisabled={uncertain} confirmDisabled={Boolean(errorSale) || invalidDraft}
+      cancelLabel="Return to editing" pending={busy} pendingLabel="Saving…" cancelDisabled={uncertain}
+      confirmDisabled={Boolean(errorSale) || invalidDraft || !!rateChange}
       confirmLabel={uncertain ? "Retry confirmation" : batch ? "Confirm & Save Batch" : multiplePayments ? "Confirm & Save Payments" : "Confirm & Save Collection"}
       onCancel={() => { setReview(null); if (!hasDraftList) setDrafts([]); }} onConfirm={() => void submit()}>
       <div className="rounded-lg bg-muted/50 p-2.5">{totalSummary}</div>
+      {previewsDriverRate && <p className="text-xs text-muted-foreground">New Driver earning preview: LKR {driverRate} per eligible day.</p>}
       {batch && shared && shared.cents > 0 && <p className="wrap-anywhere text-xs">
         Shared expense {money(shared.cents)} · {shared.description}
       </p>}
       {error && <div role="alert" className="space-y-1 rounded-lg border border-destructive/40 p-2.5 text-xs text-destructive">
         <p>{affectedBill && `Bill ${affectedBill}: `}{error}</p>
+        {rateChange && <div className="space-y-2">
+          <p>Previously reviewed {rateChange.previous ?? "Unavailable"}. Current {rateChange.field === "driver" ? "LKR " : ""}
+            {rateChange.current}{rateChange.field === "collection" ? "%" : ""}.</p>
+          <Button size="sm" type="button" variant="outline" disabled={busy} onClick={() => {
+            if (rateChange.field === "driver") setDriverRate(rateChange.current);
+            else setCommissionRate(rateChange.current);
+            setReview(current => current ? { ...current,
+              ...(rateChange.field === "driver" ? { reviewedDriverRate: rateChange.current } : { reviewedCollectionRate: rateChange.current }),
+            } : null);
+            setRateChange(undefined);
+            setError("");
+          }}>Use Current Rate</Button>
+        </div>}
         {errorSale && !uncertain && <Button size="sm" variant="outline" type="button" disabled={busy}
           onClick={() => void refreshBill(errorSale)}>Refresh bill balance</Button>}
       </div>}
@@ -595,5 +714,6 @@ export function CollectionForm({ today, collectors, commissionRate, settingsVers
       confirmLabel="Discard entry" onCancel={() => setClearOpen(false)} onConfirm={() => {
         setClearOpen(false); clearEntry(); requestAnimationFrame(() => input.current?.focus());
       }} />
+    </fieldset>
   </section>;
 }

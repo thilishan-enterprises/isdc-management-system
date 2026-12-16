@@ -7,9 +7,10 @@ import { isValidPrimaryMobile, isValidAdditionalMobile } from "@/lib/customer-co
 import { collectionDate, collectionDay, collectionDayMs } from "@/lib/collection-money";
 import { attendanceLabels, dateText, employeeDay, withinEmployment } from "@/lib/employee-dates";
 import { prisma } from "@/lib/prisma";
-import { driverTaskId, recordDriverDecision } from "@/lib/employee-driver";
+import { DriverRateChanged, driverTaskId, recordDriverDecision } from "@/lib/employee-driver";
 import { lockEmployeeCommission } from "@/lib/employee-commission-adjustment";
 import { recordVehicleDriverDay } from "@/lib/vehicle-management";
+import { AccountSecurityError, employeeAccessChanged, lockAccountLifecycle, verifyAccountActor } from "@/lib/account-security";
 
 const value = (form: FormData, key: string) => String(form.get(key) ?? "").trim();
 const validId = (id: string) => /^[\w-]{1,150}$/.test(id);
@@ -17,14 +18,21 @@ type Tx = Prisma.TransactionClient;
 class EmployeeError extends Error {}
 function fail(message: string): never { throw new EmployeeError(message); }
 
-async function mutate(run: (tx: Tx, actor: string) => Promise<string | void>) {
+async function mutate(run: (tx: Tx, actor: string) => Promise<string | void>, lifecycle = false) {
   const { user } = await requireAdmin();
   try {
-    const id = await prisma.$transaction(tx => run(tx, user.id));
+    const id = await prisma.$transaction(async tx => {
+      if (lifecycle) {
+        await lockAccountLifecycle(tx);
+        await verifyAccountActor(tx, user, "ADMIN");
+      }
+      return run(tx, user.id);
+    }, { isolationLevel: "ReadCommitted" });
     revalidatePath("/employees", "layout");
     return { ok: true as const, id };
   } catch (error) {
-    if (error instanceof EmployeeError) return { ok: false as const, error: error.message };
+    if (error instanceof DriverRateChanged) return { ok: false as const, error: error.message, driverRateChange: error.change };
+    if (error instanceof EmployeeError || error instanceof AccountSecurityError) return { ok: false as const, error: error.message };
     if (error instanceof Prisma.PrismaClientKnownRequestError) {
       if (error.code === "P2002") return { ok: false as const, error: "A record with that identity already exists." };
       if (error.code === "P2034") return { ok: false as const, error: "A concurrent change prevented saving. Refresh and try again." };
@@ -115,12 +123,16 @@ export async function saveEmployee(form: FormData) {
     }
     const result = before ? await tx.employee.update({ where: { id }, data: { ...data, profileVersion: { increment: 1 } } })
       : await tx.employee.create({ data });
+    if (before && (dateText(before.joiningDate) !== dateText(joiningDate) ||
+      dateText(before.resignationDate) !== dateText(resignationDate))) {
+      await employeeAccessChanged(tx, id, actor);
+    }
     if (joiningDate && !before?.employmentPeriods.length) {
       await tx.employeeEmploymentPeriod.create({ data: { employeeId: result.id, startsOn: joiningDate, endsOn: resignationDate } });
     }
     await audit(tx, actor, "Employee", result.id, before ? "EMPLOYEE_UPDATED" : "EMPLOYEE_CREATED", before, result);
     return result.id;
-  });
+  }, true);
 }
 
 export async function recordEmploymentChange(form: FormData) {
@@ -153,7 +165,8 @@ export async function recordEmploymentChange(form: FormData) {
     } else {
       fail("Select a valid employment change.");
     }
-  });
+    await employeeAccessChanged(tx, employee.id, actor);
+  }, true);
 }
 
 export async function changeEmployeeStatus(form: FormData) {
@@ -163,8 +176,9 @@ export async function changeEmployeeStatus(form: FormData) {
     const after = await tx.employee.update({ where: { id: before.id }, data: {
       isActive: !before.isActive, profileVersion: { increment: 1 },
     } });
+    await employeeAccessChanged(tx, before.id, actor);
     await audit(tx, actor, "Employee", before.id, after.isActive ? "EMPLOYEE_ACTIVATED" : "EMPLOYEE_DEACTIVATED", before, after, reason(form));
-  });
+  }, true);
 }
 
 export async function saveEmployeeTask(form: FormData) {
@@ -270,7 +284,9 @@ export async function addEmployeeAssignments(form: FormData) {
       const prior = await tx.employeeAssignment.findUnique({ where: { employeeId_day_taskTypeId: { employeeId, day, taskTypeId } } });
       if (prior && !prior.cancelledAt && taskTypeId !== driverTaskId) fail("At least one selected task is already assigned. No tasks were added.");
       if (taskTypeId === driverTaskId) {
-        await recordDriverDecision(tx, employeeId, day, actor, "assign", "ASSIGNMENT");
+        const preview = form.get("reviewedDriverRate");
+        await recordDriverDecision(tx, employeeId, day, actor, "assign", "ASSIGNMENT",
+          typeof preview === "string" ? preview : null);
         continue;
       }
       const after = prior ? await tx.employeeAssignment.update({ where: { id: prior.id },

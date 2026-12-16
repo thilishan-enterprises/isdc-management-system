@@ -1,124 +1,41 @@
-import { Suspense } from "react";
-import { login } from "./actions";
+﻿import { Suspense } from "react";
+import { connection } from "next/server";
+import { redirect } from "next/navigation";
+import Image from "next/image";
+import { ThemeToggle } from "@/components/theme/theme-toggle";
+import { getEligibleSession } from "@/lib/auth-guards";
+import { loginNotice } from "@/lib/login-policy";
+import { LoginForm } from "./login-form";
 
-type LoginPageProps = {
-  searchParams: Promise<{ error?: string }>;
-};
+type Props = { searchParams: Promise<Record<string, string | string[] | undefined>> };
 
-function LoginForm({ error }: { error: "CredentialsSignin" | "SignInUnavailable" | null }) {
+async function LoginContent({ searchParams }: Props) {
+  await connection();
+  const session = await getEligibleSession();
+  if (session) redirect(session.user.mustChangePassword ? "/change-password" : "/dashboard");
+
+  const query = await searchParams;
+  const error = query.error === "CredentialsSignin" ? query.error
+    : query.error === "SignInUnavailable" || query.error === "Configuration" ? "SignInUnavailable" : undefined;
+  return <LoginForm initialError={error} notice={loginNotice(query.notice)} />;
+}
+
+export default function LoginPage(props: Props) {
   return (
-    <main className="flex min-h-screen items-center justify-center bg-slate-950 px-4 py-10 text-white">
-      <div className="w-full max-w-md rounded-2xl border border-white/10 bg-slate-900 p-8 shadow-2xl">
-        <div className="mb-8">
-          <p className="mb-3 text-sm font-medium uppercase tracking-[0.2em] text-blue-400">
-            ISDC Management System
-          </p>
-
-          <h1 className="text-3xl font-semibold tracking-tight">
-            Welcome back
-          </h1>
-
-          <p className="mt-2 text-sm text-slate-400">
-            Sign in to access your account.
-          </p>
-        </div>
-
-        {error === "CredentialsSignin" && (
-          <div
-            role="alert"
-            className="mb-5 rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300"
-          >
-            Invalid username or password. Please try again.
+    <main className="grid min-h-svh place-items-center bg-muted/40 px-4 py-8 sm:py-12">
+      <section aria-labelledby="login-heading" className="w-full max-w-md rounded-2xl border bg-card p-5 text-card-foreground shadow-sm sm:p-7">
+        <header className="mb-5">
+          <div className="mb-5 flex items-center gap-3">
+            <Image src="/images/logo.jpeg" alt="" width={44} height={44} className="size-11 rounded-lg object-cover" />
+            <p className="flex-1 text-sm font-semibold">ISDC Manager</p>
+            <ThemeToggle />
           </div>
-        )}
-
-        {error === "SignInUnavailable" && (
-          <div
-            role="alert"
-            className="mb-5 rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300"
-          >
-            Sign-in is temporarily unavailable. Please try again later or contact your administrator.
-          </div>
-        )}
-
-        <form action={login} className="space-y-5">
-          <div>
-            <label
-              htmlFor="username"
-              className="mb-2 block text-sm font-medium text-slate-200"
-            >
-              Username
-            </label>
-
-            <input
-              id="username"
-              name="username"
-              type="text"
-              autoComplete="username"
-              required
-              autoFocus
-              className="w-full rounded-lg border border-white/10 bg-slate-950 px-4 py-3 text-sm outline-none transition focus:border-blue-400"
-              placeholder="Enter your username"
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor="password"
-              className="mb-2 block text-sm font-medium text-slate-200"
-            >
-              Password
-            </label>
-
-            <input
-              id="password"
-              name="password"
-              type="password"
-              autoComplete="current-password"
-              required
-              className="w-full rounded-lg border border-white/10 bg-slate-950 px-4 py-3 text-sm outline-none transition focus:border-blue-400"
-              placeholder="Enter your password"
-            />
-          </div>
-
-          <button
-            type="submit"
-            className="w-full rounded-lg bg-blue-500 px-4 py-3 font-medium text-white transition hover:bg-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-300 focus:ring-offset-2 focus:ring-offset-slate-900"
-          >
-            Sign in
-          </button>
-        </form>
-
-        <p className="mt-6 text-center text-xs text-slate-500">
-          Authorized users only.
-        </p>
-      </div>
+          <h1 id="login-heading" className="text-xl font-semibold">Sign in to your account</h1>
+        </header>
+        <Suspense fallback={<p role="status" className="text-sm text-muted-foreground">Checking your session…</p>}>
+          <LoginContent {...props} />
+        </Suspense>
+      </section>
     </main>
   );
-}
-
-export default function LoginPage({ searchParams }: LoginPageProps) {
-  return (
-    <Suspense
-      fallback={
-        <main className="flex min-h-screen items-center justify-center bg-slate-950 text-white">
-          Loading login...
-        </main>
-      }
-    >
-      <LoginContent searchParams={searchParams} />
-    </Suspense>
-  );
-}
-
-async function LoginContent({ searchParams }: LoginPageProps) {
-  const params = await searchParams;
-
-  const error = params.error === "CredentialsSignin"
-    ? "CredentialsSignin"
-    : params.error === "SignInUnavailable"
-      ? "SignInUnavailable"
-      : null;
-
-  return <LoginForm error={error} />;
 }

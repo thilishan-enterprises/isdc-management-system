@@ -1,6 +1,8 @@
 "use client";
 
 import { DriverOption } from "../../employees/driver-option";
+import { DriverRateReview } from "@/components/common/driver-rate-review";
+import type { DriverRateChange } from "@/lib/employee-driver";
 import { VehicleDriverSelector } from "@/components/vehicles/vehicle-driver-selector";
 import type { DriverDecision } from "@/lib/employee-driver";
 
@@ -18,14 +20,20 @@ import {
   confirmSaleCustomerRecord,
   createSaleRegistration,
   getSaleCustomerForSelection,
+  reviewDraftSaleIdentity,
   searchSaleCustomers,
 } from "../actions";
 import type { CustomerRecordCheckResult } from "../actions";
-import { SaleProductEntry, type SaleDraftItem } from "./sale-product-entry";
+import { SaleProductEntry, type ProductSelection, type SaleDraftItem, type SaleProductInputDraft } from "./sale-product-entry";
+import { resolveSaleProduct } from "../catalogue-actions";
+import { DraftStatus } from "@/components/common/draft-status";
+import { useUserDraft } from "@/hooks/use-user-draft";
+import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
 import { CustomerRecordCheckDialog } from "./customer-record-check-dialog";
 import { CollectionAreaSelect } from "./collection-area-select";
 import { SaleCustomerSearch } from "./sale-customer-search";
 import type { RecordChoice } from "./customer-record-check-dialog";
+import { parseMoneyToCents } from "../_lib/calculations";
 import {
   sanitizeSaleBillNumberInput,
   validateSaleRecordCheck,
@@ -64,6 +72,7 @@ type SaleFormProps = {
   employees: EmployeeOption[];
   today: string;
   canManageEmployees: boolean;
+  currentDriverRate: string;
 };
 
 const formErrors: Record<string, string> = {
@@ -79,6 +88,7 @@ const formErrors: Record<string, string> = {
     "The selected brand is no longer available. Please select another brand.",
   stock:
     "There is not enough stock available for one or more selected products.",
+  "draft-conflict": "The saved draft changed or expired. Review the latest draft before posting.",
   failed:
     "The sale could not be registered. Your entered details are preserved. Please try again.",
 };
@@ -94,6 +104,7 @@ const formErrorTitles: Record<string, string> = {
   "product-brand-required": "Product brand required",
   "product-brand": "Product brand unavailable",
   stock: "Insufficient stock",
+  "draft-conflict": "Draft changed",
   failed: "Sale registration failed",
 };
 
@@ -144,6 +155,7 @@ export function SaleForm({
   employees,
   canManageEmployees,
   today,
+  currentDriverRate,
 }: SaleFormProps) {
   const submitting = useRef(false);
   const [formState, formAction, isPending] = useActionState(
@@ -196,6 +208,70 @@ export function SaleForm({
   const [selectedItems, setSelectedItems] = useState<SaleDraftItem[]>([]);
   const [advancePayment, setAdvancePayment] = useState("");
   const [monthlyInstallmentAmount, setMonthlyInstallmentAmount] = useState("");
+  const [notes, setNotes] = useState("");
+  const [driverRate, setDriverRate] = useState(currentDriverRate);
+  const [acknowledgedRateChange, setAcknowledgedRateChange] = useState<DriverRateChange>();
+  const driverChange = formState.driverRateChange !== acknowledgedRateChange ? formState.driverRateChange : undefined;
+  const [productInput, setProductInput] = useState<SaleProductInputDraft | null>(null);
+  const [restoredInput, setRestoredInput] = useState<{ key: string; initial?: { input: SaleProductInputDraft; selection: ProductSelection | null } }>();
+  const [restoredDriver, setRestoredDriver] = useState<{ employee: string; day: string; decision?: DriverDecision; vehicle: string }>();
+  const matchingDriver = restoredDriver?.employee === salesEmployeeId && restoredDriver.day === saleDate ? restoredDriver : undefined;
+  const [draftReview, setDraftReview] = useState("");
+  const draftPayload = {
+    customerName, customerAddress, customerNic, customerMobile, customerAdditionalMobile, billNumber, selectedCustomerId,
+    lookupCustomerId: searchSelectedCustomer?.value ?? null,
+    customerArea, customerGuarantor, salesEmployeeId, driverDecision, vehicleId, saleDate, firstInstallmentDate,
+    selectedItems: selectedItems.map(({ key, productId, productBrandId, productName, brandName, quantity, unitPrice }) =>
+      ({ key, productId, productBrandId, productName, brandName, quantity, unitPrice })),
+    advancePayment, monthlyInstallmentAmount, notes, profileUpdateRequested, productInput,
+    driverRate: driverDecision === "assign" || driverDecision === "suggested" || vehicleId ? driverRate : undefined,
+  };
+  const draft = useUserDraft("SALE", draftPayload, Object.values(draftPayload).some(value =>
+    Array.isArray(value) ? value.length > 0 : Boolean(value)), async data => {
+    setCustomerName(data.customerName); setCustomerAddress(data.customerAddress); setCustomerNic(data.customerNic);
+    setCustomerMobile(data.customerMobile); setCustomerAdditionalMobile(data.customerAdditionalMobile);
+    setBillNumber(data.billNumber); setSelectedCustomerId(data.selectedCustomerId);
+    const lookupId = data.lookupCustomerId ?? data.selectedCustomerId;
+    setSearchSelectedCustomer(lookupId ? { value: lookupId, label: data.customerName } : null);
+    setCustomerArea(data.customerArea); setCustomerGuarantor(data.customerGuarantor);
+    setSalesEmployeeId(data.salesEmployeeId); setDriverDecision(data.driverDecision); setVehicleId(data.vehicleId);
+    setDriverRate(data.driverRate ?? currentDriverRate);
+    setRestoredDriver({ employee: data.salesEmployeeId, day: data.saleDate, decision: data.driverDecision, vehicle: data.vehicleId });
+    setSaleDate(data.saleDate); setFirstInstallmentDate(data.firstInstallmentDate);
+    setAdvancePayment(data.advancePayment); setMonthlyInstallmentAmount(data.monthlyInstallmentAmount); setNotes(data.notes);
+    setRecordVerified(false); setVerificationToken(""); setProfileUpdateRequested(data.profileUpdateRequested);
+    const [products, pendingProduct, identity] = await Promise.all([
+      Promise.all(data.selectedItems.map(item =>
+        resolveSaleProduct(item.productId, undefined, false, item.productBrandId ?? undefined).catch(() => null))),
+      data.productInput?.product ? resolveSaleProduct(data.productInput.product.value,
+        data.productInput.brand?.value, true).catch(() => null) : null,
+      reviewDraftSaleIdentity(data.billNumber, lookupId).catch(() => null),
+    ]);
+    setProductInput(data.productInput ?? null);
+    setRestoredInput({ key: crypto.randomUUID(), initial: data.productInput
+      ? { input: data.productInput, selection: pendingProduct } : undefined });
+    const conflicts = data.selectedItems.filter((item, index) => {
+      const stock = products[index]?.stock;
+      return !stock || stock.variantId !== item.productBrandId || (stock.quantity !== null && stock.quantity < item.quantity);
+    });
+    setSelectedItems(data.selectedItems.map((item, index) => ({
+      ...item, stockQuantity: products[index]?.stock?.quantity ?? null, averageCost: products[index]?.stock?.averageCost,
+    })));
+    const currentPriceDiffers = data.selectedItems.some((item, index) => {
+      const price = products[index]?.stock?.price;
+      return price !== undefined && parseMoneyToCents(price) !== parseMoneyToCents(item.unitPrice);
+    });
+    const review = ["Verify the customer and bill again before registering this sale."];
+    if (identity?.duplicateBill) review.push("The saved bill number is already registered.");
+    if (identity?.customerMissing) review.push("The saved customer is unavailable. Review the customer selection.");
+    if (data.salesEmployeeId && !employees.some(employee => employee.id === data.salesEmployeeId)) {
+      review.push("The saved salesman is unavailable. Review the employee selection.");
+    }
+    if (conflicts.length) review.push(`Review availability or stock for ${conflicts.map(item => item.productName).join(", ")}.`);
+    if (currentPriceDiffers) review.push("Current catalog prices differ. Your entered prices have been kept.");
+    setDraftReview(review.join(" "));
+  });
+  useUnsavedChanges(draft.dirty && !isPending);
   const [checkFieldErrors, setCheckFieldErrors] = useState<
     Partial<Record<SaleRecordCheckField, string>>
   >({});
@@ -535,7 +611,7 @@ export function SaleForm({
     );
   }
 
-  function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
+  async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (submitting.current || !canSubmit) return;
     if (!salesEmployeeId) {
@@ -547,6 +623,7 @@ export function SaleForm({
     formData.set("salesEmployeeId", salesEmployeeId);
     if (driverDecision) formData.set("driverDecision", driverDecision);
     formData.set("vehicleId", vehicleId);
+    formData.set("reviewedDriverRate", driverRate);
     formData.set("area", customerArea);
     formData.set("guarantorDetails", customerGuarantor);
     formData.set("selectedCustomerId", selectedCustomerId ?? "");
@@ -554,6 +631,12 @@ export function SaleForm({
 
     setSubmittedEmployee(salesEmployeeId);
     submitting.current = true;
+    const ref = await draft.prepareSubmission();
+    if (ref === false) { submitting.current = false; return; }
+    if (ref) {
+      formData.set("draftId", ref.id);
+      formData.set("draftVersion", String(ref.version));
+    }
     startTransition(() => {
       formAction(formData);
     });
@@ -583,7 +666,12 @@ export function SaleForm({
 
   return (
     <form onSubmit={handleSubmit} className="space-y-4">
-      <fieldset disabled={isPending} className="contents">
+      <DriverRateReview change={driverChange}
+        onAccept={amount => { setDriverRate(amount); setAcknowledgedRateChange(driverChange); }}
+        onCancel={() => setAcknowledgedRateChange(driverChange)} />
+      <DraftStatus draft={draft} />
+      {draftReview && <p className="text-sm text-muted-foreground" role="status">{draftReview}</p>}
+      <fieldset disabled={isPending || draft.loading} className="contents">
         <input
           type="hidden"
           name="items"
@@ -892,9 +980,13 @@ export function SaleForm({
                 </div>
 
                 <SaleProductEntry
+                  key={restoredInput?.key}
                   items={selectedItems}
                   verified={recordVerified}
                   pending={isPending || checkingRecord || confirmingRecord}
+                  initial={restoredInput?.initial}
+                  draftSaved={draft.clean}
+                  onDraftChange={setProductInput}
                   onAdd={handleAddProduct}
                 />
 
@@ -1221,8 +1313,10 @@ export function SaleForm({
                       allowTyping
                       name="saleDate"
                       value={saleDate}
+                      displayMonth={firstInstallmentDate}
                       onChange={(day) => {
                         setSaleDate(day);
+                        setRestoredDriver(undefined);
                         if (
                           (!day || day >= today) &&
                           employees.some(
@@ -1248,7 +1342,7 @@ export function SaleForm({
                       id="salesEmployeeId"
                       name="salesEmployeeId"
                       value={salesEmployeeId}
-                      onValueChange={setSalesEmployeeId}
+                      onValueChange={(value) => { setSalesEmployeeId(value); setRestoredDriver(undefined); }}
                       placeholder="Select employee"
                       options={eligibleEmployees.map((employee) => ({
                         value: employee.id,
@@ -1276,10 +1370,15 @@ export function SaleForm({
                         employeeId={salesEmployeeId}
                         day={saleDate}
                         activity="SALES"
+                        restoredDecision={matchingDriver?.decision}
+                        preserveRestoredDecision={!!matchingDriver}
                         onDecision={setDriverDecision}
                       />
                     )}
-                    {recordVerified && <VehicleDriverSelector employeeId={salesEmployeeId} day={saleDate} value={vehicleId} onChange={setVehicleId} disabled={driverDecision === "decline" || isPending} />}
+                    {recordVerified && <VehicleDriverSelector employeeId={salesEmployeeId} day={saleDate} value={vehicleId}
+                      restoredId={matchingDriver?.vehicle} onChange={setVehicleId} disabled={driverDecision === "decline" || isPending} />}
+                    {recordVerified && (driverDecision === "assign" || driverDecision === "suggested" || vehicleId) &&
+                      <p className="text-xs text-muted-foreground">New Driver earning preview: LKR {driverRate}.</p>}
                   </FormField>
 
                   <FormField
@@ -1307,6 +1406,8 @@ export function SaleForm({
                       <AppTextarea
                         id="notes"
                         name="notes"
+                        value={notes}
+                        onChange={event => setNotes(event.target.value)}
                         rows={2}
                         maxLength={2000}
                         placeholder="Optional directions or useful notes for the collection team"

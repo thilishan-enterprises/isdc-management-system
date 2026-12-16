@@ -1,60 +1,21 @@
-import "dotenv/config";
-import bcrypt from "bcryptjs";
-import { PrismaPg } from "@prisma/adapter-pg";
-import { PrismaClient } from "../src/generated/prisma/client";
+import { validateDisposableDatabaseTarget } from "./database-target-safety.mjs";
 
 async function main() {
-  const username = process.env.ADMIN_USERNAME?.trim();
-  const password = process.env.ADMIN_PASSWORD;
+  validateDisposableDatabaseTarget(process.env.DATABASE_URL);
+  const { ADMIN_USERNAME: username, ADMIN_PASSWORD: password, ADMIN_PASSWORD_CONFIRMATION: confirmation } = process.env;
+  if (!username || !password || !confirmation) throw new Error("Set the local bootstrap username, password and confirmation.");
 
-  if (!username || !password) {
-    throw new Error(
-      "Set ADMIN_USERNAME and ADMIN_PASSWORD before running this script.",
-    );
-  }
-
-  if (password.length < 12) {
-    throw new Error("Use an admin password of at least 12 characters.");
-  }
-
-  const connectionString = process.env.DATABASE_URL;
-
-  if (!connectionString) {
-    throw new Error("DATABASE_URL is not configured.");
-  }
-
-  const prisma = new PrismaClient({
-    adapter: new PrismaPg({ connectionString }),
-  });
-
+  const { prisma } = await import("../src/lib/prisma");
+  const { bootstrapFirstAdministrator } = await import("../src/lib/account-management");
   try {
-    const existingUser = await prisma.user.findUnique({
-      where: { username },
-    });
-
-    if (existingUser) {
-      throw new Error(
-        `The username "${username}" already exists. No changes were made.`,
-      );
-    }
-
-    const passwordHash = await bcrypt.hash(password, 12);
-
-    await prisma.user.create({
-      data: {
-        username,
-        passwordHash,
-        role: "ADMIN",
-      },
-    });
-
-    console.log(`Administrator "${username}" created successfully.`);
+    await bootstrapFirstAdministrator({ username, password, confirmation });
+    console.log("Local administrator created. Change the temporary password at first sign-in.");
   } finally {
     await prisma.$disconnect();
   }
 }
 
-main().catch((error) => {
-  console.error("Admin setup failed:", error.message);
+main().catch(() => {
+  console.error("Local administrator bootstrap was rejected or could not be confirmed.");
   process.exitCode = 1;
 });

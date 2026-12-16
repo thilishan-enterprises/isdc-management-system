@@ -1,76 +1,35 @@
-import "dotenv/config";
-import bcrypt from "bcryptjs";
-import { PrismaPg } from "@prisma/adapter-pg";
-import { PrismaClient } from "../src/generated/prisma/client";
-
-const TEST_USERNAME = "staff_test";
-const REMOTE_CONFIRMATION = "staff_test@development";
+import { validateDisposableDatabaseTarget } from "./database-target-safety.mjs";
 
 async function main() {
-  const password = process.env.STAFF_TEST_PASSWORD;
-  const connectionString = process.env.DATABASE_URL;
-
-  if (!password) {
-    throw new Error("Set STAFF_TEST_PASSWORD before running this script.");
+  validateDisposableDatabaseTarget(process.env.DATABASE_URL);
+  const {
+    STAFF_TEST_PASSWORD: password,
+    STAFF_TEST_PASSWORD_CONFIRMATION: confirmation,
+    STAFF_TEST_EMPLOYEE_ID: employeeId,
+    ADMIN_USERNAME: adminUsername,
+    ADMIN_PASSWORD: adminPassword,
+  } = process.env;
+  if (!password || !confirmation || !employeeId || !adminUsername || !adminPassword) {
+    throw new Error("Set all local test provisioning inputs.");
   }
 
-  if (password.length < 12) {
-    throw new Error("Use a test password of at least 12 characters.");
-  }
-
-  if (!connectionString) {
-    throw new Error("DATABASE_URL is not configured.");
-  }
-
-  const databaseUrl = new URL(connectionString);
-  const isLoopback = ["localhost", "127.0.0.1", "::1"].includes(
-    databaseUrl.hostname.toLowerCase(),
-  );
-
-  if (
-    !isLoopback &&
-    process.env.CONFIRM_REMOTE_DEVELOPMENT_DATABASE !== REMOTE_CONFIRMATION
-  ) {
-    throw new Error(
-      "Remote database provisioning is disabled. Confirm the development target explicitly before retrying.",
-    );
-  }
-
-  const prisma = new PrismaClient({
-    adapter: new PrismaPg({ connectionString }),
-  });
-
+  const { prisma } = await import("../src/lib/prisma");
+  const { authenticateAccount } = await import("../src/lib/account-credentials");
+  const { manageAccount } = await import("../src/lib/account-management");
+  const { sessionDeadline } = await import("../src/lib/account-status");
   try {
-    const existingUser = await prisma.user.findUnique({
-      where: { username: TEST_USERNAME },
-      select: { id: true },
+    const actor = await authenticateAccount(adminUsername, adminPassword);
+    if (!actor) throw new Error("Administrator authentication failed.");
+    await manageAccount({ ...actor, authenticatedUntil: sessionDeadline() }, {
+      kind: "create", username: "staff_test", role: "STAFF", employeeId, password, confirmation,
     });
-
-    if (existingUser) {
-      throw new Error(
-        `The username "${TEST_USERNAME}" already exists. No changes were made.`,
-      );
-    }
-
-    const passwordHash = await bcrypt.hash(password, 12);
-
-    await prisma.user.create({
-      data: {
-        username: TEST_USERNAME,
-        passwordHash,
-        role: "STAFF",
-        isActive: true,
-      },
-    });
-
-    console.log(`Test staff account "${TEST_USERNAME}" created successfully.`);
+    console.log("Local test staff account created. Change the temporary password at first sign-in.");
   } finally {
     await prisma.$disconnect();
   }
 }
 
-main().catch((error: unknown) => {
-  const message = error instanceof Error ? error.message : "Unknown error";
-  console.error("Test staff setup failed:", message);
+main().catch(() => {
+  console.error("Local test staff provisioning was rejected or could not be confirmed.");
   process.exitCode = 1;
 });

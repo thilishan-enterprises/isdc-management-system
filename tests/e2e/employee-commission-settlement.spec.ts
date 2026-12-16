@@ -3,8 +3,9 @@ import { expect, test } from "@playwright/test";
 test("authorized financial reports show credits and completed settlement evidence", async ({ page }, info) => {
   test.skip(!process.env.EMPLOYEE_COMMISSION_E2E, "Uses a verified disposable settlement fixture.");
   await page.goto("/login");
-  await page.getByLabel("Username").fill(process.env.RETURNS_E2E_STAFF!);
-  await page.getByLabel("Password").fill(process.env.RETURNS_E2E_PASSWORD!);
+  await page.getByText("Staff", { exact: true }).click();
+  await page.getByLabel("Username", { exact: true }).fill(process.env.RETURNS_E2E_STAFF!);
+  await page.getByLabel("Password", { exact: true }).fill(process.env.RETURNS_E2E_PASSWORD!);
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page).not.toHaveURL(/\/login/);
 

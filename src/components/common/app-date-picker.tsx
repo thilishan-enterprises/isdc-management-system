@@ -7,6 +7,7 @@ import { CalendarIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
+import { initialCalendarMonth } from "./date-picker-month";
 import { AppInput } from "@/components/common/app-input";
 import {
   Popover,
@@ -24,6 +25,7 @@ type AppDatePickerProps = {
   id?: string;
   max?: string;
   allowTyping?: boolean;
+  displayMonth?: string;
 };
 
 function parseDate(value: string): Date | undefined {
@@ -52,10 +54,13 @@ export function AppDatePicker({
   id,
   max,
   allowTyping = false,
+  displayMonth,
 }: AppDatePickerProps) {
   const selectedDate = parseDate(value);
+  const requestedMonth = parseDate(displayMonth ?? "");
   const maxDate = max ? parseDate(max) : undefined;
   const [open, setOpen] = useState(false);
+  const [calendarMonth, setCalendarMonth] = useState<Date | undefined>();
   const [typed, setTyped] = useState("");
   const typedDate = parseDate(typed);
   const validTyped = /^\d{4}-\d{2}-\d{2}$/.test(typed) && Boolean(typedDate) && (!max || typed <= max);
@@ -64,7 +69,7 @@ export function AppDatePicker({
     <>
       {name && <input type="hidden" name={name} value={value} />}
 
-      <Popover open={open} onOpenChange={next => { setOpen(next); if (next) setTyped(value); }}>
+      <Popover open={open} onOpenChange={next => { setOpen(next); if (next) { setTyped(value); setCalendarMonth(initialCalendarMonth(requestedMonth, selectedDate, allowTyping)); } }}>
         <PopoverTrigger
           render={
             <Button
@@ -106,7 +111,8 @@ export function AppDatePicker({
           </div>}
           <Calendar
             mode="single"
-            defaultMonth={allowTyping ? selectedDate : undefined}
+            month={calendarMonth}
+            onMonthChange={setCalendarMonth}
             selected={selectedDate}
             disabled={maxDate ? { after: maxDate } : undefined}
             onSelect={(date) => {

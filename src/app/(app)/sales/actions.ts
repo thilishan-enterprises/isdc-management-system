@@ -8,9 +8,11 @@ import { redirect } from "next/navigation";
 import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth-guards";
+import { DraftPostingError, formDraftDigest, lockDraftForPosting, matchDraftForm, parseDraftRef, retireUserDraft } from "@/lib/user-drafts";
 import { dateText } from "@/lib/employee-dates";
 import { employedOnSql } from "@/lib/employee-employment";
-import { recordDriverDecision } from "@/lib/employee-driver";
+import { DriverRateChanged, recordDriverDecision, type DriverRateChange } from "@/lib/employee-driver";
+import { lockCommissionRates } from "@/lib/commission-settings";
 import { recordVehicleDriverDay } from "@/lib/vehicle-management";
 import { lockEmployeeCommission } from "@/lib/employee-commission-adjustment";
 import { salesCommissionAmount } from "@/lib/employee-commission-money";
@@ -38,13 +40,24 @@ import {
 } from "./_lib/customer-match";
 export type SaleRegistrationState = {
   error?: string;
+  driverRateChange?: DriverRateChange;
 };
 export async function createSaleRegistration(
   _previousState: SaleRegistrationState,
   formData: FormData,
 ): Promise<SaleRegistrationState> {
   const session = await requireUser();
+  const draftRef = parseDraftRef(formData);
+  const draftFields = {
+    billNumber: "billNumber", customerName: "fullName", customerAddress: "address", customerNic: "nic",
+    customerMobile: "mobile", customerAdditionalMobile: "additionalMobile", selectedCustomerId: "selectedCustomerId",
+    customerArea: "area", customerGuarantor: "guarantorDetails", salesEmployeeId: "salesEmployeeId",
+    driverDecision: "driverDecision", vehicleId: "vehicleId", saleDate: "saleDate", firstInstallmentDate: "firstInstallmentDate",
+    advancePayment: "advancePayment", monthlyInstallmentAmount: "monthlyInstallmentAmount", notes: "notes",
+  };
+  const submissionDigest = draftRef ? formDraftDigest(formData, { ...draftFields, items: "items", profile: "updateCustomerProfile" }) : "";
   const driverDecision = formData.get("driverDecision");
+  const reviewedDriverRate = formData.get("reviewedDriverRate");
   const vehicleId = String(formData.get("vehicleId") ?? "").trim();
   const billNumber = String(formData.get("billNumber") ?? "").trim();
   const fullName = String(formData.get("fullName") ?? "").trim();
@@ -217,6 +230,20 @@ export async function createSaleRegistration(
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
         await prisma.$transaction(async (tx) => {
+      const draft = draftRef && await lockDraftForPosting(tx, session.user, "SALE", draftRef);
+      if (draft?.receipt) {
+        if (draft.receipt !== submissionDigest) throw new DraftPostingError();
+        return;
+      }
+      if (draft) {
+        const payload = matchDraftForm(draft.payload, formData, draftFields);
+        const savedItems = payload.selectedItems;
+        if (!Array.isArray(savedItems) || payload.profileUpdateRequested !== (formData.get("updateCustomerProfile") === "1") ||
+          JSON.stringify(savedItems.map(item => {
+            if (!item || typeof item !== "object" || Array.isArray(item)) throw new DraftPostingError();
+            return { productId: item.productId, productBrandId: item.productBrandId, quantity: item.quantity, unitPrice: item.unitPrice };
+          })) !== JSON.stringify(parsedItems)) throw new DraftPostingError();
+      }
       // Hold the employee active through the sale commit, including concurrent deactivation.
       const [employee] = await tx.$queryRaw<{ id: string }[]>`
         SELECT e.id FROM "Employee" e WHERE e.id=${salesEmployeeId} AND e."isActive"
@@ -224,6 +251,7 @@ export async function createSaleRegistration(
         FOR SHARE OF e
       `;
       if (!employee) throw new Error("EMPLOYEE_UNAVAILABLE");
+      if (vehicleId || driverDecision === "assign" || driverDecision === "suggested") await lockCommissionRates(tx);
       await lockEmployeeCommission(tx, salesEmployeeId);
       const productIds = [...new Set(items.map(item => item.productId))].sort();
       await lockInventoryProducts(tx, productIds);
@@ -514,12 +542,14 @@ export async function createSaleRegistration(
       });
 
       if (driverDecision === "assign" || driverDecision === "decline" || driverDecision === "suggested") {
-        await recordDriverDecision(tx, salesEmployeeId, saleDate, session.user.id, driverDecision, "SALES");
+        await recordDriverDecision(tx, salesEmployeeId, saleDate, session.user.id, driverDecision, "SALES",
+          typeof reviewedDriverRate === "string" ? reviewedDriverRate : null);
       }
       if (vehicleId) {
         if (vehicleId.length > 100 || driverDecision === "decline") throw new Error("VEHICLE_REQUIRES_DRIVER");
         if (driverDecision !== "assign" && driverDecision !== "suggested") {
-          await recordDriverDecision(tx, salesEmployeeId, saleDate, session.user.id, "assign", "SALES");
+          await recordDriverDecision(tx, salesEmployeeId, saleDate, session.user.id, "assign", "SALES",
+            typeof reviewedDriverRate === "string" ? reviewedDriverRate : null);
         }
         await recordVehicleDriverDay(tx, { actorId: session.user.id, employeeId: salesEmployeeId, vehicleId, day: saleDate, sourceType: "SALES", sourceId: createdSale.id });
       }
@@ -572,6 +602,7 @@ export async function createSaleRegistration(
           }];
         }),
       });
+      if (draft) await retireUserDraft(tx, draft, submissionDigest);
         }, {
           isolationLevel: "Serializable",
           maxWait: 5000,
@@ -584,6 +615,8 @@ export async function createSaleRegistration(
       }
     }
   } catch (error: unknown) {
+    if (error instanceof DraftPostingError) return { error: "draft-conflict" };
+    if (error instanceof DriverRateChanged) return { driverRateChange: error.change };
     if (error instanceof Error) {
       if (error.message === "CUSTOMER_UNAVAILABLE") {
         return { error: "verification" };
@@ -638,6 +671,19 @@ export type CustomerRecordCheckInput = {
   area: string;
   guarantorDetails: string;
 };
+
+export async function reviewDraftSaleIdentity(bill: string, customerId: string | null) {
+  await requireUser();
+  const [existingBill, customer] = await Promise.all([
+    typeof bill === "string" && isValidSaleBillNumber(bill) ? prisma.sale.findUnique({
+      where: { billNumber: bill.trim() }, select: { id: true },
+    }) : null,
+    typeof customerId === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(customerId) ? prisma.customer.findUnique({
+      where: { id: customerId }, select: { id: true },
+    }) : null,
+  ]);
+  return { duplicateBill: !!existingBill, customerMissing: !!customerId && !customer };
+}
 
 export async function searchSaleCollectionAreas(rawQuery: string): Promise<Array<{ value: string; label: string }>> {
   await requireUser();

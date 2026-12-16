@@ -120,7 +120,7 @@ export function AppSidebar({ role, username }: AppSidebarProps) {
                         }
                       >
                         <SidebarMenuButton
-                          render={<UnsavedChangesLink href={item.href} />}
+                          render={<UnsavedChangesLink href={item.href} prefetch={item.href === "/users" ? false : undefined} />}
                           isActive={isActive}
                           tooltip={item.title}
                           className="
