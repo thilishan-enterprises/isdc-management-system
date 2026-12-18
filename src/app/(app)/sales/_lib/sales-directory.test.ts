@@ -9,6 +9,7 @@ import {
   type SalesOptionalColumn,
   parseSalesDirectoryParams,
   setSalesOptionalColumnVisibility,
+  salesDirectoryOrderBy,
 } from "./sales-directory";
 
 test("validates sales directory sorting, page size and pagination", () => {
@@ -18,10 +19,54 @@ test("validates sales directory sorting, page size and pagination", () => {
     size: "999",
     page: "-2",
   });
-  assert.equal(parsed.sort, "date");
+  assert.equal(parsed.sort, "registered");
   assert.equal(parsed.direction, "desc");
   assert.equal(parsed.pageSize, 25);
   assert.equal(parsed.page, 1);
+});
+
+test("Customer Details is the default search mode and invalid modes are rejected", () => {
+  assert.equal(parseSalesDirectoryParams({}).searchMode, "customer");
+  assert.equal(parseSalesDirectoryParams({ searchMode: "bill" }).searchMode, "bill");
+  assert.equal(parseSalesDirectoryParams({ searchMode: "unknown" }).searchMode, "customer");
+});
+
+test("sales URLs preserve explicit Bill Number mode and omit the default mode", () => {
+  const billMode = parseSalesDirectoryParams({ q: "4286", searchMode: "bill" });
+  assert.match(buildSalesDirectoryUrl(billMode), /searchMode=bill/);
+  assert.match(buildSalesDirectoryUrl(billMode), /q=4286/);
+
+  const customerMode = parseSalesDirectoryParams({ q: "4286", searchMode: "customer" });
+  assert.doesNotMatch(buildSalesDirectoryUrl(customerMode), /searchMode=/);
+});
+
+test("unqualified sales directory starts with newest-created records", () => {
+  assert.equal(parseSalesDirectoryParams({}).sort, "registered");
+  const explicit = parseSalesDirectoryParams({ sort: "date", direction: "asc" });
+  assert.equal(explicit.sort, "date");
+  assert.equal(explicit.direction, "asc");
+  assert.deepEqual(salesDirectoryOrderBy("registered", "desc"), [
+    { createdAt: "desc" },
+    { id: "desc" },
+  ]);
+  assert.deepEqual(salesDirectoryOrderBy("date", "desc"), [
+    { saleDate: "desc" },
+    { createdAt: "desc" },
+    { id: "desc" },
+  ]);
+});
+
+test("customer and NIC sorting follows the current linked customer profile", () => {
+  assert.deepEqual(salesDirectoryOrderBy("customer", "asc"), [
+    { customer: { fullName: "asc" } },
+    { createdAt: "desc" },
+    { id: "desc" },
+  ]);
+  assert.deepEqual(salesDirectoryOrderBy("nic", "desc"), [
+    { customer: { nic: "desc" } },
+    { createdAt: "desc" },
+    { id: "desc" },
+  ]);
 });
 
 test("rejects invalid sale-date filters", () => {
@@ -43,6 +88,7 @@ test("keeps only supported optional columns without duplicates", () => {
 test("sales pagination URLs preserve filters, sorting and columns", () => {
   const parsed = parseSalesDirectoryParams({
     q: "customer",
+    searchMode: "bill",
     status: "ACTIVE",
     salesman: "employee-1",
     area: "North",
@@ -53,6 +99,7 @@ test("sales pagination URLs preserve filters, sorting and columns", () => {
   });
   const url = buildSalesDirectoryUrl(parsed, { page: 3, pageSize: 50 });
   assert.match(url, /q=customer/);
+  assert.match(url, /searchMode=bill/);
   assert.match(url, /status=ACTIVE/);
   assert.match(url, /page=3/);
   assert.match(url, /size=50/);

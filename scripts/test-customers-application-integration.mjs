@@ -635,6 +635,11 @@ async function main() {
       await db.query(`INSERT INTO "Sale" (id,"billNumber","customerId","totalAmount","advancePayment",status,"createdAt","updatedAt")
         VALUES ($1,$2,$3,$4,$5,$6,NOW(),NOW())`, [protectedSaleId, unique("customer-summary-bill"),
         primary.customerId, summarySale.total, summarySale.advance, summarySale.status]);
+      if (summarySale.status === "PAID") {
+        await db.query(`INSERT INTO "SaleCustomerSnapshot" (id,"saleId","fullName",nic,mobile,"additionalMobile",address,area,"guarantorDetails")
+          SELECT $1,$2,"fullName",nic,mobile,"additionalMobile",address,area,"guarantorDetails" FROM "Customer" WHERE id=$3`,
+        [unique("paid-edit-snapshot"), protectedSaleId, primary.customerId]);
+      }
       protectedSales[summarySale.status] = protectedSaleId;
     }
     const exportSaleId = unique("replacement-export-sale");

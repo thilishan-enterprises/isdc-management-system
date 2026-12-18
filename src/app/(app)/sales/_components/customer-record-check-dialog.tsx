@@ -17,7 +17,10 @@ import { notify } from "@/lib/notify";
 import type {
   CustomerRecordCheckResult,
   CustomerRecordDetails,
+  RecentSaleDetails,
 } from "../actions";
+import { getRecentSaleDetails } from "../actions";
+import { DetailsContent } from "./recent-sales-table";
 
 export type RecordChoice = {
   customerId: string | null;
@@ -98,10 +101,33 @@ export function CustomerRecordCheckDialog({
   const [updateProfile, setUpdateProfile] = useState(false);
   const [adminPassword, setAdminPassword] = useState("");
   const [pending, setPending] = useState(false);
+  const [billDetails, setBillDetails] = useState<{
+    customerId: string;
+    billNumber: string;
+    sale: RecentSaleDetails;
+  } | null>(null);
+  const [billDetailsLoading, setBillDetailsLoading] = useState<string | null>(null);
 
   const selected = result.matches.find(
     (match) => match.customerId === customerId,
   );
+
+  async function openBillDetails(customerId: string, saleId: string, billNumber: string) {
+    setBillDetailsLoading(saleId);
+    setBillDetails(null);
+    try {
+      const response = await getRecentSaleDetails(saleId, customerId);
+      if (!response.success) {
+        notify.error("Bill details unavailable", { description: response.error });
+        return;
+      }
+      setBillDetails({ customerId, billNumber, sale: response.sale });
+    } catch {
+      notify.error("Bill details unavailable", { description: "Unable to load this bill." });
+    } finally {
+      setBillDetailsLoading(null);
+    }
+  }
   const profileChanges = useMemo(() => {
     if (!selected) return [];
     return comparisonFields.filter(({ key }) => {
@@ -250,14 +276,15 @@ export function CustomerRecordCheckDialog({
                       const checked = customerId === match.customerId;
                       const latestSale = match.sales[0];
                       return (
-                        <label
+                        <article
                           key={match.customerId}
-                          className={`cursor-pointer rounded-lg border p-3 transition-colors ${checked ? "border-primary bg-primary/5 ring-1 ring-primary/20" : "border-border/80 hover:bg-muted/25"}`}
+                          className={`rounded-lg border p-3 transition-colors ${checked ? "border-primary bg-primary/5 ring-1 ring-primary/20" : "border-border/80 hover:bg-muted/25"}`}
                         >
-                          <div className="flex items-start gap-2.5">
+                          <label className="flex cursor-pointer items-start gap-2.5">
                             <input
                               type="radio"
                               name="matched-customer"
+                              aria-label={`Select ${match.currentDetails.fullName}`}
                               checked={checked}
                               onChange={() => {
                                 setCustomerId(match.customerId);
@@ -265,6 +292,7 @@ export function CustomerRecordCheckDialog({
                                 setDetailsMode("entered");
                                 setUpdateProfile(false);
                                 setAdminPassword("");
+                                setBillDetails(null);
                               }}
                               className="mt-1 accent-primary"
                             />
@@ -305,19 +333,35 @@ export function CustomerRecordCheckDialog({
                                   </span>
                                 ))}
                               </div>
-                              {match.sales.length > 0 && (
-                                <p className="mt-2 flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                                  <History className="size-3" /> Latest bills:{" "}
-                                  {match.sales
-                                    .slice(0, 3)
-                                    .map((sale) => sale.billNumber)
-                                    .join(", ")}
-                                  {match.totalSales > 3 ? "…" : ""}
-                                </p>
-                              )}
                             </div>
-                          </div>
-                        </label>
+                          </label>
+                          {match.sales.length > 0 && (
+                            <div className="mt-2 border-t border-border/60 pt-2">
+                              <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                                <History className="size-3" /> Latest bills
+                              </p>
+                              <div className="mt-1 flex flex-wrap gap-1.5">
+                                {match.sales.slice(0, 3).map((sale) => (
+                                  <Button key={sale.id} type="button" size="sm" variant="outline" className="h-7 text-xs"
+                                    disabled={billDetailsLoading === sale.id}
+                                    onClick={() => void openBillDetails(match.customerId, sale.id, sale.billNumber)}>
+                                    {billDetailsLoading === sale.id ? "Loading…" : sale.billNumber}
+                                  </Button>
+                                ))}
+                                {match.totalSales > 3 && <span className="self-center text-[11px] text-muted-foreground">+{match.totalSales - 3} more</span>}
+                              </div>
+                            </div>
+                          )}
+                          {billDetails?.customerId === match.customerId && (
+                            <section className="mt-3 max-h-[60vh] space-y-3 overflow-y-auto border-t border-border/60 pt-3" aria-label={`Details for bill ${billDetails.billNumber}`}>
+                              <div className="flex items-center justify-between gap-2">
+                                <h4 className="text-sm font-semibold">Bill {billDetails.billNumber}</h4>
+                                <Button type="button" size="sm" variant="outline" onClick={() => setBillDetails(null)}>Close bill details</Button>
+                              </div>
+                              <DetailsContent sale={billDetails.sale} />
+                            </section>
+                          )}
+                        </article>
                       );
                     })}
                   </div>

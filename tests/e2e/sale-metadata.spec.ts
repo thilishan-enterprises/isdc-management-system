@@ -111,6 +111,12 @@ test("ADMIN reviews and posts a transactional salesperson correction with immuta
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByText("Sale Total", { exact: true }).locator("xpath=../..")).toContainText("LKR 220.00");
   await expect(dialog.getByText("Outstanding", { exact: true }).locator("xpath=../..")).toContainText("LKR 215.00");
+  const paymentSection = dialog.locator("section").filter({ hasText: "Posted payment history" }).first();
+  const paymentTable = paymentSection.getByRole("table");
+  await expect(paymentTable).toHaveClass(/min-w-\[760px\]/);
+  await expect(paymentTable.locator("tbody tr").first().locator("td").last()).toHaveClass(/whitespace-nowrap/);
+  await expect(paymentTable.locator("tbody tr").first().locator("td").last()).toContainText("LKR 5.00");
+  await expect(paymentTable.locator("xpath=..")).toHaveCSS("overflow-x", "auto");
   const effectiveProducts = dialog.locator("section").filter({ hasText: "Purchased products" });
   await expect(effectiveProducts.getByText("Metadata fixture product", { exact: true })).toBeVisible();
   await expect(effectiveProducts.getByText("2", { exact: true })).toBeVisible();
@@ -190,12 +196,27 @@ test("ADMIN review blocks a corrected total below posted receipts without applyi
   await expect(page.getByRole("button", { name: "Apply reviewed correction" })).toHaveCount(0);
 });
 
-test("PAID, CANCELLED, and WRITTEN_OFF sales remain protected in Edit Sale", async ({ page }, info) => {
+test("PAID sales allow audited non-financial edits while terminal sales remain protected", async ({ page }, info) => {
   test.skip(info.project.name !== "desktop", "Protected lifecycle states are checked once on desktop.");
+  test.skip(!fixture, "Uses the dedicated synthetic metadata fixture.");
   await signIn(page);
   await page.goto(`/sales/${fixture!.protectedSales.PAID}/edit`);
   await expect(page.getByRole("heading", { name: "Edit Sale" })).toBeVisible();
   await expect(page.getByText("Financial Sale Correction", { exact: true })).toHaveCount(0);
+  await expect(page.getByLabel("Customer Name")).toBeEnabled();
+  await expect(page.getByLabel("NIC")).toBeEnabled();
+  await expect(page.getByLabel("Primary Mobile")).toBeEnabled();
+  await expect(page.getByLabel("Sale Notes")).toBeEnabled();
+  await expect(page.getByLabel("Sale Total")).toHaveCount(0);
+  await page.getByLabel("Customer Name").fill("Paid sale metadata fixture");
+  await page.getByLabel("Sale Notes").fill("Non-financial paid sale edit fixture");
+  await expect(page.getByLabel("Metadata Correction Reason")).toBeVisible();
+  await page.getByLabel("Metadata Correction Reason").fill("Correct customer details for the paid sale test record");
+  await page.getByRole("button", { name: "Save Changes" }).click();
+  await expect(page).toHaveURL(/\/sales(?:\?|$)/);
+  await page.goto(`/sales/${fixture!.protectedSales.PAID}/edit`);
+  await expect(page.getByLabel("Customer Name")).toHaveValue("Paid sale metadata fixture");
+  await expect(page.getByLabel("Sale Notes")).toHaveValue("Non-financial paid sale edit fixture");
   if (fixture!.evidenceEnvironment === "production") await settledScreenshot(page, info, "sale-correction-protected-paid");
   for (const status of ["CANCELLED", "WRITTEN_OFF"]) {
     await page.goto(`/sales/${fixture!.protectedSales[status]}/edit`);
@@ -242,6 +263,9 @@ test("Mobile ADMIN posts a reviewed price and schedule correction with visible h
   await mobileSaleRow.focus();
   await mobileSaleRow.press("Enter");
   await expect(page.getByRole("dialog")).toBeVisible();
+  const paymentTable = page.getByRole("dialog").locator("section").filter({ hasText: "Posted payment history" }).first().getByRole("table");
+  await expect(paymentTable).toBeVisible();
+  await expect(paymentTable.locator("tbody tr").first().locator("td").last()).toHaveClass(/whitespace-nowrap/);
   const details = page.getByRole("dialog").locator("details").filter({ hasText: "Financial correction history" });
   await details.locator("summary").click();
   const historyEntry = details.locator("article").first();

@@ -1,361 +1,117 @@
 import { Suspense } from "react";
-import { collectionDate, collectionDay, collectionDayMs } from "@/lib/collection-money";
-import { collectionOverview } from "@/lib/collection-views";
 import { connection } from "next/server";
 import Link from "next/link";
-import { getActiveSession } from "@/lib/auth-guards";
-import { inventoryStats } from "@/lib/inventory-views";
-
-import {
-  Activity,
-  Banknote,
-  CalendarDays,
-  ReceiptText,
-  Users,
-  Wallet,
-  TrendingDown,
-} from "lucide-react";
-
+import { Activity, Banknote, Boxes, CalendarDays, CircleHelp, PackageX, ReceiptText, TrendingDown, Users, Wallet } from "lucide-react";
+import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
-import { PageHeader } from "@/components/layout/page-header";
+import { getActiveSession } from "@/lib/auth-guards";
+import { collectionDay } from "@/lib/collection-money";
+import { collectionOverview } from "@/lib/collection-views";
+import { dashboardMonthRange, DASHBOARD_SALE_STATUSES } from "@/lib/dashboard-metrics";
 import { StatCard } from "@/components/dashboard/stat-card";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { MonthlyPerformanceChart, MonthlyWriteOffChart, type MonthlyPerformance } from "@/components/dashboard/monthly-performance-chart";
 
-const amountFormatter = new Intl.NumberFormat("en-LK", {
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-});
+function formatCurrency(value: Prisma.Decimal | number) {
+  const fixed = new Prisma.Decimal(value).toFixed(2);
+  const [whole, fraction] = fixed.split(".");
+  return `LKR ${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",")}.${fraction}`;
+}
 
-const dateFormatter = new Intl.DateTimeFormat("en-LK", {
-  dateStyle: "medium",
-  timeZone: "Asia/Colombo",
-});
+function formatCount(value: number | bigint) {
+  return String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
 
-const dashboardDateFormatter = new Intl.DateTimeFormat("en-LK", {
-  dateStyle: "medium",
-  timeZone: "Asia/Colombo",
-});
-
-function formatCurrency(value: number | string | { toString(): string }) {
-  return `LKR ${amountFormatter.format(Number(value))}`;
+function formatBusinessDay(value: string) {
+  const [year, month, day] = value.split("-");
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return `${Number(day)} ${months[Number(month) - 1]} ${year}`;
 }
 
 function DashboardFallback() {
-  return (
-    <div className="mx-auto w-full max-w-screen-2xl space-y-6" role="status">
-      <div className="h-24 animate-pulse rounded-2xl bg-muted" />
-
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {Array.from({ length: 4 }, (_, index) => (
-          <div
-            key={index}
-            className="h-36 animate-pulse rounded-2xl bg-muted"
-          />
-        ))}
-      </div>
-
-      <div className="h-80 animate-pulse rounded-2xl bg-muted" />
-      <span className="sr-only">Loading dashboard…</span>
-    </div>
-  );
+  return <div className="mx-auto w-full max-w-screen-2xl space-y-5" role="status" aria-label="Loading dashboard">
+    <div className="h-20 animate-pulse rounded-xl bg-muted" />
+    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">{Array.from({ length: 9 }, (_, i) => <div key={i} className="h-28 animate-pulse rounded-xl bg-muted" />)}</div>
+    <div className="h-80 animate-pulse rounded-xl bg-muted" /><span className="sr-only">Loading business performance...</span>
+  </div>;
 }
 
 export default function DashboardPage() {
-  return (
-    <Suspense fallback={<DashboardFallback />}>
-      <DashboardContent />
-    </Suspense>
-  );
+  return <Suspense fallback={<DashboardFallback />}><DashboardContent /></Suspense>;
 }
 
 async function DashboardContent() {
   await connection();
   const session = await getActiveSession();
-  const inventory = session?.user.role === "ADMIN" ? await inventoryStats() : null;
-
   const now = new Date();
-  const startOfDay = collectionDate(collectionDay(now))!;
-  const startOfTomorrow = new Date(startOfDay.valueOf() + collectionDayMs);
-  const [collectionBalances, recordedWriteOffs] = await Promise.all([
-    collectionOverview(collectionDay(now)),
-    prisma.collectionRestrictionEvent.aggregate({ where: { action: "WRITE_OFF" }, _sum: { writtenOffAmount: true } }),
-  ]);
+  const day = collectionDay(now);
+  const { firstMonth, currentMonth, months } = dashboardMonthRange(now);
 
-  const [
-    totalCustomers,
-    activeSales,
-    activeSalesTotals,
-    advances,
-    todayCollections,
-    recentCollections,
-    writtenOffSales,
-  ] = await Promise.all([
+  const [customerCount, activeSaleCount, salesTotals, productQuantity, postedTotals, lossTotals, monthly, balances, recent] = await Promise.all([
     prisma.customer.count(),
-
-    prisma.sale.count({
-      where: { status: "ACTIVE" },
-    }),
-
-    prisma.sale.aggregate({
-      where: { status: "ACTIVE" },
-      _sum: { totalAmount: true },
-    }),
-
-    prisma.sale.aggregate({
-      where: { status: "ACTIVE" },
-      _sum: { advancePayment: true },
-    }),
-
-    prisma.payment.aggregate({
-      where: {
-        status: "POSTED",
-        paymentDate: {
-          gte: startOfDay,
-          lt: startOfTomorrow,
-        },
-      },
-      _sum: { amount: true },
-    }),
-
-    prisma.payment.findMany({
-      where: { status: "POSTED" },
-      orderBy: [{ paymentDate: "desc" }, { createdAt: "desc" }, { id: "desc" }],
-      take: 8,
-      select: {
-        id: true,
-        amount: true,
-        paymentDate: true,
-        sale: {
-          select: {
-            billNumber: true,
-            customer: {
-              select: { fullName: true },
-            },
-          },
-        },
-        collectedBy: {
-          select: { fullName: true },
-        },
-      },
-    }),
-
-    prisma.sale.findMany({
-      where: {
-        status: "WRITTEN_OFF",
-      },
-      select: {
-        totalAmount: true,
-        advancePayment: true,
-        payments: {
-          where: {
-            status: "POSTED",
-          },
-          select: {
-            amount: true,
-          },
-        },
-      },
-    }),
+    prisma.sale.count({ where: { status: "ACTIVE" } }),
+    prisma.sale.aggregate({ where: { status: { in: [...DASHBOARD_SALE_STATUSES] } }, _sum: { totalAmount: true } }),
+    prisma.saleItem.aggregate({ where: { effective: true, sale: { status: { in: [...DASHBOARD_SALE_STATUSES] } } }, _sum: { quantity: true } }),
+    prisma.payment.aggregate({ where: { status: "POSTED" }, _sum: { amount: true } }),
+    prisma.collectionRestrictionEvent.aggregate({ where: { action: "WRITE_OFF", writtenOffAmount: { not: null } }, _sum: { writtenOffAmount: true } }),
+    prisma.$queryRaw<{ monthKey: string; sales: Prisma.Decimal; collections: Prisma.Decimal; writeOffs: Prisma.Decimal }[]>`
+      WITH months AS (SELECT generate_series(${firstMonth}::date - interval '11 months', ${firstMonth}::date, interval '1 month')::date AS month)
+      SELECT to_char(m.month, 'YYYY-MM') AS "monthKey",
+        coalesce((SELECT sum(s."totalAmount") FROM "Sale" s WHERE s.status IN ('ACTIVE','PAID','WRITTEN_OFF')
+          AND date_trunc('month',(s."saleDate" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Colombo') = m.month),0) AS sales,
+        coalesce((SELECT sum(p.amount) FROM "Payment" p WHERE p.status='POSTED'
+          AND date_trunc('month',(p."paymentDate" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Colombo') = m.month),0) AS collections,
+        coalesce((SELECT sum(w."writtenOffAmount") FROM "CollectionRestrictionEvent" w WHERE w.action='WRITE_OFF'
+          AND w."writtenOffAmount" IS NOT NULL
+          AND date_trunc('month',(w."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Colombo') = m.month),0) AS "writeOffs"
+      FROM months m ORDER BY m.month`,
+    collectionOverview(day),
+    prisma.payment.findMany({ where: { status: "POSTED" }, orderBy: [{ paymentDate: "desc" }, { createdAt: "desc" }, { id: "desc" }], take: 6,
+      select: { id: true, amount: true, paymentDate: true, sale: { select: { billNumber: true, customer: { select: { fullName: true } } } }, collectedBy: { select: { fullName: true } } } }),
   ]);
 
-  const postedPayments = await prisma.payment.aggregate({
-    where: {
-      status: "POSTED",
-      sale: { status: "ACTIVE" },
-    },
-    _sum: { amount: true },
+  const chartData: MonthlyPerformance[] = months.map(({ key, label }) => {
+    const row = monthly.find((item) => item.monthKey === key);
+    return { label: key === currentMonth ? `${label}*` : label, sales: Number(row?.sales ?? 0), collections: Number(row?.collections ?? 0), writeOffs: Number(row?.writeOffs ?? 0) };
   });
+  const name = session?.user.name?.trim() || session?.user.username?.trim() || "there";
+  const totalOutstanding = balances.outstanding.plus(balances.suspended);
+  const lossAmount = lossTotals._sum.writtenOffAmount ?? new Prisma.Decimal(0);
 
-  const totalSaleAmount = Number(activeSalesTotals._sum.totalAmount ?? 0);
+  const cards = [
+    { title: "Total customers", value: formatCount(customerCount), description: "Customer records", icon: <Users className="size-4" />, href: "/customers", tone: "blue" as const },
+    { title: "Active sales", value: formatCount(activeSaleCount), description: "Sales currently in progress", icon: <Activity className="size-4" />, href: "/sales?status=ACTIVE", tone: "indigo" as const },
+    { title: "Total sales amount", value: formatCurrency(salesTotals._sum.totalAmount ?? new Prisma.Decimal(0)), description: "Active, paid and written off", tooltip: "Cancelled sales are excluded.", icon: <ReceiptText className="size-4" />, href: "/reports?category=sales", tone: "violet" as const },
+    { title: "Total collections", value: formatCurrency(postedTotals._sum.amount ?? new Prisma.Decimal(0)), description: "Payments received from customers", tooltip: "Voided payments are excluded.", icon: <Banknote className="size-4" />, href: "/collections?view=payments", tone: "emerald" as const },
+    { title: "Outstanding balance", value: formatCurrency(totalOutstanding), description: "Amount remaining to collect", tooltip: "Includes balances on temporarily suspended active sales.", icon: <Wallet className="size-4" />, href: "/collections", tone: "amber" as const },
+    { title: "Products sold", value: formatCount(productQuantity._sum.quantity ?? 0), description: "Products sold across recorded sales", tooltip: "Counts effective sale lines; physical returns do not reduce this gross total.", icon: <Boxes className="size-4" />, href: "/reports?category=sales", tone: "cyan" as const },
+    { title: "Total loss amount", value: formatCurrency(lossAmount), description: "Balances formally written off", icon: <TrendingDown className="size-4" />, href: "/reports?category=receivables", tone: "rose" as const },
+    { title: "Loss product count", value: "Not tracked", description: "Loss quantities are not recorded", tooltip: "The system records write-off amounts, but not a reliable quantity of products lost.", icon: <PackageX className="size-4" />, href: "/reports?category=inventory", tone: "slate" as const },
+    { title: "Monthly collections", value: formatCurrency(balances.month ?? new Prisma.Decimal(0)), description: "Collections received so far this month", icon: <CalendarDays className="size-4" />, href: "/collections?view=payments", tone: "teal" as const },
+  ];
 
-  const totalAdvances = Number(advances._sum.advancePayment ?? 0);
+  return <div className="mx-auto w-full max-w-screen-2xl space-y-5 sm:space-y-6">
+    <section className="flex flex-wrap items-end justify-between gap-3 rounded-xl border border-border/70 bg-card px-4 py-3.5 sm:px-5" aria-label="Welcome">
+      <div className="min-w-0"><p className="text-lg font-semibold tracking-tight">Welcome back, {name} <span aria-hidden="true">👋</span></p>
+        <p className="mt-1 text-sm text-muted-foreground">Manage your sales, collections, inventory and customers in one place.</p></div>
+      <span className="inline-flex shrink-0 items-center gap-2 rounded-lg bg-muted px-2.5 py-1.5 text-xs font-medium text-muted-foreground"><CalendarDays className="size-3.5" />{formatBusinessDay(day)}</span>
+    </section>
 
-  const totalPostedPayments = Number(postedPayments._sum.amount ?? 0);
+    <section aria-label="Business performance metrics" className="grid min-w-0 gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+      {cards.map((card) => <Link key={card.title} href={card.href} className="h-full min-w-0 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><StatCard title={card.title} value={card.value} valueClassName="text-[clamp(0.85rem,1.5vw,1.35rem)]" description={card.description} descriptionTooltip={card.tooltip} icon={card.icon} tone={card.tone} /></Link>)}
+    </section>
 
-  const outstandingBalance = Math.max(
-    0,
-    totalSaleAmount - totalAdvances - totalPostedPayments,
-  );
+    <section aria-label="Business performance trends" className="grid min-w-0 gap-4 xl:grid-cols-[minmax(0,1.7fr)_minmax(18rem,1fr)]">
+      <MonthlyPerformanceChart data={chartData} />
+      <MonthlyWriteOffChart data={chartData} />
+    </section>
 
-  const totalBusinessLoss = writtenOffSales.reduce((total, sale) => {
-    const totalPaid =
-      Number(sale.advancePayment) +
-      sale.payments.reduce((sum, payment) => sum + Number(payment.amount), 0);
-
-    const loss = Math.max(0, Number(sale.totalAmount) - totalPaid);
-
-    return total + loss;
-  }, 0);
-
-  return (
-    <div className="mx-auto w-full max-w-screen-2xl space-y-7">
-      <PageHeader
-        eyebrow="OVERVIEW"
-        title="Dashboard"
-        description="A snapshot of your current business performance."
-        actions={
-          <div className="inline-flex h-10 items-center gap-2 rounded-xl border border-border/70 bg-card px-3 text-sm font-medium text-muted-foreground shadow-sm">
-            <CalendarDays className="size-4" />
-            <span>{dashboardDateFormatter.format(now)}</span>
-          </div>
-        }
-      />
-
-      {/* Business overview */}
-      <section aria-label="Business overview" className="space-y-4">
-        <div className="grid min-w-0 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          <StatCard
-            title="Total Customers"
-            value={totalCustomers.toLocaleString("en-LK")}
-            description="Registered customer accounts"
-            icon={<Users className="size-5" />}
-            tone="blue"
-          />
-
-          <StatCard
-            title="Active Sales"
-            value={activeSales.toLocaleString("en-LK")}
-            description="Sales with an active balance"
-            icon={<Activity className="size-5" />}
-            tone="violet"
-          />
-
-          <StatCard
-            title="Today's Collections"
-            value={formatCurrency(todayCollections._sum.amount ?? 0)}
-            description="Posted payments received today"
-            icon={<Banknote className="size-5" />}
-            tone="emerald"
-          />
-
-          <StatCard
-            title="Outstanding Balance"
-            value={formatCurrency(outstandingBalance)}
-            description="Remaining debt on active sales, including suspensions"
-            icon={<Wallet className="size-5" />}
-            tone="amber"
-            className="border-amber-500/20"
-          />
-
-          <StatCard
-            title="Total Business Loss"
-            value={formatCurrency(totalBusinessLoss)}
-            description="Uncollected balance from written-off sales, including legacy balances"
-            icon={<TrendingDown className="size-5" />}
-            tone="rose"
-          />
-        </div>
-        <dl className="flex flex-wrap gap-x-6 gap-y-2 text-xs text-muted-foreground">
-          <div><dt>Collectible outstanding</dt><dd className="font-medium tabular-nums text-foreground">{formatCurrency(collectionBalances.outstanding)}</dd></div>
-          <div><dt>Suspended outstanding debt</dt><dd className="font-medium tabular-nums text-foreground">{formatCurrency(collectionBalances.suspended)}</dd></div>
-          <div><dt>Recorded write-offs</dt><dd className="font-medium tabular-nums text-foreground">{formatCurrency(recordedWriteOffs._sum.writtenOffAmount ?? 0)}</dd></div>
-        </dl>
-      </section>
-
-      {inventory && <div className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-lg border bg-card px-3.5 py-2.5 text-sm">
-        <Link className="font-medium text-primary hover:underline" href="/products?status=active">{inventory.products.toLocaleString()} active products</Link>
-        <Link className="font-medium text-primary hover:underline" href="/products?stock=low">{inventory.low.toLocaleString()} low-stock items</Link>
-        <Link className="font-medium text-primary hover:underline" href="/products?stock=out">{inventory.out.toLocaleString()} out-of-stock items</Link>
-      </div>}
-      {/* Recent collections */}
-      <Card className="gap-0 overflow-hidden border-border/70 bg-card py-0 shadow-sm">
-        <CardHeader className="flex flex-row items-center justify-between gap-3 border-b border-border/70 px-5 py-4 sm:px-6">
-          <div className="flex min-w-0 items-center gap-3">
-            <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
-              <ReceiptText className="size-5" />
-            </div>
-
-            <div className="min-w-0 space-y-1">
-              <CardTitle className="text-sm font-semibold sm:text-base">
-                Recent Collections
-              </CardTitle>
-              <p className="text-xs text-muted-foreground sm:text-sm">
-                Latest posted customer payments
-              </p>
-            </div>
-          </div>
-
-          <div className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-muted px-3 py-1.5 text-xs font-medium text-muted-foreground">
-            <span className="size-1.5 rounded-full bg-emerald-500" />
-            Latest {recentCollections.length}
-          </div>
-        </CardHeader>
-
-        <CardContent className="p-0">
-          {recentCollections.length === 0 ? (
-            <div className="flex min-h-64 flex-col items-center justify-center px-5 py-12 text-center">
-              <div className="mb-4 flex size-14 items-center justify-center rounded-2xl bg-muted">
-                <Banknote className="size-6 text-muted-foreground" />
-              </div>
-
-              <p className="text-sm font-semibold">No collections yet</p>
-
-              <p className="mt-1 max-w-xs text-sm leading-6 text-muted-foreground">
-                Posted customer payments will appear here when collections are
-                recorded.
-              </p>
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[760px] text-left">
-                <thead>
-                  <tr className="border-b border-border/70 bg-muted/30 text-muted-foreground">
-                    <th>
-                      Customer
-                    </th>
-                    <th>Bill number</th>
-                    <th>Collected by</th>
-                    <th>Payment date</th>
-                    <th className="text-right">
-                      Amount
-                    </th>
-                  </tr>
-                </thead>
-
-                <tbody>
-                  {recentCollections.map((payment) => (
-                    <tr
-                      key={payment.id}
-                      className="border-b border-border/60 transition-colors last:border-0 hover:bg-muted/30"
-                    >
-                      <td>
-                        <div className="flex items-center gap-3">
-                          <div className="flex size-8 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[11px] font-semibold text-primary">
-                            {payment.sale.customer.fullName
-                              .trim()
-                              .slice(0, 2)
-                              .toUpperCase()}
-                          </div>
-
-                          <span className="font-medium text-foreground">
-                            {payment.sale.customer.fullName}
-                          </span>
-                        </div>
-                      </td>
-
-                      <td className="whitespace-nowrap font-medium text-muted-foreground">
-                        {payment.sale.billNumber}
-                      </td>
-
-                      <td className="whitespace-nowrap text-muted-foreground">
-                        {payment.collectedBy.fullName}
-                      </td>
-
-                      <td className="whitespace-nowrap text-muted-foreground">
-                        {dateFormatter.format(payment.paymentDate)}
-                      </td>
-
-                      <td className="whitespace-nowrap text-right font-semibold tabular-nums text-foreground">
-                        {formatCurrency(payment.amount)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </CardContent>
-      </Card>
-    </div>
-  );
+    <Card className="gap-0 overflow-hidden border-border/70 py-0 shadow-sm">
+      <CardHeader className="border-b border-border/70 px-4 py-3.5 sm:px-5"><CardTitle className="text-sm">Recent collections</CardTitle><CardDescription>Latest posted payments</CardDescription></CardHeader>
+      {recent.length ? <CardContent className="divide-y divide-border/60 p-0">{recent.map((payment) => <div key={payment.id} className="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-3 sm:px-5">
+        <div className="min-w-0"><p className="truncate text-sm font-medium">{payment.sale.customer.fullName}</p><p className="text-xs text-muted-foreground">Bill {payment.sale.billNumber} · {payment.collectedBy.fullName} · {formatBusinessDay(collectionDay(payment.paymentDate))}</p></div><span className="shrink-0 text-sm font-semibold tabular-nums">{formatCurrency(payment.amount)}</span>
+      </div>)}</CardContent> : <CardContent className="px-4 py-10 text-center text-sm text-muted-foreground">No posted collections yet.</CardContent>}
+    </Card>
+    <p className="flex items-center gap-1.5 text-xs text-muted-foreground"><CircleHelp className="size-3.5" />Products sold is a gross count; physical returns are not deducted.</p>
+  </div>;
 }

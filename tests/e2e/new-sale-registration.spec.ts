@@ -46,6 +46,37 @@ async function verifyCustomer(page: Page, bill: string, info: TestInfo) {
   }
 }
 
+test("opens a matched customer's latest bill read-only in the record check dialog", async ({ page }) => {
+  test.skip(!process.env.SALE_REGISTRATION_E2E, "Requires the isolated New Sale registration fixture.");
+  await page.goto("/login");
+  await page.getByText("Admin", { exact: true }).click();
+  await page.getByLabel("Username", { exact: true }).fill(process.env.RETURNS_E2E_ADMIN!);
+  await page.getByLabel("Password", { exact: true }).fill(process.env.RETURNS_E2E_PASSWORD!);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page).not.toHaveURL(/\/login/);
+  await page.goto("/sales/new");
+  for (const [id, value] of Object.entries({
+    billNumber: "9193",
+    fullName: "Registration Browser 9191",
+    address: "Synthetic address",
+    nic: "420000009191",
+    mobile: "0710009191",
+  })) await page.locator(`#${id}`).fill(value);
+  await page.getByRole("button", { name: "Check Record", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Check Customer Records" });
+  await expect(dialog).toBeVisible();
+  const latestBill = dialog.getByRole("button", { name: "9191", exact: true });
+  await expect(latestBill).toBeVisible();
+  await latestBill.click();
+  await expect(dialog.getByRole("region", { name: "Details for bill 9191" })).toBeVisible();
+  await expect(dialog.getByRole("heading", { name: "Bill 9191", exact: true })).toBeVisible();
+  await dialog.getByRole("button", { name: "Close bill details", exact: true }).click();
+  await expect(dialog.getByRole("heading", { name: "Bill 9191", exact: true })).toHaveCount(0);
+  await expect(page).toHaveURL(/\/sales\/new$/);
+  await dialog.getByRole("button", { name: "Back to Form", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+});
+
 test("shows a Driver suggestion, a deliberate override and already assigned state", async ({ page }, info) => {
   test.skip(!process.env.SALE_DRIVER_E2E || info.project.name !== "desktop", "Requires disposable Driver fixtures.");
   await page.goto("/login");
@@ -125,8 +156,11 @@ test("registers with an explicitly selected active salesman", async ({ page }, i
     await page.getByRole("button", { name: "Change Customer" }).click();
     await expect(page.locator("#fullName")).toHaveValue("");
     await page.locator("#fullName").fill("Registration Browser");
-    const liveSuggestion = page.getByRole("button", { name: /Registration Browser 9191 \| NIC ending 9191/ });
+    const liveSuggestion = page.getByRole("button").filter({ hasText: "Registration Browser 9191" });
     await expect(liveSuggestion).toBeVisible();
+    await expect(liveSuggestion).toContainText("NIC: 420000009191");
+    await expect(liveSuggestion).toContainText("Mobile: 0710009191");
+    await expect(liveSuggestion).toContainText("Bills: 9191");
     await liveSuggestion.press("Enter");
     await expect(page.locator("#fullName")).toHaveValue("Registration Browser 9191");
     await expect(page.locator("#billNumber")).toHaveValue("");

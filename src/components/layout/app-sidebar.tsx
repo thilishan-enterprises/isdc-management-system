@@ -47,23 +47,19 @@ export function AppSidebar({ role, username }: AppSidebarProps) {
     <Sidebar collapsible="icon" variant="sidebar">
       {/* Brand */}
       <SidebarHeader className="h-18 shrink-0 justify-center border-b border-border px-4 py-3 group-data-[collapsible=icon]:px-2.5">
-        <div className="flex min-w-0 items-center gap-3 group-data-[collapsible=icon]:justify-center">
-          {/* <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-sm shadow-primary/20">
-            <span className="text-sm font-bold tracking-tight">IM</span>
-          </div> */}
-
+        <div className="flex min-w-0 items-center gap-3 transition-[gap] duration-200 ease-out motion-reduce:transition-none group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0">
           <div className="relative size-10 shrink-0">
             <Image
               src="/images/logo.jpeg"
               alt="ISDC Manager Logo"
               fill
               sizes="40px"
-              className="object-contain "
+              className="object-contain"
               priority
             />
           </div>
 
-          <div className="grid min-w-0 flex-1 group-data-[collapsible=icon]:hidden">
+          <div className="grid min-w-0 max-w-48 flex-1 overflow-hidden transition-[max-width,opacity] duration-200 ease-out motion-reduce:transition-none group-data-[collapsible=icon]:max-w-0 group-data-[collapsible=icon]:opacity-0">
             <span className="truncate text-[14px] font-semibold tracking-tight text-sidebar-foreground">
               ISDC Manager
             </span>
@@ -75,7 +71,7 @@ export function AppSidebar({ role, username }: AppSidebarProps) {
       </SidebarHeader>
 
       {/* Navigation */}
-      <SidebarContent className="gap-1 px-3 py-4 group-data-[collapsible=icon]:px-2.5">
+      <SidebarContent className="gap-1 px-3 py-3.5 group-data-[collapsible=icon]:px-2.5">
         {groups.map((group) => {
           const groupTitle = group.title?.trim();
 
@@ -85,7 +81,7 @@ export function AppSidebar({ role, username }: AppSidebarProps) {
               className="px-0 py-1"
             >
               {groupTitle && (
-                <SidebarGroupLabel className="h-8 px-3 text-[10px] font-semibold uppercase tracking-[0.13em] text-muted-foreground/75 group-data-[collapsible=icon]:opacity-0">
+                <SidebarGroupLabel className="h-7 overflow-hidden px-3 text-[10px] font-semibold uppercase tracking-[0.13em] text-muted-foreground/75 transition-[height,opacity] duration-150 ease-out motion-reduce:transition-none group-data-[collapsible=icon]:h-0 group-data-[collapsible=icon]:px-0 group-data-[collapsible=icon]:opacity-0">
                   {groupTitle}
                 </SidebarGroupLabel>
               )}
@@ -122,20 +118,25 @@ export function AppSidebar({ role, username }: AppSidebarProps) {
                         <SidebarMenuButton
                           render={<UnsavedChangesLink href={item.href} prefetch={item.href === "/users" ? false : undefined} />}
                           isActive={isActive}
+                          aria-label={item.title}
+                          aria-current={isActive ? "page" : undefined}
                           tooltip={item.title}
                           className="
-                          h-10 rounded-xl px-3
+                          relative h-10 rounded-lg px-3
                           text-[13px] font-medium
                           text-sidebar-foreground/80
-                          transition-all duration-200
-                          hover:bg-sidebar-accent/70
+                          transition-[background-color,color,transform] duration-150 ease-out motion-reduce:transition-none
+                          before:pointer-events-none before:absolute before:inset-y-2 before:left-0 before:w-0.5 before:rounded-full before:bg-primary before:opacity-0 before:transition-opacity before:duration-150 motion-reduce:before:transition-none
+                          hover:translate-x-0.5 hover:bg-sidebar-accent/75
                           hover:text-sidebar-accent-foreground
                           data-[active=true]:bg-primary/10
                           data-[active=true]:font-semibold
                           data-[active=true]:text-primary
-                          data-[active=true]:shadow-none
+                          data-[active=true]:before:opacity-100 data-[active=true]:hover:translate-x-0
+                          group-data-[collapsible=icon]:hover:translate-x-0
                           [&>svg]:size-[18px]
                           [&>svg]:shrink-0
+                          [&>svg]:transition-colors [&>svg]:duration-150 motion-reduce:[&>svg]:transition-none
                         "
                         >
                           <Icon aria-hidden="true" />
@@ -153,12 +154,12 @@ export function AppSidebar({ role, username }: AppSidebarProps) {
 
       {/* User profile */}
       <SidebarFooter className="border-t border-sidebar-border/70 p-3">
-        <div className="flex min-w-0 items-center gap-3 rounded-xl px-2 py-2 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:p-0">
+        <div className="flex min-w-0 items-center gap-3 rounded-xl px-2 py-2 transition-[gap] duration-200 ease-out motion-reduce:transition-none group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0 group-data-[collapsible=icon]:p-0">
           <div className="flex size-9 shrink-0 items-center justify-center rounded-full border border-sidebar-border bg-sidebar-accent text-[11px] font-semibold text-sidebar-foreground">
             {initials}
           </div>
 
-          <div className="grid min-w-0 flex-1 group-data-[collapsible=icon]:hidden">
+          <div className="grid min-w-0 max-w-40 flex-1 overflow-hidden transition-[max-width,opacity] duration-200 ease-out motion-reduce:transition-none group-data-[collapsible=icon]:max-w-0 group-data-[collapsible=icon]:opacity-0">
             <span className="truncate text-[13px] font-semibold text-sidebar-foreground">
               {username}
             </span>

@@ -8,6 +8,7 @@ import { AppInput } from "./app-input";
 export type AppSearchOption = {
   value: string;
   label: string;
+  description?: string;
   disabled?: boolean;
   createOption?: boolean;
 };
@@ -187,7 +188,10 @@ export function AppSearchSelect({
                   disabled={option.disabled}
                   className="flex cursor-default items-center justify-between gap-2 rounded-md px-2 py-2 text-sm data-highlighted:bg-accent data-disabled:opacity-45"
                 >
-                  <span className="wrap-anywhere">{option.label}</span>
+                  <span className="min-w-0 wrap-anywhere">
+                    <span className="block">{option.label}</span>
+                    {option.description && <span className="mt-0.5 block text-[11px] leading-4 text-muted-foreground">{option.description}</span>}
+                  </span>
                   <Combobox.ItemIndicator>
                     <Check className="size-4" />
                   </Combobox.ItemIndicator>

@@ -21,6 +21,7 @@ import {
   SALES_DIRECTORY_COLUMN_ORDER,
   buildSalesDirectoryUrl,
   type SalesOptionalColumn,
+  type SalesSearchMode,
   type SalesSort,
   type SalesStatusFilter,
 } from "../_lib/sales-directory";
@@ -63,6 +64,7 @@ export type SalesDirectoryRow = {
 
 type DirectoryParams = {
   q: string;
+  searchMode: SalesSearchMode;
   status: SalesStatusFilter;
   salesman: string;
   area: string;

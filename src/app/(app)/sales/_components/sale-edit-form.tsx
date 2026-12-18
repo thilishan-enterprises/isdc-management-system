@@ -13,6 +13,7 @@ import { useFormDirtyState, useUnsavedChanges } from "@/hooks/use-unsaved-change
 import { useUnsavedChangesGuard } from "@/components/common/unsaved-changes-guard";
 import { notify } from "@/lib/notify";
 import { Button } from "@/components/ui/button";
+import { ConfirmationDialog } from "@/components/common/confirmation-dialog";
 import {
   Card,
   CardContent,
@@ -29,13 +30,15 @@ import { searchSaleCatalogue } from "../catalogue-actions";
 type SaleEditDetails = {
   id: string;
   billNumber: string;
-  saleDate: string;
   status: string;
   updatedAt: string;
+  saleDate: string;
   notes: string;
   salesEmployeeId: string;
   salesEmployee: { fullName: string; isActive: boolean } | null;
   customerSnapshotAvailable: boolean;
+  customerId: string | null;
+  customerUpdatedAt: string;
   customer: {
     fullName: string;
     nic: string;
@@ -58,19 +61,7 @@ type SaleEditDetails = {
     unitPrice: string;
     lineTotal: string;
   }>;
-  installments: Array<{
-    id: string;
-    installmentNumber: number;
-    dueDate: string;
-    scheduledAmount: string;
-  }>;
-  payments: Array<{
-    id: string;
-    paymentDate: string;
-    amount: string;
-    status: string;
-    collectedBy: string;
-  }>;
+  installments: Array<{ id: string; installmentNumber: number; dueDate: string; scheduledAmount: string }>;
 };
 
 type EditableValues = {
@@ -79,6 +70,11 @@ type EditableValues = {
   guarantorDetails: string;
   notes: string;
   salesEmployeeId: string;
+  customerFullName: string;
+  customerNic: string;
+  customerMobile: string;
+  customerAdditionalMobile: string;
+  customerAddress: string;
 };
 type SaleCorrectionDraft = {
   saleId: string;
@@ -122,12 +118,7 @@ function formatLKR(value: string) {
 }
 
 function formatDate(value: string) {
-  return new Intl.DateTimeFormat("en-LK", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    timeZone: "Asia/Colombo",
-  }).format(new Date(value));
+  return new Intl.DateTimeFormat("en-LK", { day: "2-digit", month: "short", year: "numeric", timeZone: "Asia/Colombo" }).format(new Date(value));
 }
 
 function ReadOnlyField({ label, value }: { label: string; value: string }) {
@@ -158,12 +149,19 @@ export function SaleEditForm({
       guarantorDetails: sale.customer.guarantorDetails ?? "",
       notes: sale.notes,
       salesEmployeeId: sale.salesEmployeeId,
+      customerFullName: sale.customer.fullName,
+      customerNic: sale.customer.nic,
+      customerMobile: sale.customer.mobile,
+      customerAdditionalMobile: sale.customer.additionalMobile ?? "",
+      customerAddress: sale.customer.address,
     }),
-    [sale.billNumber, sale.customer.area, sale.customer.guarantorDetails, sale.notes, sale.salesEmployeeId],
+    [sale.billNumber, sale.customer.fullName, sale.customer.nic, sale.customer.mobile, sale.customer.additionalMobile, sale.customer.address, sale.customer.area, sale.customer.guarantorDetails, sale.notes, sale.salesEmployeeId],
   );
   const [values, setValues] = useState(initialValues);
   const [adminPassword, setAdminPassword] = useState("");
   const [metadataCorrectionReason, setMetadataCorrectionReason] = useState("");
+  const [customerProfileChoice, setCustomerProfileChoice] = useState<"sale-only" | "profile">("sale-only");
+  const [confirmCustomerProfileUpdate, setConfirmCustomerProfileUpdate] = useState(false);
   const [saved, setSaved] = useState(false);
   const [nextDestination, setNextDestination] = useState<string | null>(null);
   const [correctionPrices, setCorrectionPrices] = useState(() => Object.fromEntries(sale.items.map((item) => [item.id, item.unitPrice])));
@@ -196,6 +194,8 @@ export function SaleEditForm({
     removedCorrectionItems.size > 0 || addedCorrectionLines.length > 0;
   const dirty = metadataDirty || correctionDirty;
   const metadataCorrectionRequired = hasSaleMetadataCorrection(initialValues, values);
+  const customerPersonalDetailsChanged = values.customerFullName !== initialValues.customerFullName || values.customerNic !== initialValues.customerNic ||
+    values.customerMobile !== initialValues.customerMobile || values.customerAdditionalMobile !== initialValues.customerAdditionalMobile || values.customerAddress !== initialValues.customerAddress;
   const salespersonOptions = useMemo(() => {
     const options = employees.map((employee) => ({
       value: employee.id,
@@ -230,6 +230,10 @@ export function SaleEditForm({
 
   function save() {
     if (pending) return;
+    if (customerProfileChoice === "profile" && customerPersonalDetailsChanged && sale.customerId && !confirmCustomerProfileUpdate) {
+      setConfirmCustomerProfileUpdate(true);
+      return;
+    }
     if (values.notes.trim().length > MAX_SALE_NOTES_LENGTH) {
       notify.error("Notes are too long", {
         description: `Use ${MAX_SALE_NOTES_LENGTH.toLocaleString()} characters or fewer.`,
@@ -256,8 +260,15 @@ export function SaleEditForm({
           guarantorDetails: values.guarantorDetails,
           notes: values.notes,
           salesEmployeeId: values.salesEmployeeId,
+          ...(values.customerFullName !== sale.customer.fullName ? { customerFullName: values.customerFullName } : {}),
+          ...(values.customerNic !== sale.customer.nic ? { customerNic: values.customerNic } : {}),
+          ...(values.customerMobile !== sale.customer.mobile ? { customerMobile: values.customerMobile } : {}),
+          ...(values.customerAdditionalMobile !== (sale.customer.additionalMobile ?? "") ? { customerAdditionalMobile: values.customerAdditionalMobile } : {}),
+          ...(values.customerAddress !== sale.customer.address ? { customerAddress: values.customerAddress } : {}),
           correctionReason: metadataCorrectionReason,
           originalUpdatedAt: sale.updatedAt,
+          customerProfileChoice: customerProfileChoice === "profile" && customerPersonalDetailsChanged && sale.customerId ? "profile" : "sale-only",
+          expectedCustomerUpdatedAt: sale.customerUpdatedAt,
           adminPassword: role === "STAFF" ? adminPassword : undefined,
         });
         if (!result.success) {
@@ -275,6 +286,7 @@ export function SaleEditForm({
           description: `Bill ${values.billNumber} was updated.`,
         });
         setSaved(true);
+        setConfirmCustomerProfileUpdate(false);
         setNextDestination(returnTo);
       } catch {
         notify.error("Unable to update sale", {
@@ -336,7 +348,7 @@ export function SaleEditForm({
           </p>
           <h1 className="mt-1 text-2xl font-bold tracking-tight">Edit Sale</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Update notes or salesperson assignment for bill {sale.billNumber}.
+            Update sale-time customer details and descriptive information for bill {sale.billNumber}.
           </p>
         </div>
         <Button type="button" variant="outline" onClick={() => requestNavigation(() => router.push(returnTo))}>
@@ -344,59 +356,6 @@ export function SaleEditForm({
           Back to Sales
         </Button>
       </div>
-
-      <Card size="sm">
-        <CardHeader className="border-b">
-          <CardTitle>Sale summary</CardTitle>
-          <CardDescription>Financial and customer details are read-only.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <dl className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <ReadOnlyField label="Bill Number" value={sale.billNumber} />
-            <ReadOnlyField label="Sale Date" value={formatDate(sale.saleDate)} />
-            <ReadOnlyField label="Status" value={sale.status.replaceAll("_", " ")} />
-            <ReadOnlyField label="Customer" value={sale.customer.fullName} />
-            <ReadOnlyField label="NIC" value={sale.customer.nic} />
-            <ReadOnlyField label="Primary Mobile" value={sale.customer.mobile} />
-            <ReadOnlyField label="Additional Mobile" value={sale.customer.additionalMobile ?? "—"} />
-            <ReadOnlyField label="Collection Area" value={sale.customer.area ?? "—"} />
-            <ReadOnlyField label="Current Salesperson" value={sale.salesEmployee?.fullName ?? "Unassigned"} />
-            <div className="sm:col-span-2 lg:col-span-4">
-              <ReadOnlyField label="Address" value={sale.customer.address} />
-            </div>
-            <ReadOnlyField label="Sale Total" value={formatLKR(sale.totalAmount)} />
-            <ReadOnlyField label="Advance" value={formatLKR(sale.advancePayment)} />
-            <ReadOnlyField label="Outstanding Balance" value={formatLKR(sale.outstandingAmount)} />
-            <ReadOnlyField label="Installments" value={sale.installments.length.toLocaleString("en-LK")} />
-          </dl>
-        </CardContent>
-      </Card>
-
-      <div className="grid gap-4 xl:grid-cols-2">
-        <Card size="sm">
-          <CardHeader className="border-b"><CardTitle>Products</CardTitle></CardHeader>
-          <CardContent className="overflow-x-auto px-0">
-            <table className="w-full text-left">
-              <thead className="border-b bg-muted/40 text-muted-foreground"><tr><th>Product</th><th>Brand</th><th className="text-right">Qty</th><th className="text-right">Unit Price</th><th className="text-right">Total</th></tr></thead>
-              <tbody>{sale.items.map((item) => <tr key={item.id} className="border-b last:border-0"><td className="font-medium">{item.productName}</td><td>{item.brandName ?? "—"}</td><td className="text-right tabular-nums">{item.quantity}</td><td className="text-right tabular-nums">{formatLKR(item.unitPrice)}</td><td className="text-right font-medium tabular-nums">{formatLKR(item.lineTotal)}</td></tr>)}</tbody>
-            </table>
-          </CardContent>
-        </Card>
-
-        <Card size="sm">
-          <CardHeader className="border-b"><CardTitle>Payment history</CardTitle></CardHeader>
-          <CardContent className="overflow-x-auto px-0">
-            {sale.payments.length ? <table className="w-full text-left"><thead className="border-b bg-muted/40 text-muted-foreground"><tr><th>Date</th><th>Collected By</th><th>Status</th><th className="text-right">Amount</th></tr></thead><tbody>{sale.payments.map((payment) => <tr key={payment.id} className="border-b last:border-0"><td className="whitespace-nowrap">{formatDate(payment.paymentDate)}</td><td>{payment.collectedBy}</td><td>{payment.status}</td><td className="text-right font-medium tabular-nums">{formatLKR(payment.amount)}</td></tr>)}</tbody></table> : <p className="px-3 py-4 text-sm text-muted-foreground">No payment history.</p>}
-          </CardContent>
-        </Card>
-      </div>
-
-      <Card size="sm">
-        <CardHeader className="border-b"><CardTitle>Installment schedule</CardTitle></CardHeader>
-        <CardContent className="max-h-72 overflow-auto px-0">
-          {sale.installments.length ? <table className="w-full text-left"><thead className="sticky top-0 border-b bg-card text-muted-foreground"><tr><th>Installment</th><th>Due Date</th><th className="text-right">Scheduled Amount</th></tr></thead><tbody>{sale.installments.map((installment) => <tr key={installment.id} className="border-b last:border-0"><td className="tabular-nums">#{installment.installmentNumber}</td><td>{formatDate(installment.dueDate)}</td><td className="text-right font-medium tabular-nums">{formatLKR(installment.scheduledAmount)}</td></tr>)}</tbody></table> : <p className="px-3 py-4 text-sm text-muted-foreground">No installment schedule.</p>}
-        </CardContent>
-      </Card>
 
       {role === "ADMIN" && sale.status === "ACTIVE" && <Card size="sm">
         <CardHeader className="border-b">
@@ -498,20 +457,42 @@ export function SaleEditForm({
 
       <Card size="sm">
         <CardHeader className="border-b">
-          <CardTitle>Editable information</CardTitle>
-          <CardDescription>Correct the bill and sale-time details with a reason. Guarantor and area edits do not change the linked customer profile. Salesperson changes preserve existing commission evidence.</CardDescription>
+          <CardTitle>Sale and customer details</CardTitle>
+          <CardDescription>Update this sale&apos;s saved details. Financial corrections use the audited workflow above.</CardDescription>
         </CardHeader>
-        <CardContent className="grid gap-4 lg:grid-cols-2">
-          <FormField label="Bill Number" htmlFor="saleBillNumber" required description="Enter the four-digit bill number. Duplicate numbers are rejected.">
-            <AppInput id="saleBillNumber" inputMode="numeric" maxLength={4} value={values.billNumber} disabled={pending} onChange={(event) => setValues((current) => ({ ...current, billNumber: event.target.value.replace(/\D/g, "").slice(0, 4) }))} />
+        <CardContent className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <FormField label="Customer Name" htmlFor="saleCustomerFullName" required>
+            <AppInput id="saleCustomerFullName" maxLength={150} value={values.customerFullName} disabled={pending} onChange={(event) => setValues((current) => ({ ...current, customerFullName: event.target.value }))} />
+          </FormField>
+          <FormField label="NIC" htmlFor="saleCustomerNic" required>
+            <AppInput id="saleCustomerNic" inputMode="numeric" maxLength={12} value={values.customerNic} disabled={pending} onChange={(event) => setValues((current) => ({ ...current, customerNic: event.target.value.replace(/\D/g, "").slice(0, 12) }))} />
+          </FormField>
+          <FormField label="Primary Mobile" htmlFor="saleCustomerMobile" required>
+            <AppInput id="saleCustomerMobile" type="tel" inputMode="numeric" maxLength={10} value={values.customerMobile} disabled={pending} onChange={(event) => setValues((current) => ({ ...current, customerMobile: event.target.value.replace(/\D/g, "").slice(0, 10) }))} />
+          </FormField>
+          <FormField label="Additional Mobile" htmlFor="saleCustomerAdditionalMobile">
+            <AppInput id="saleCustomerAdditionalMobile" type="tel" inputMode="numeric" maxLength={15} value={values.customerAdditionalMobile} disabled={pending} onChange={(event) => setValues((current) => ({ ...current, customerAdditionalMobile: event.target.value.replace(/\D/g, "").slice(0, 15) }))} />
+          </FormField>
+          <FormField label="Address" htmlFor="saleCustomerAddress">
+            <AppTextarea id="saleCustomerAddress" maxLength={1000} value={values.customerAddress} disabled={pending} onChange={(event) => setValues((current) => ({ ...current, customerAddress: event.target.value }))} />
+          </FormField>
+          <FormField label="Bill Number" htmlFor="saleBillNumber" required description={sale.status === "PAID" ? "Paid sales keep their historical bill number." : "Enter a unique four-digit bill number."}>
+            <AppInput id="saleBillNumber" inputMode="numeric" maxLength={4} value={values.billNumber} disabled={pending || sale.status === "PAID"} onChange={(event) => setValues((current) => ({ ...current, billNumber: event.target.value.replace(/\D/g, "").slice(0, 4) }))} />
           </FormField>
           <div className="min-w-0 space-y-1.5">
-            <CollectionAreaSelect id="saleCollectionArea" value={values.collectionArea} onChange={(collectionArea) => setValues((current) => ({ ...current, collectionArea }))} disabled={pending || !sale.customerSnapshotAvailable} />
-            <p className="text-[11px] leading-4 text-muted-foreground">{sale.customerSnapshotAvailable ? "This updates the sale-time area only." : "This sale has no customer snapshot; area editing is unavailable to protect current customer data."}</p>
+            <CollectionAreaSelect id="saleCollectionArea" value={values.collectionArea} onChange={(collectionArea) => setValues((current) => ({ ...current, collectionArea }))} disabled={pending} />
           </div>
-          <FormField label="Guarantor Information" htmlFor="saleGuarantorDetails" description={sale.customerSnapshotAvailable ? "This updates the sale-time guarantor details only." : "This sale has no customer snapshot; guarantor editing is unavailable to protect current customer data."}>
-            <AppTextarea id="saleGuarantorDetails" maxLength={2000} value={values.guarantorDetails} disabled={pending || !sale.customerSnapshotAvailable} onChange={(event) => setValues((current) => ({ ...current, guarantorDetails: event.target.value }))} />
+          <FormField label="Guarantor Information" htmlFor="saleGuarantorDetails">
+            <AppTextarea id="saleGuarantorDetails" maxLength={2000} value={values.guarantorDetails} disabled={pending} onChange={(event) => setValues((current) => ({ ...current, guarantorDetails: event.target.value }))} />
           </FormField>
+          {sale.customerId && customerPersonalDetailsChanged && <fieldset className="rounded-lg border border-border/70 p-3 sm:col-span-2 lg:col-span-3">
+            <legend className="px-1 text-sm font-medium">Customer profile</legend>
+            <p className="mb-3 text-xs text-muted-foreground">Choose whether these personal detail changes also update the linked customer record. Other sale snapshots stay unchanged.</p>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <label className="flex cursor-pointer items-start gap-2 rounded-md border p-2.5 text-sm"><input type="radio" name="customerProfileChoice" value="sale-only" checked={customerProfileChoice === "sale-only"} disabled={pending} onChange={() => setCustomerProfileChoice("sale-only")} className="mt-0.5 accent-primary" /><span><span className="block font-medium">This sale only</span><span className="text-xs text-muted-foreground">Keep the linked customer profile unchanged.</span></span></label>
+              <label className="flex cursor-pointer items-start gap-2 rounded-md border p-2.5 text-sm"><input type="radio" name="customerProfileChoice" value="profile" checked={customerProfileChoice === "profile"} disabled={pending} onChange={() => setCustomerProfileChoice("profile")} className="mt-0.5 accent-primary" /><span><span className="block font-medium">Update customer profile too</span><span className="text-xs text-muted-foreground">Update this sale and its linked customer record.</span></span></label>
+            </div>
+          </fieldset>}
           {metadataCorrectionRequired && <FormField label="Metadata Correction Reason" htmlFor="saleMetadataCorrectionReason" required description="This reason is stored with the before-and-after audit evidence.">
             <AppTextarea id="saleMetadataCorrectionReason" minLength={5} maxLength={MAX_SALE_METADATA_CORRECTION_REASON_LENGTH} value={metadataCorrectionReason} disabled={pending} onChange={(event) => setMetadataCorrectionReason(event.target.value)} />
           </FormField>}
@@ -523,7 +504,7 @@ export function SaleEditForm({
               options={salespersonOptions}
               disabled
             />
-            <p className="text-xs text-muted-foreground">Changing salesperson requires commission entitlement reconciliation in a financial correction.</p>
+            <p className="text-xs text-muted-foreground">Salesperson attribution is available through the audited financial correction workflow for active sales.</p>
           </div>
           <div className="space-y-1.5 lg:row-span-2">
             <div className="flex items-center justify-between gap-2"><label className="text-sm font-medium" htmlFor="saleNotes">Sale Notes</label><span className="text-xs text-muted-foreground">{values.notes.trim().length}/{MAX_SALE_NOTES_LENGTH}</span></div>
@@ -536,6 +517,7 @@ export function SaleEditForm({
           <Button type="button" disabled={pending} onClick={save}><Save className="size-4" />{pending ? "Saving..." : "Save Changes"}</Button>
         </div>
       </Card>
+      <ConfirmationDialog open={confirmCustomerProfileUpdate} title="Update the customer profile?" description="This will update the linked customer record and this sale. Other historical sale snapshots will stay unchanged." confirmLabel="Update profile and sale" cancelLabel="Keep sale only" pending={pending} tone="neutral" compact onConfirm={save} onCancel={() => { setConfirmCustomerProfileUpdate(false); setCustomerProfileChoice("sale-only"); }} />
     </div>
   );
 }

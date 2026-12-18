@@ -55,23 +55,28 @@ async function EditSaleContent({ params, searchParams }: EditSalePageProps) {
         totalAmount: true,
         advancePayment: true,
         status: true,
+        customerId: true,
         notes: true,
         salesEmployeeId: true,
         salesEmployee: { select: { fullName: true, isActive: true } },
         updatedAt: true,
         customer: {
           select: {
+            id: true,
             fullName: true,
             nic: true,
             mobile: true,
             additionalMobile: true,
             address: true,
+            updatedAt: true,
             area: true,
             guarantorDetails: true,
           },
         },
         customerSnapshot: {
           select: {
+            id: true,
+            saleId: true,
             fullName: true,
             nic: true,
             mobile: true,
@@ -173,6 +178,8 @@ async function EditSaleContent({ params, searchParams }: EditSalePageProps) {
         salesEmployeeId: sale.salesEmployeeId ?? "",
         salesEmployee: sale.salesEmployee,
         customerSnapshotAvailable: Boolean(sale.customerSnapshot),
+        customerId: sale.customerId,
+        customerUpdatedAt: sale.customer.updatedAt.toISOString(),
         customer,
         totalAmount: sale.totalAmount.toFixed(2),
         advancePayment: sale.advancePayment.toFixed(2),
@@ -192,13 +199,6 @@ async function EditSaleContent({ params, searchParams }: EditSalePageProps) {
           installmentNumber: installment.installmentNumber,
           dueDate: installment.dueDate.toISOString(),
           scheduledAmount: installment.scheduledAmount.toFixed(2),
-        })),
-        payments: sale.payments.map((payment) => ({
-          id: payment.id,
-          paymentDate: payment.paymentDate.toISOString(),
-          amount: payment.amount.toFixed(2),
-          status: payment.status,
-          collectedBy: payment.collectedBy.fullName,
         })),
       }}
     />

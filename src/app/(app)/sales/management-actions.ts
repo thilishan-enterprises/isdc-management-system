@@ -31,6 +31,8 @@ import {
 } from "./return-actions";
 import { applySaleCorrection as applySaleCorrectionService, reviewSaleCorrection as reviewSaleCorrectionService } from "@/lib/sale-correction-management";
 import { collectionAreaIdentity, normalizeCollectionArea } from "@/lib/collection-area";
+import { validateCustomerContact } from "@/lib/customer-contact";
+import { customerPhoneOwnershipWhere } from "@/lib/customer-ownership";
 
 export async function createDraftSaleReturnPlan(input: Parameters<typeof createDraftSaleReturnPlanAction>[0]) { return createDraftSaleReturnPlanAction(input); }
 export async function updateDraftSaleReturnPlan(input: Parameters<typeof updateDraftSaleReturnPlanAction>[0]) { return updateDraftSaleReturnPlanAction(input); }
@@ -82,8 +84,8 @@ export async function updateSaleMetadata(
                 salesEmployeeId: true,
                 updatedAt: true,
                 salesEmployee: { select: { fullName: true } },
-                customer: { select: { area: true, guarantorDetails: true } },
-                customerSnapshot: { select: { id: true, area: true, guarantorDetails: true } },
+                customer: { select: { id: true, fullName: true, nic: true, mobile: true, additionalMobile: true, address: true, area: true, guarantorDetails: true } },
+                customerSnapshot: { select: { id: true, fullName: true, nic: true, mobile: true, additionalMobile: true, address: true, area: true, guarantorDetails: true } },
               },
             });
             if (!existing) {
@@ -115,6 +117,10 @@ export async function updateSaleMetadata(
                 error:
                   "This sale was modified by another user. Reload it before saving.",
               };
+            }
+
+            if (existing.status === "PAID" && validated.data.billNumber !== undefined && validated.data.billNumber !== existing.billNumber) {
+              return { success: false, error: "Bill numbers on paid sales cannot be changed because they are historical payment references." };
             }
 
             if ((validated.data.salesEmployeeId || null) !== existing.salesEmployeeId) {
@@ -166,6 +172,26 @@ export async function updateSaleMetadata(
               : existing.customerSnapshot
                 ? existing.customerSnapshot.guarantorDetails
                 : existing.customer.guarantorDetails;
+            const currentCustomerDetails = existing.customerSnapshot ?? existing.customer;
+            const nextCustomerDetails = {
+              fullName: validated.data.customerFullName ?? currentCustomerDetails.fullName,
+              nic: validated.data.customerNic ?? currentCustomerDetails.nic,
+              mobile: validated.data.customerMobile ?? currentCustomerDetails.mobile,
+              additionalMobile: validated.data.customerAdditionalMobile !== undefined
+                ? validated.data.customerAdditionalMobile || null
+                : currentCustomerDetails.additionalMobile,
+              address: validated.data.customerAddress ?? currentCustomerDetails.address,
+            };
+            const contactValidation = validateCustomerContact({ ...nextCustomerDetails, additionalMobile: nextCustomerDetails.additionalMobile ?? "" });
+            const nicChanged = currentCustomerDetails.nic !== nextCustomerDetails.nic;
+            const mobileChanged = currentCustomerDetails.mobile !== nextCustomerDetails.mobile;
+            const additionalMobileChanged = currentCustomerDetails.additionalMobile !== nextCustomerDetails.additionalMobile;
+            if ((nicChanged && contactValidation.nicError) ||
+                (mobileChanged && contactValidation.mobileError) ||
+                (additionalMobileChanged && contactValidation.additionalMobileError) ||
+                ((mobileChanged || additionalMobileChanged) && nextCustomerDetails.additionalMobile === nextCustomerDetails.mobile && Boolean(nextCustomerDetails.additionalMobile))) {
+              return { success: false, error: contactValidation.nicError ?? contactValidation.mobileError ?? contactValidation.additionalMobileError ?? "Primary and additional mobile numbers must be different." };
+            }
             const currentMetadata = {
               billNumber: existing.billNumber,
               collectionArea: storedArea,
@@ -174,6 +200,11 @@ export async function updateSaleMetadata(
                 : existing.customer.guarantorDetails,
               notes: existing.notes,
               salesEmployeeId: existing.salesEmployeeId,
+              customerFullName: currentCustomerDetails.fullName,
+              customerNic: currentCustomerDetails.nic,
+              customerMobile: currentCustomerDetails.mobile,
+              customerAdditionalMobile: currentCustomerDetails.additionalMobile,
+              customerAddress: currentCustomerDetails.address,
             };
             const nextMetadata = {
               billNumber: nextBillNumber,
@@ -181,14 +212,28 @@ export async function updateSaleMetadata(
               guarantorDetails: nextGuarantor,
               notes: nextNotes,
               salesEmployeeId: nextEmployeeId,
+              customerFullName: nextCustomerDetails.fullName,
+              customerNic: nextCustomerDetails.nic,
+              customerMobile: nextCustomerDetails.mobile,
+              customerAdditionalMobile: nextCustomerDetails.additionalMobile,
+              customerAddress: nextCustomerDetails.address,
             };
+            const personalDetailsChanged = currentMetadata.customerFullName !== nextCustomerDetails.fullName || currentMetadata.customerNic !== nextCustomerDetails.nic ||
+              currentMetadata.customerMobile !== nextCustomerDetails.mobile || currentMetadata.customerAdditionalMobile !== nextCustomerDetails.additionalMobile ||
+              currentMetadata.customerAddress !== nextCustomerDetails.address;
+            const saleCustomerMetadataChanged = currentMetadata.collectionArea !== nextArea || currentMetadata.guarantorDetails !== nextGuarantor;
+            const updateCustomerProfile = validated.data.customerProfileChoice === "profile" && personalDetailsChanged;
+            const profile = updateCustomerProfile && existing.customer ? await tx.customer.findUnique({ where: { id: existing.customer.id }, select: { id: true, fullName: true, nic: true, mobile: true, additionalMobile: true, address: true, area: true, guarantorDetails: true, notes: true, updatedAt: true } }) : null;
+            if (updateCustomerProfile && (!existing.customer || !profile)) return { success: false, error: "The linked customer profile is no longer available." };
+            if (updateCustomerProfile && (!validated.data.expectedCustomerUpdatedAt || profile?.updatedAt.getTime() !== validated.data.expectedCustomerUpdatedAt.getTime())) {
+              return { success: false, error: "The customer profile changed since this form was opened. Reload and review the latest details." };
+            }
+            if (updateCustomerProfile && (nextCustomerDetails.address.length < 3 || nextCustomerDetails.address.length > 500)) {
+              return { success: false, error: "Customer profile addresses must be between 3 and 500 characters." };
+            }
             const correctionChanged = hasSaleMetadataCorrection(currentMetadata, nextMetadata);
             if (correctionChanged && (validated.data.correctionReason?.trim().length ?? 0) < 5) {
               return { success: false, error: "Enter a correction reason of at least 5 characters." };
-            }
-            if (correctionChanged && !existing.customerSnapshot &&
-                (currentMetadata.collectionArea !== nextArea || currentMetadata.guarantorDetails !== nextGuarantor)) {
-              return { success: false, error: "Sale-time customer details are unavailable for safe editing. Do not overwrite the current customer profile." };
             }
             if (!hasSaleMetadataChanged(currentMetadata, nextMetadata)) {
               return { success: true, changed: false };
@@ -222,12 +267,47 @@ export async function updateSaleMetadata(
               };
             }
 
-            if (existing.customerSnapshot &&
-                (currentMetadata.collectionArea !== nextArea || currentMetadata.guarantorDetails !== nextGuarantor)) {
-              await tx.saleCustomerSnapshot.update({
-                where: { id: existing.customerSnapshot.id },
-                data: { area: nextArea, guarantorDetails: nextGuarantor },
+            const customerSnapshotChanged = !existing.customerSnapshot && (personalDetailsChanged || saleCustomerMetadataChanged) || existing.customerSnapshot && (
+              currentMetadata.customerFullName !== nextCustomerDetails.fullName ||
+              currentMetadata.customerNic !== nextCustomerDetails.nic ||
+              currentMetadata.customerMobile !== nextCustomerDetails.mobile ||
+              currentMetadata.customerAdditionalMobile !== nextCustomerDetails.additionalMobile ||
+              currentMetadata.customerAddress !== nextCustomerDetails.address ||
+              currentMetadata.collectionArea !== nextArea ||
+              currentMetadata.guarantorDetails !== nextGuarantor
+            );
+            if (customerSnapshotChanged && !existing.customerSnapshot) {
+              await tx.saleCustomerSnapshot.create({ data: { saleId: existing.id, ...nextCustomerDetails, area: nextArea, guarantorDetails: nextGuarantor } });
+            } else if (customerSnapshotChanged && existing.customerSnapshot) {
+              const snapshotUpdated = await tx.saleCustomerSnapshot.updateMany({
+                where: { id: existing.customerSnapshot.id, saleId: existing.id },
+                data: { ...nextCustomerDetails, area: nextArea, guarantorDetails: nextGuarantor },
               });
+              if (snapshotUpdated.count !== 1) return { success: false, error: "Sale-time customer details changed concurrently. Reload and try again." };
+            }
+            if (updateCustomerProfile) {
+              if (!profile) return { success: false, error: "The linked customer profile is no longer available." };
+              const [nicOwner, phoneOwner] = await Promise.all([
+                tx.customer.findFirst({ where: { id: { not: profile.id }, nic: nextCustomerDetails.nic }, select: { id: true } }),
+                tx.customerPhone.findFirst({ where: customerPhoneOwnershipWhere([nextCustomerDetails.mobile, nextCustomerDetails.additionalMobile ?? ""], profile.id), select: { id: true } }),
+              ]);
+              if (nicOwner || phoneOwner) return { success: false, error: "The updated NIC or mobile number already belongs to another customer." };
+              const updatedCustomer = await tx.customer.updateMany({
+                where: { id: profile.id, updatedAt: profile.updatedAt },
+                data: { ...nextCustomerDetails },
+              });
+              if (updatedCustomer.count !== 1) return { success: false, error: "The customer profile changed during this update. Reload and try again." };
+              if (profile.mobile !== nextCustomerDetails.mobile) await tx.customerPhone.upsert({ where: { customerId_type: { customerId: profile.id, type: "PRIMARY" } }, create: { customerId: profile.id, type: "PRIMARY", normalizedPhone: nextCustomerDetails.mobile }, update: { normalizedPhone: nextCustomerDetails.mobile } });
+              if (profile.additionalMobile !== nextCustomerDetails.additionalMobile) {
+                if (nextCustomerDetails.additionalMobile) await tx.customerPhone.upsert({ where: { customerId_type: { customerId: profile.id, type: "ADDITIONAL" }, }, create: { customerId: profile.id, type: "ADDITIONAL", normalizedPhone: nextCustomerDetails.additionalMobile }, update: { normalizedPhone: nextCustomerDetails.additionalMobile } });
+                else await tx.customerPhone.deleteMany({ where: { customerId: profile.id, type: "ADDITIONAL" } });
+              }
+              await tx.auditLog.create({ data: {
+                userId: authorization.actorId, action: "CUSTOMER_UPDATED", entityType: "Customer", entityId: profile.id,
+                reason: validated.data.correctionReason || "Customer profile updated from the sale editing workflow",
+                beforeData: { fullName: profile.fullName, nic: profile.nic, mobile: profile.mobile, additionalMobile: profile.additionalMobile, address: profile.address },
+                afterData: { fullName: nextCustomerDetails.fullName, nic: nextCustomerDetails.nic, mobile: nextCustomerDetails.mobile, additionalMobile: nextCustomerDetails.additionalMobile, address: nextCustomerDetails.address, sourceSaleId: existing.id, approvedByUserId: authorization.approvedById },
+              } });
             }
             if (nextArea && currentMetadata.collectionArea !== nextArea) {
               const normalizedArea = collectionAreaIdentity(nextArea);
@@ -254,6 +334,13 @@ export async function updateSaleMetadata(
                   salesEmployeeName: existing.salesEmployee?.fullName ?? null,
                   collectionArea: currentMetadata.collectionArea,
                   guarantorDetails: currentMetadata.guarantorDetails,
+                  customerDetails: {
+                    fullName: currentMetadata.customerFullName,
+                    nic: currentMetadata.customerNic,
+                    mobile: currentMetadata.customerMobile,
+                    additionalMobile: currentMetadata.customerAdditionalMobile,
+                    address: currentMetadata.customerAddress,
+                  },
                 },
                 afterData: {
                   billNumber: nextBillNumber,
@@ -262,6 +349,7 @@ export async function updateSaleMetadata(
                   salesEmployeeName: nextEmployee?.fullName ?? null,
                   collectionArea: nextArea,
                   guarantorDetails: nextGuarantor,
+                  customerDetails: nextCustomerDetails,
                   correctionReason: validated.data.correctionReason || null,
                   approvedByUserId: authorization.approvedById,
                 },
@@ -271,7 +359,7 @@ export async function updateSaleMetadata(
             return { success: true, changed: true };
           },
           {
-            isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+            isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
             maxWait: 5000,
             timeout: 15000,
           },

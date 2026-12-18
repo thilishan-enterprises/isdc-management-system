@@ -23,6 +23,7 @@ import { Button } from "@/components/ui/button";
 import { WhatsAppPhone } from "@/components/common/whatsapp-phone";
 import { getRecentSaleDetails, type RecentSaleDetails } from "../actions";
 import { calculateRecentSaleFinancials } from "../_lib/recent-sale-financials";
+import { formatSaleCurrency } from "../_lib/sales-display";
 
 export type RecentSaleRow = {
   id: string;
@@ -37,11 +38,7 @@ export type RecentSaleRow = {
 };
 
 function formatLKR(value: string | number) {
-  return new Intl.NumberFormat("en-LK", {
-    style: "currency",
-    currency: "LKR",
-    maximumFractionDigits: 2,
-  }).format(Number(value));
+  return formatSaleCurrency(value);
 }
 
 function formatCentsLKR(cents: number | null) {
@@ -317,13 +314,13 @@ export function DetailsContent({ sale }: { sale: RecentSaleDetails }) {
           </p>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[680px]">
+            <table className="w-full min-w-[760px]">
               <thead className="text-muted-foreground">
                 <tr>
                   <th className="text-left">Payment date</th>
                   <th className="text-left">Collected by</th>
                   <th className="text-left">Allocated installments</th>
-                  <th className="text-right">Actual amount</th>
+                  <th className="min-w-[150px] whitespace-nowrap text-right">Actual amount</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/60">
@@ -343,7 +340,7 @@ export function DetailsContent({ sale }: { sale: RecentSaleDetails }) {
                           ))
                         : "Unallocated"}
                     </td>
-                    <td className="text-right font-semibold tabular-nums">
+                    <td className="min-w-[150px] whitespace-nowrap text-right font-semibold tabular-nums">
                       {formatLKR(payment.amount)}
                     </td>
                   </tr>

@@ -45,17 +45,6 @@ export const navigationGroups: readonly NavigationGroup[] = [
     ],
   },
   {
-    title: "Reporting",
-    items: [
-      {
-        title: "Reports",
-        href: "/reports",
-        icon: ChartNoAxesCombined,
-        allowedRoles: ADMIN_ONLY,
-      },
-    ],
-  },
-  {
     title: "Management",
     items: [
       {
@@ -114,6 +103,12 @@ export const navigationGroups: readonly NavigationGroup[] = [
   {
     title: "System",
     items: [
+      {
+        title: "Reports",
+        href: "/reports",
+        icon: ChartNoAxesCombined,
+        allowedRoles: ADMIN_ONLY,
+      },
       {
         title: "Settings",
         href: "/settings",

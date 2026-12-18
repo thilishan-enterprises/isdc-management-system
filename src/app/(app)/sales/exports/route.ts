@@ -14,7 +14,7 @@ export async function GET(request: NextRequest) {
     const raw = Object.fromEntries(request.nextUrl.searchParams.entries());
     const params = parseSalesDirectoryParams(raw);
     const conditions: Prisma.SaleWhereInput[] = [];
-    if (params.q) conditions.push(buildSalesCustomerSearch(params.q));
+    if (params.q) conditions.push(buildSalesCustomerSearch(params.q, params.searchMode));
     conditions.push(salesStatusWhere(params.status));
     if (params.salesman) conditions.push({ salesEmployeeId: params.salesman });
     const dates = getSriLankaCreatedAtRange(params.saleFrom, params.saleTo);

@@ -15,7 +15,7 @@ import { FormField } from "@/components/common/form-field";
 import { ConfirmationDialog } from "@/components/common/confirmation-dialog";
 import { notify } from "@/lib/notify";
 import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
-import { allocateCollection, collectionAmountShortcut, collectionCents, collectionDecimal } from "@/lib/collection-money";
+import { allocateCollection, collectionAmountShortcut, collectionBalanceAfter, collectionCents, collectionDecimal } from "@/lib/collection-money";
 import { collectionCommissionCents, parseCollectionExpense, reconcileCollectionExpenses, type ExpenseInput } from "@/lib/collection-expenses";
 import type { CollectionCommand, CollectionEntry, CollectionSale } from "@/lib/collections";
 import { reviewCollectionBill, reviewDraftCollectionBills, saveCollections, searchCollectionBills } from "./actions";
@@ -598,13 +598,14 @@ export function CollectionForm({ today, collectors, commissionRate: initialColle
                 const previouslyEntered = multiplePayments ? drafts.slice(0, position).filter(item => item.sale.id === row.id)
                   .reduce((sum, item) => sum + (collectionCents(item.entry.amount) ?? 0), 0) : 0;
                 const before = row.outstanding - previouslyEntered;
+                const after = collectionBalanceAfter(before, received);
                 return <tr key={key} className={errorSale === row.id ? "bg-destructive/5" : undefined}>
                   <td><strong className="whitespace-nowrap">Bill {row.bill}</strong><span className="block text-muted-foreground">{row.customer}</span>
                     {multiplePayments && <span className="block text-xs text-muted-foreground">{entry.day} · {collectors.find(person => person.id === entry.employeeId)?.fullName ?? "Collector unavailable"}</span>}
                     {errorSale === row.id && <span className="block text-destructive">Review this bill</span>}</td>
                   <td className="whitespace-nowrap text-right tabular-nums">{money(before)}</td>
                   <td className="whitespace-nowrap text-right tabular-nums"><strong>{money(received)}</strong><span className="block text-muted-foreground">{entry.method === "CASH" ? "Cash" : "Bank transfer"}</span></td>
-                  <td className="whitespace-nowrap text-right tabular-nums">{money(before - received)}</td>
+                  <td className="whitespace-nowrap text-right tabular-nums">{after.settled ? <span className="font-semibold text-emerald-700 dark:text-emerald-300">Settled</span> : money(after.remainingCents)}</td>
                   <td className="whitespace-nowrap text-right">
                     <Button type="button" size="icon-sm" variant="ghost" aria-label={`Edit payment ${position + 1}`} title="Edit draft payment" disabled={Boolean(sale && !multiplePayments) || busy}
                       onClick={() => {
@@ -664,17 +665,14 @@ export function CollectionForm({ today, collectors, commissionRate: initialColle
       <ExpenseFields label="Shared batch expense" value={sharedExpense} onChange={setSharedExpense} day={day} employeeId={employee} preferredVehicleId={vehicleId} disabled={Boolean(review) || busy} />
     </section>}
     <ConfirmationDialog compact open={Boolean(review)} tone="neutral" title={batch ? "Review batch" : multiplePayments ? "Review multiple payments" : "Review collection"}
-      description={day + " · Collected by " + (collectors.find(collector => collector.id === employee)?.fullName ?? "")}
+      description={batch ? "Are you sure you want to confirm this batch collection?" : day + " · Collected by " + (collectors.find(collector => collector.id === employee)?.fullName ?? "")}
       finalFocus={reviewButton}
       cancelLabel="Return to editing" pending={busy} pendingLabel="Saving…" cancelDisabled={uncertain}
       confirmDisabled={Boolean(errorSale) || invalidDraft || !!rateChange}
       confirmLabel={uncertain ? "Retry confirmation" : batch ? "Confirm & Save Batch" : multiplePayments ? "Confirm & Save Payments" : "Confirm & Save Collection"}
       onCancel={() => { setReview(null); if (!hasDraftList) setDrafts([]); }} onConfirm={() => void submit()}>
-      <div className="rounded-lg bg-muted/50 p-2.5">{totalSummary}</div>
-      {previewsDriverRate && <p className="text-xs text-muted-foreground">New Driver earning preview: LKR {driverRate} per eligible day.</p>}
-      {batch && shared && shared.cents > 0 && <p className="wrap-anywhere text-xs">
-        Shared expense {money(shared.cents)} · {shared.description}
-      </p>}
+      {!batch && <div className="rounded-lg bg-muted/50 p-2.5">{totalSummary}</div>}
+      {!batch && previewsDriverRate && <p className="text-xs text-muted-foreground">New Driver earning preview: LKR {driverRate} per eligible day.</p>}
       {error && <div role="alert" className="space-y-1 rounded-lg border border-destructive/40 p-2.5 text-xs text-destructive">
         <p>{affectedBill && `Bill ${affectedBill}: `}{error}</p>
         {rateChange && <div className="space-y-2">
@@ -693,7 +691,7 @@ export function CollectionForm({ today, collectors, commissionRate: initialColle
         {errorSale && !uncertain && <Button size="sm" variant="outline" type="button" disabled={busy}
           onClick={() => void refreshBill(errorSale)}>Refresh bill balance</Button>}
       </div>}
-      {drafts.map((draft, position) => {
+      {!batch && drafts.map((draft, position) => {
         const previouslyReceived = multiplePayments ? drafts.slice(0, position).filter(row => row.sale.id === draft.sale.id)
           .reduce((sum, row) => sum + (collectionCents(row.entry.amount) ?? 0), 0) : 0;
         return <section key={draft.key} className="space-y-1 rounded-lg border p-2.5">

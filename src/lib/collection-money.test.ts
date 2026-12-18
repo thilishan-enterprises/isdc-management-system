@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { allocateCollection, collectionAmountShortcut, collectionCents, collectionDate, collectionDay, collectionDecimal, overdueCollectionCents, remainingCollectionCents } from "./collection-money";
+import { allocateCollection, collectionAmountShortcut, collectionBalanceAfter, collectionCents, collectionDate, collectionDay, collectionDecimal, compareAllocationToInstallmentDue, overdueCollectionCents, remainingCollectionCents } from "./collection-money";
 
 test("FIFO supports partial, multi-installment, exact payoff and returns any excess", () => {
   const schedule = [2000000, 2000000, 2000000, 1000000].map((remaining, index) => ({ id: index + 1, remaining }));
@@ -58,4 +58,17 @@ test("repeated overdue amount shortcut selection replaces with the same exact am
   const secondClick = collectionAmountShortcut(overdue);
   assert.equal(firstClick, "135.00");
   assert.equal(secondClick, firstClick);
+});
+
+test("allocation status compares the actual allocation with its historical installment amount", () => {
+  assert.equal(compareAllocationToInstallmentDue("125.00", "100.00"), "Overpaid");
+  assert.equal(compareAllocationToInstallmentDue("75.50", "100.00"), "Underpaid");
+  assert.equal(compareAllocationToInstallmentDue("100.00", "100.00"), "Exact Payment");
+  assert.equal(compareAllocationToInstallmentDue("1.005", "1.00"), null);
+});
+
+test("batch after display marks only an exact payoff as settled", () => {
+  assert.deepEqual(collectionBalanceAfter(10_000, 10_000), { settled: true, remainingCents: 0 });
+  assert.deepEqual(collectionBalanceAfter(10_000, 2_500), { settled: false, remainingCents: 7_500 });
+  assert.deepEqual(collectionBalanceAfter(10_000, 12_500), { settled: false, remainingCents: -2_500 });
 });

@@ -1,5 +1,9 @@
 import { directoryPageSize } from "@/lib/directory-pagination";
 import { parseMoneyToCents } from "./calculations";
+import { SALES_SEARCH_MODES, type SalesSearchMode } from "./sales-search";
+
+export type { SalesSearchMode } from "./sales-search";
+import type { Prisma } from "@/generated/prisma/client";
 
 export const SALES_STATUSES = [
   "ALL",
@@ -53,6 +57,22 @@ export function salesStatusWhere(status: SalesStatusFilter) {
 }
 export type SalesSort = (typeof SALES_SORTS)[number];
 export type SalesOptionalColumn = (typeof SALES_OPTIONAL_COLUMNS)[number];
+
+export function salesDirectoryOrderBy(sort: SalesSort, direction: "asc" | "desc"): Prisma.SaleOrderByWithRelationInput[] {
+  const primary: Prisma.SaleOrderByWithRelationInput =
+    sort === "bill" ? { billNumber: direction }
+      : sort === "customer" ? { customer: { fullName: direction } }
+        : sort === "nic" ? { customer: { nic: direction } }
+          : sort === "salesman" ? { salesEmployee: { fullName: direction } }
+            : sort === "total" ? { totalAmount: direction }
+              : sort === "advance" ? { advancePayment: direction }
+                : sort === "status" ? { status: direction }
+                  : sort === "registered" ? { createdAt: direction }
+                    : { saleDate: direction };
+  return sort === "registered"
+    ? [primary, { id: "desc" }]
+    : [primary, { createdAt: "desc" }, { id: "desc" }];
+}
 
 export const SALES_DIRECTORY_COLUMN_ORDER = [
   "bill",
@@ -134,6 +154,7 @@ export function setSalesOptionalColumnVisibility(
 
 export type RawSalesDirectoryParams = {
   q?: string;
+  searchMode?: string;
   status?: string;
   salesman?: string;
   area?: string;
@@ -166,6 +187,9 @@ export function parseSalesDirectoryParams(raw: RawSalesDirectoryParams) {
 
   return {
     q: typeof raw.q === "string" ? raw.q.trim().slice(0, 150) : "",
+    searchMode: SALES_SEARCH_MODES.includes(raw.searchMode as SalesSearchMode)
+      ? (raw.searchMode as SalesSearchMode)
+      : "customer",
     status: SALES_STATUSES.includes(raw.status as SalesStatusFilter)
       ? (raw.status as SalesStatusFilter)
       : "ALL",
@@ -179,7 +203,7 @@ export function parseSalesDirectoryParams(raw: RawSalesDirectoryParams) {
     saleTo: validCalendarDate(raw.saleTo?.trim()),
     sort: SALES_SORTS.includes(raw.sort as SalesSort)
       ? (raw.sort as SalesSort)
-      : "date",
+      : "registered",
     direction: raw.direction === "asc" ? ("asc" as const) : ("desc" as const),
     page:
       Number.isSafeInteger(requestedPage) && requestedPage > 0
@@ -213,6 +237,7 @@ export function buildSalesDirectoryUrl(
   const direction = overrides.direction ?? params.direction;
 
   if (params.q) query.set("q", params.q);
+  if (params.searchMode === "bill") query.set("searchMode", params.searchMode);
   if (params.status !== "ALL") query.set("status", params.status);
   if (params.salesman) query.set("salesman", params.salesman);
   if (params.area) query.set("area", params.area);

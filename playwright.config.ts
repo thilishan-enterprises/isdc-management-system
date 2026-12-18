@@ -1,6 +1,7 @@
 import { defineConfig } from "@playwright/test";
 
 const baseURL = process.env.RETURNS_E2E_ORIGIN;
+const htmlOutputFolder = process.env.PLAYWRIGHT_HTML_OUTPUT_DIR ?? "playwright-report";
 if (!baseURL || !/^http:\/\/127\.0\.0\.1:\d+$/.test(baseURL)) {
   throw new Error("Start browser tests through the isolated Returns harness.");
 }
@@ -11,7 +12,7 @@ export default defineConfig({
   retries: 0,
   timeout: 45_000,
   expect: { timeout: 10_000 },
-  reporter: [["list"], ["html", { open: "never" }]],
+  reporter: [["list"], ["html", { open: "never", outputFolder: htmlOutputFolder }]],
   use: {
     baseURL,
     channel: "chrome",

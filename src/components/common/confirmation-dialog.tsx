@@ -56,12 +56,12 @@ export function ConfirmationDialog({
       }}
     >
       <AlertDialog.Portal>
-        <AlertDialog.Backdrop className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] data-closed:animate-out data-closed:fade-out-0 data-open:animate-in data-open:fade-in-0" />
+        <AlertDialog.Backdrop className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] data-closed:animate-out data-closed:fade-out-0 data-open:animate-in data-open:fade-in-0 motion-reduce:animate-none" />
         <AlertDialog.Viewport className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto p-4">
           <AlertDialog.Popup
             initialFocus={cancelDisabled || hideCancel ? confirmButtonRef : cancelButtonRef}
             finalFocus={finalFocus}
-            className={cn("w-full max-w-md overflow-hidden rounded-xl border border-border bg-background outline-none data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95",
+            className={cn("w-full max-w-md overflow-hidden rounded-xl border border-border bg-background outline-none data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 motion-reduce:animate-none",
               compact ? "flex max-h-[calc(100dvh-2rem)] flex-col shadow-lg" : "shadow-2xl")}
           >
             <div className={cn("flex items-start justify-between gap-3 border-b border-border/70", compact ? "shrink-0 p-3 sm:p-4" : "px-5 py-4")}>

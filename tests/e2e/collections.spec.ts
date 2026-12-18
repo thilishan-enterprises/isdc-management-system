@@ -90,9 +90,10 @@ test("reviews shared expenses on a batch", async ({ page }, info) => {
   await shot(page, info, "batch-shared-expense");
   await page.getByRole("button", { name: "Review Batch", exact: true }).click();
   const review = page.getByRole("alertdialog", { name: "Review batch" });
-  await expect(review).toContainText("Total LKR 5,000.00");
-  await expect(review).toContainText("LKR 4,500.00");
-  await expect(review).toContainText("LKR 450.00");
+  await expect(review).toContainText("Are you sure you want to confirm this batch collection?");
+  await expect(review.getByText("Bill 8832", { exact: true })).toHaveCount(0);
+  await expect(review.getByRole("button", { name: "Return to editing", exact: true })).toBeVisible();
+  await expect(review.getByRole("button", { name: "Confirm & Save Batch", exact: true })).toBeVisible();
   await shot(page, info, "batch-expense-review");
 });
 

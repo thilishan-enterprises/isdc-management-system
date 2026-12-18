@@ -98,12 +98,16 @@ export async function collectionDue(query: string, employee: string, period: str
     LEFT JOIN "SaleCustomerSnapshot" cs ON cs."saleId"=e.id
     WHERE ${period === "suspended" ? Prisma.sql`e.suspended` : Prisma.sql`NOT e.suspended AND NOT e."cancellationActive"`}
       ${employee ? Prisma.sql`AND e."salesEmployeeId"=${employee}` : Prisma.empty}
-      ${query ? Prisma.sql`AND (e.bill ILIKE ${pattern} OR c."fullName" ILIKE ${pattern} OR cs."fullName" ILIKE ${pattern})` : Prisma.empty}
+      ${query ? Prisma.sql`AND (e.bill ILIKE ${pattern}
+        OR c."fullName" ILIKE ${pattern} OR c.nic ILIKE ${pattern} OR c.mobile ILIKE ${pattern}
+        OR c."additionalMobile" ILIKE ${pattern} OR c.address ILIKE ${pattern}
+        OR cs."fullName" ILIKE ${pattern} OR cs.nic ILIKE ${pattern} OR cs.mobile ILIKE ${pattern}
+        OR cs."additionalMobile" ILIKE ${pattern} OR cs.address ILIKE ${pattern})` : Prisma.empty}
       ${filter}`;
   const [total] = await prisma.$queryRaw<{ count: bigint }[]>`${eligible} SELECT count(*) AS count ${where}`;
   const window = directoryWindow(params, Number(total.count));
   const rows = await prisma.$queryRaw<DueRow[]>`
-    ${eligible} SELECT e.*, coalesce(cs."fullName",c."fullName") AS customer ${where}
+    ${eligible} SELECT e.*, c."fullName" AS customer ${where}
     ORDER BY e."nextDue", e.bill, e.id LIMIT ${window.take} OFFSET ${window.skip}`;
   return { rows, window };
 }
@@ -115,7 +119,7 @@ const historyFields = {
     customer: { select: { fullName: true } }, customerSnapshot: { select: { fullName: true } } } },
   collectionBatch: { select: { id: true, submissionId: true, kind: true, enteredBy: { select: { username: true } } } },
   allocations: { orderBy: [{ installment: { dueDate: "asc" } }, { id: "asc" }],
-    select: { id: true, amount: true, installment: { select: { installmentNumber: true, dueDate: true } } } },
+    select: { id: true, amount: true, installment: { select: { installmentNumber: true, dueDate: true, scheduledAmount: true } } } },
 } satisfies Prisma.PaymentSelect;
 
 export type PaymentHistoryRow = Prisma.PaymentGetPayload<{ select: typeof historyFields }>;

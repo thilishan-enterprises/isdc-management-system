@@ -85,10 +85,10 @@ export function AppHeader({ username, role }: AppHeaderProps) {
   }
 
   return (
-    <header className="sticky top-0 z-30 flex h-18 shrink-0 items-center gap-3 border-b border-border bg-background/95 px-4 py-3 backdrop-blur supports-[backdrop-filter]:bg-background/80 md:px-6">
-      <SidebarTrigger />
+    <header className="sticky top-0 z-30 flex h-18 shrink-0 items-center gap-2.5 border-b border-border/80 bg-background/95 px-3 py-3 backdrop-blur supports-[backdrop-filter]:bg-background/85 sm:gap-3 sm:px-4 md:px-6">
+      <SidebarTrigger className="size-10 rounded-lg border border-transparent text-muted-foreground transition-colors hover:border-border/70 hover:bg-muted hover:text-foreground motion-reduce:transition-none" />
 
-      <Separator orientation="vertical" className="mr-1 h-5" />
+      <Separator orientation="vertical" className="mx-0.5 h-6 opacity-70 sm:mx-1" />
 
       <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
         <div className="flex min-w-0 items-center gap-2">
@@ -97,7 +97,7 @@ export function AppHeader({ username, role }: AppHeaderProps) {
           </h1>
 
           {typeof pageDetails?.count === "number" && (
-            <span className="inline-flex max-w-[45vw] shrink-0 items-center truncate rounded-md bg-muted px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground sm:max-w-none sm:px-2.5 sm:py-1 sm:text-xs">
+            <span className="inline-flex max-w-[38vw] shrink-0 items-center truncate rounded-md border border-border/60 bg-muted/70 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground sm:max-w-none sm:px-2.5 sm:py-1 sm:text-xs">
               {pageDetails.count.toLocaleString("en-LK")} {pageDetails.countLabel}
             </span>
           )}

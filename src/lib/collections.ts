@@ -5,6 +5,7 @@ import { DraftPostingError, lockDraftForPosting, retireUserDraft, type DraftRef 
 import { acquireSaleLifecycleLocks } from "@/lib/sale-lifecycle-lock";
 import { ACTIVE_CANCELLATION_STATUSES } from "@/lib/sale-cancellation";
 import { normalizePhone } from "@/lib/customer-contact";
+import { preferCurrentCustomerProfile } from "@/lib/customer-display";
 import { employedOnSql } from "@/lib/employee-employment";
 import { DriverRateChanged, recordDriverDecision, type DriverDecision } from "@/lib/employee-driver";
 import { lockCommissionRates, parseCommissionRate } from "@/lib/commission-settings";
@@ -69,7 +70,7 @@ function summarize(sale: Prisma.SaleGetPayload<{ select: typeof readFields }>, d
   const unpaid = installments.filter(item => item.remaining > 0);
   const consistent = installments.every(row => row.remaining >= 0 && !row.foreignAllocation) &&
     installments.reduce((sum, row) => sum + row.remaining, 0) === outstanding;
-  const customer = sale.customerSnapshot ?? sale.customer;
+  const customer = preferCurrentCustomerProfile(sale.customer, sale.customerSnapshot);
   const manageable = sale.status === "ACTIVE" && sale.cancellations.length === 0 && outstanding > 0 && consistent;
   const suspended = sale.collectionSuspendedAt !== null;
   return {

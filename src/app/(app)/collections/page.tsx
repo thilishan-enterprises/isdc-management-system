@@ -36,6 +36,7 @@ import {
   collectionDay,
   collectionDate,
   collectionDayMs,
+  compareAllocationToInstallmentDue,
 } from "@/lib/collection-money";
 import { readCollectionSale } from "@/lib/collections";
 import { operationalEmployeeOptions } from "@/lib/employee-dates";
@@ -105,6 +106,7 @@ const paymentColumns: DataTableColumn[] = [
     align: "right",
     className: "tabular-nums",
   },
+  { key: "spacer", header: "", className: "w-5 min-w-5 px-0" },
   { key: "method", header: "Method / type" },
   { key: "collector", header: "Collected by" },
 ];
@@ -153,6 +155,7 @@ function paymentRows(
         amount: (
           <span className="font-medium tabular-nums">{money(row.amount)}</span>
         ),
+        spacer: "",
         method: (
           <>
             {methodLabel(row.method)}
@@ -332,7 +335,7 @@ async function PaymentDetail({
           )}
         </div>
       </CollectionIdentity>
-      <h3 className="text-sm font-semibold">Installment allocations</h3>
+      <h3 className="text-sm font-semibold">Payment History</h3>
       <DataTable
         page={1}
         pageSize={payment.allocations.length || 1}
@@ -342,14 +345,21 @@ async function PaymentDetail({
         columns={[
           { key: "installment", header: "Installment" },
           { key: "due", header: "Due date" },
-          { key: "amount", header: "Applied", align: "right" },
+          { key: "amount", header: "Allocated amount / status", align: "right" },
         ]}
         rows={payment.allocations.map((item) => ({
           id: item.id,
           cells: {
             installment: "Installment " + item.installment.installmentNumber,
             due: collectionDay(item.installment.dueDate),
-            amount: <span className="tabular-nums">{money(item.amount)}</span>,
+            amount: (
+              <span className="inline-flex flex-wrap items-center justify-end gap-2 tabular-nums">
+                <span>{money(item.amount)}</span>
+                <span className="rounded-full border px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                  {compareAllocationToInstallmentDue(item.amount.toString(), item.installment.scheduledAmount.toString()) ?? "Amount unavailable"}
+                </span>
+              </span>
+            ),
           },
         }))}
         emptyTitle="No allocation recorded"

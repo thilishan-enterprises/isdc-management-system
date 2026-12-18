@@ -37,6 +37,22 @@ export function collectionAmountShortcut(cents: number) {
   return collectionDecimal(cents);
 }
 
+export function compareAllocationToInstallmentDue(actual: string, due: string) {
+  const actualCents = collectionCents(actual);
+  const dueCents = collectionCents(due);
+  if (actualCents === null || dueCents === null) return null;
+  return actualCents > dueCents
+    ? "Overpaid"
+    : actualCents < dueCents
+      ? "Underpaid"
+      : "Exact Payment";
+}
+
+export function collectionBalanceAfter(beforeCents: number, paymentCents: number) {
+  const remainingCents = beforeCents - paymentCents;
+  return { settled: remainingCents === 0, remainingCents };
+}
+
 const businessFormatter = new Intl.DateTimeFormat("en-CA", {
   timeZone: "Asia/Colombo", year: "numeric", month: "2-digit", day: "2-digit",
 });

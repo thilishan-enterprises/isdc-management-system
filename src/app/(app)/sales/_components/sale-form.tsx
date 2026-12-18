@@ -23,7 +23,7 @@ import {
   reviewDraftSaleIdentity,
   searchSaleCustomers,
 } from "../actions";
-import type { CustomerRecordCheckResult } from "../actions";
+import type { CustomerRecordCheckResult, SaleCustomerSearchOption } from "../actions";
 import { SaleProductEntry, type ProductSelection, type SaleDraftItem, type SaleProductInputDraft } from "./sale-product-entry";
 import { resolveSaleProduct } from "../catalogue-actions";
 import { DraftStatus } from "@/components/common/draft-status";
@@ -188,7 +188,7 @@ export function SaleForm({
   );
   const [searchSelectedCustomer, setSearchSelectedCustomer] = useState<AppSearchOption | null>(null);
   const [customerLookupQuery, setCustomerLookupQuery] = useState("");
-  const [customerLookupMatches, setCustomerLookupMatches] = useState<AppSearchOption[]>([]);
+  const [customerLookupMatches, setCustomerLookupMatches] = useState<SaleCustomerSearchOption[]>([]);
   const [customerLookupPendingQuery, setCustomerLookupPendingQuery] = useState("");
   const customerLookupVersion = useRef(0);
   const [verificationToken, setVerificationToken] = useState("");
@@ -929,8 +929,10 @@ export function SaleForm({
                       <ul className="space-y-1" aria-label="Existing customer suggestions">
                         {customerLookupMatches.slice(0, 5).map((option) => (
                           <li key={option.value}>
-                            <button type="button" className="w-full rounded-md px-2 py-2 text-left text-sm hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => void handleCustomerSearchSelection(option)}>
-                              {option.label}
+                            <button type="button" className="w-full rounded-md px-2 py-2 text-left hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => void handleCustomerSearchSelection(option)}>
+                              <span className="block text-sm font-medium">{option.fullName}</span>
+                              <span className="mt-0.5 block text-xs text-muted-foreground">NIC: {option.nic} · Mobile: {option.mobile}</span>
+                              <span className="mt-1 block text-xs text-muted-foreground">Bills: {option.billNumbers.length ? option.billNumbers.join(", ") : "No previous bills"}{option.billCount > option.billNumbers.length ? ` (+${option.billCount - option.billNumbers.length} more)` : ""}</span>
                             </button>
                           </li>
                         ))}

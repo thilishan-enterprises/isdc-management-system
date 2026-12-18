@@ -741,7 +741,18 @@ export type CustomerRecordDetails = {
   guarantorDetails: string | null;
 };
 
-export async function searchSaleCustomers(rawQuery: string): Promise<Array<{ value: string; label: string }>> {
+export type SaleCustomerSearchOption = {
+  value: string;
+  label: string;
+  description: string;
+  fullName: string;
+  nic: string;
+  mobile: string;
+  billNumbers: string[];
+  billCount: number;
+};
+
+export async function searchSaleCustomers(rawQuery: string): Promise<SaleCustomerSearchOption[]> {
   await requireUser();
   if (typeof rawQuery !== "string" || rawQuery.length > 100) return [];
   const query = rawQuery.trim().replace(/\s+/g, " ");
@@ -763,24 +774,42 @@ export async function searchSaleCustomers(rawQuery: string): Promise<Array<{ val
     },
     select: {
       id: true, fullName: true, nic: true, mobile: true, additionalMobile: true, address: true,
-      sales: { where: { billNumber: { contains: query, mode: "insensitive" } }, select: { billNumber: true }, take: 3 },
+      _count: { select: { sales: true } },
+      sales: { orderBy: [{ saleDate: "desc" }, { createdAt: "desc" }], select: { billNumber: true }, take: 5 },
     },
     orderBy: [{ fullName: "asc" }, { createdAt: "desc" }],
     take: 60,
   });
+  const exactBillMatches = query
+    ? await prisma.sale.findMany({
+        where: { billNumber: { equals: query, mode: "insensitive" } },
+        select: { customerId: true, billNumber: true },
+      })
+    : [];
+  const exactBillCustomerIds = new Set(exactBillMatches.map((sale) => sale.customerId));
   const ranked = matches.map((customer) => {
     const exactIdentifier = Boolean(digits) &&
       (customer.nic === digits || customer.mobile === digits || customer.additionalMobile === digits);
-    const exactBillMatch = customer.sales.some((sale) => sale.billNumber.toLocaleLowerCase() === query.toLocaleLowerCase());
+    const exactBillMatch = exactBillCustomerIds.has(customer.id);
     const name = customer.fullName.toLocaleLowerCase();
     const exactName = name === query.toLocaleLowerCase();
     const startsName = name.startsWith(query.toLocaleLowerCase());
     return { customer, score: exactIdentifier ? 0 : exactBillMatch ? 1 : exactName ? 2 : startsName ? 3 : 4 };
   }).sort((a, b) => a.score - b.score || a.customer.fullName.localeCompare(b.customer.fullName));
   return ranked.slice(0, 20).map(({ customer }) => {
+    const billNumbers = [...new Set([
+      ...customer.sales.map((sale) => sale.billNumber),
+      ...exactBillMatches.filter((sale) => sale.customerId === customer.id).map((sale) => sale.billNumber),
+    ])];
     return {
       value: customer.id,
-      label: `${customer.fullName} | NIC ending ${customer.nic.slice(-4)} | mobile ending ${customer.mobile.slice(-4)}`,
+      label: customer.fullName,
+      description: `NIC: ${customer.nic} · Mobile: ${customer.mobile} · Bills: ${billNumbers.join(", ") || "No previous bills"}${customer._count.sales > billNumbers.length ? ` (+${customer._count.sales - billNumbers.length} more)` : ""}`,
+      fullName: customer.fullName,
+      nic: customer.nic,
+      mobile: customer.mobile,
+      billNumbers,
+      billCount: customer._count.sales,
     };
   });
 }
@@ -1426,6 +1455,7 @@ export type RecentSaleDetails = {
 
 export async function getRecentSaleDetails(
   saleId: string,
+  expectedCustomerId?: string,
 ): Promise<
   | { success: true; sale: RecentSaleDetails }
   | { success: false; error: string }
@@ -1433,10 +1463,10 @@ export async function getRecentSaleDetails(
   const session = await requireUser();
   const includeCost = session.user.role === "ADMIN";
 
-  if (!saleId) return { success: false, error: "Sale details are unavailable." };
+  if (!saleId || (expectedCustomerId !== undefined && !expectedCustomerId)) return { success: false, error: "Sale details are unavailable." };
 
   const sale = await prisma.sale.findUnique({
-    where: { id: saleId },
+    where: { id: saleId, ...(expectedCustomerId ? { customerId: expectedCustomerId } : {}) },
     select: {
       id: true,
       billNumber: true,

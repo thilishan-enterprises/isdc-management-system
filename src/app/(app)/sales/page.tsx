@@ -11,13 +11,14 @@ import { CheckCircle2, Download, ReceiptText, ShoppingBag, Upload, Wallet } from
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { buildSalesCustomerSearch } from "./_lib/sales-search";
-import { buildSalesDirectoryUrl, calculateSalesFinancialSummary, parseSalesDirectoryParams, salesStatusWhere, type RawSalesDirectoryParams } from "./_lib/sales-directory";
+import { buildSalesDirectoryUrl, calculateSalesFinancialSummary, parseSalesDirectoryParams, salesDirectoryOrderBy, salesStatusWhere, type RawSalesDirectoryParams } from "./_lib/sales-directory";
 import { formatCents } from "./_lib/calculations";
 import { SalesColumnSelector } from "./_components/sales-column-selector";
 import { SalesDirectoryTable, type SalesDirectoryRow } from "./_components/sales-directory-table";
 import { SalesDirectoryPreferences } from "./_components/sales-directory-preferences";
 import { SalesStatistics, ShowSalesStatisticsButton } from "./_components/sales-statistics";
 import { SalesSelectionProvider } from "./_components/sales-selection-provider";
+import { SalesSearchModeSelect } from "./_components/sales-search-mode";
 
 type SalesPageProps = { searchParams: Promise<RawSalesDirectoryParams> };
 type InstallmentSummary = { saleId: string; installmentCount: number; firstDueDate: Date; firstInstallmentAmount: string; finalDueDate: Date; finalInstallmentAmount: string; nextUnpaidDueDate: Date | null };
@@ -37,20 +38,6 @@ function formatDecimalLKR(value: Prisma.Decimal) {
   return `LKR\u00a0${integer.replace(/\B(?=(\d{3})+(?!\d))/g, ",")}.${fraction}`;
 }
 
-function saleOrderBy(sort: ReturnType<typeof parseSalesDirectoryParams>["sort"], direction: "asc" | "desc"): Prisma.SaleOrderByWithRelationInput[] {
-  const primary: Prisma.SaleOrderByWithRelationInput =
-    sort === "bill" ? { billNumber: direction }
-      : sort === "customer" ? { customerSnapshot: { fullName: direction } }
-        : sort === "nic" ? { customerSnapshot: { nic: direction } }
-          : sort === "salesman" ? { salesEmployee: { fullName: direction } }
-            : sort === "total" ? { totalAmount: direction }
-              : sort === "advance" ? { advancePayment: direction }
-                : sort === "status" ? { status: direction }
-                  : sort === "registered" ? { createdAt: direction }
-                    : { saleDate: direction };
-  return [primary, { createdAt: "desc" }, { id: "desc" }];
-}
-
 export default function SalesPage({ searchParams }: SalesPageProps) {
   return <Suspense fallback={<SalesFallback />}><SalesContent searchParams={searchParams} /></Suspense>;
 }
@@ -61,13 +48,13 @@ async function SalesContent({ searchParams }: SalesPageProps) {
   const params = parseSalesDirectoryParams(await searchParams);
   const saleDateRange = getSriLankaCreatedAtRange(params.saleFrom, params.saleTo);
   const conditions: Prisma.SaleWhereInput[] = [];
-  if (params.q) conditions.push(buildSalesCustomerSearch(params.q));
+  if (params.q) conditions.push(buildSalesCustomerSearch(params.q, params.searchMode));
   conditions.push(salesStatusWhere(params.status));
   if (params.salesman) conditions.push({ salesEmployeeId: params.salesman });
   if (saleDateRange) conditions.push({ saleDate: saleDateRange });
   if (params.area) conditions.push({ OR: [
+    { customer: { is: { area: { equals: params.area, mode: "insensitive" } } } },
     { customerSnapshot: { is: { area: { equals: params.area, mode: "insensitive" } } } },
-    { AND: [{ customerSnapshot: { is: null } }, { customer: { is: { area: { equals: params.area, mode: "insensitive" } } } }] },
   ] });
   const where: Prisma.SaleWhereInput = conditions.length ? { AND: conditions } : {};
 
@@ -85,7 +72,7 @@ async function SalesContent({ searchParams }: SalesPageProps) {
 
   const sales = await prisma.sale.findMany({
     where,
-    orderBy: saleOrderBy(params.sort, params.direction),
+    orderBy: salesDirectoryOrderBy(params.sort, params.direction),
     skip: (currentPage - 1) * params.pageSize,
     take: params.pageSize,
     select: {
@@ -126,7 +113,9 @@ async function SalesContent({ searchParams }: SalesPageProps) {
   const installmentsBySale = new Map(installmentRows.map((entry) => [entry.saleId, entry]));
   const latestPaymentsBySale = new Map(latestPaymentRows.map((entry) => [entry.saleId, entry]));
   const rows: SalesDirectoryRow[] = sales.map((sale) => {
-    const customer = sale.customerSnapshot ?? sale.customer;
+    // The directory presents the current linked customer profile. Sale detail,
+    // receipts and exports continue to use the immutable sale-time snapshot.
+    const customer = sale.customer ?? sale.customerSnapshot;
     const payment = paymentsBySale.get(sale.id);
     const item = itemsBySale.get(sale.id);
     const installment = installmentsBySale.get(sale.id);
@@ -179,7 +168,7 @@ async function SalesContent({ searchParams }: SalesPageProps) {
     <AppHeaderDetails count={totalRows} countLabel="sales" />
     <PageWorkspace scrollMode="table"
       header={<SalesStatistics>{summaryCards.map((card) => { const Icon = card.icon; return <div key={card.label} className="min-w-0 rounded-xl border border-border/70 bg-card p-2.5 shadow-sm sm:p-4"><div className="flex items-center justify-between gap-2 sm:gap-3"><p className="text-xs font-medium text-muted-foreground">{card.label}</p><div className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary sm:size-8"><Icon className="size-3.5 sm:size-4" /></div></div><p className="mt-1 break-words text-base font-bold tracking-tight tabular-nums sm:mt-3 sm:text-xl">{card.value}</p></div>; })}</SalesStatistics>}
-      toolbar={<div className="overflow-hidden rounded-xl border border-border/70 bg-card shadow-sm [&>div]:border-b-0"><DataTableToolbar compactFiltersOnMobile searchPlaceholder="Search bill, customer, NIC, mobile or address..." filters={filters} dateRangeFilter={{ label: "Sale Date", startName: "saleFrom", endName: "saleTo" }} actionSelectionScope="sales" actions={<><ShowSalesStatisticsButton /><SalesColumnSelector /></>} unselectedActions={<><a href={buildSalesDirectoryUrl(params).replace(/^\/sales/, "/sales/exports")} download className="inline-flex h-9 shrink-0 items-center justify-center gap-2 rounded-lg border border-input bg-background px-3.5 text-sm font-medium transition-colors hover:bg-muted"><Download className="size-4" />Export</a><Tooltip><TooltipTrigger render={<span role="button" tabIndex={0} aria-label="Sales import unavailable" className="inline-flex" />}><Button type="button" variant="outline" className="h-9 gap-2" disabled><Upload className="size-4" />Import</Button></TooltipTrigger><TooltipContent>Sales import requires an approved validation and stock workflow.</TooltipContent></Tooltip></>} /></div>}>
+      toolbar={<div className="overflow-hidden rounded-xl border border-border/70 bg-card shadow-sm [&>div]:border-b-0 [&_input[aria-label='Search records']]:pr-2"><DataTableToolbar compactFiltersOnMobile leading={<SalesSearchModeSelect mode={params.searchMode} />} searchPlaceholder={params.searchMode === "bill" ? "Exact bill number..." : "Customer name, NIC, mobile or address..."} filters={filters} dateRangeFilter={{ label: "Sale Date", startName: "saleFrom", endName: "saleTo" }} actionSelectionScope="sales" actions={<><ShowSalesStatisticsButton /><SalesColumnSelector /></>} unselectedActions={<><a href={buildSalesDirectoryUrl(params).replace(/^\/sales/, "/sales/exports")} download className="inline-flex h-9 shrink-0 items-center justify-center gap-2 rounded-lg border border-input bg-background px-3.5 text-sm font-medium transition-colors hover:bg-muted"><Download className="size-4" />Export</a><Tooltip><TooltipTrigger render={<span role="button" tabIndex={0} aria-label="Sales import unavailable" className="inline-flex" />}><Button type="button" variant="outline" className="h-9 gap-2" disabled><Upload className="size-4" />Import</Button></TooltipTrigger><TooltipContent>Sales import requires an approved validation and stock workflow.</TooltipContent></Tooltip></>} /></div>}>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col"><SalesDirectoryTable sales={rows} params={{ ...params, page: currentPage }} page={currentPage} totalRows={totalRows} /></div>
     </PageWorkspace>
   </SalesDirectoryPreferences></SalesSelectionProvider>;
