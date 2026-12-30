@@ -13,6 +13,11 @@ export type AppSearchOption = {
   createOption?: boolean;
 };
 
+export type AppSearchPage = {
+  options: AppSearchOption[];
+  nextCursor: string | null;
+};
+
 export function AppSearchSelect({
   id,
   label,
@@ -20,6 +25,7 @@ export function AppSearchSelect({
   options = [],
   onChange,
   search,
+  searchPage,
   placeholder = "Select an option",
   searchPlaceholder = "Search options",
   emptyMessage = "No matching options",
@@ -36,6 +42,7 @@ export function AppSearchSelect({
   options?: AppSearchOption[];
   onChange: (value: AppSearchOption | null) => void;
   search?: (query: string) => Promise<AppSearchOption[]>;
+  searchPage?: (query: string, cursor?: string) => Promise<AppSearchPage>;
   placeholder?: string;
   searchPlaceholder?: string;
   emptyMessage?: string;
@@ -50,28 +57,43 @@ export function AppSearchSelect({
   const [query, setQuery] = useState("");
   const [result, setResult] = useState<{
     query: string;
-    search: NonNullable<typeof search>;
+    search?: NonNullable<typeof search>;
+    searchPage?: NonNullable<typeof searchPage>;
     options: AppSearchOption[];
+    nextCursor: string | null;
+    loadingMore?: boolean;
+    moreFailed?: boolean;
     failed?: boolean;
   }>();
   const input = useRef<HTMLInputElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const searchGeneration = useRef(0);
+  const loadingMore = useRef(false);
   if (disabled && open) {
     setOpen(false);
     setQuery("");
     setResult(undefined);
   }
   useEffect(() => {
-    if (disabled || !open || !search) return;
+    if (disabled || !open || (!search && !searchPage)) return;
+    const generation = ++searchGeneration.current;
+    loadingMore.current = false;
     let current = true;
     const timer = setTimeout(
       () => {
-        void search(query).then(
-          (options) => {
-            if (current) setResult({ query, search, options });
+        const pending = searchPage
+          ? searchPage(query)
+          : search!(query).then((options) => ({ options, nextCursor: null }));
+        void pending.then(
+          (page) => {
+            if (current && generation === searchGeneration.current) {
+              setResult({ query, search, searchPage, ...page });
+            }
           },
           () => {
-            if (current) setResult({ query, search, options: [], failed: true });
+            if (current && generation === searchGeneration.current) {
+              setResult({ query, search, searchPage, options: [], nextCursor: null, failed: true });
+            }
           },
         );
       },
@@ -81,10 +103,11 @@ export function AppSearchSelect({
       current = false;
       clearTimeout(timer);
     };
-  }, [disabled, open, query, search]);
-  const currentResult = result?.search === search && result?.query === query ? result : undefined;
-  const loading = Boolean(search && !currentResult);
-  const availableItems = search
+  }, [disabled, open, query, search, searchPage]);
+  const currentResult = result?.search === search && result?.searchPage === searchPage && result?.query === query ? result : undefined;
+  const isSearchable = Boolean(search || searchPage);
+  const loading = Boolean(isSearchable && !currentResult);
+  const availableItems = isSearchable
     ? currentResult?.options ?? []
     : options;
   const normalizedQuery = query.trim().replace(/\s+/g, " ");
@@ -95,10 +118,43 @@ export function AppSearchSelect({
     ? [...availableItems, { value: `__create__${normalizedQuery}`, label: createOptionLabel?.(normalizedQuery) ?? `Create “${normalizedQuery}”`, createOption: true }]
     : availableItems;
 
+  function loadMore() {
+    const page = currentResult;
+    if (!searchPage || !page?.nextCursor || page.loadingMore || loadingMore.current) return;
+    const generation = searchGeneration.current;
+    const cursor = page.nextCursor;
+    loadingMore.current = true;
+    setResult((current) => current === page ? { ...page, loadingMore: true, moreFailed: false } : current);
+    void searchPage(query, cursor).then(
+      (nextPage) => {
+        if (generation !== searchGeneration.current) return;
+        setResult((current) => {
+          if (current?.searchPage !== searchPage || current.search !== search || current.query !== query) return current;
+          const seen = new Set(current.options.map((option) => option.value));
+          return {
+            ...current,
+            options: [...current.options, ...nextPage.options.filter((option) => !seen.has(option.value))],
+            nextCursor: nextPage.nextCursor,
+            loadingMore: false,
+            moreFailed: false,
+          };
+        });
+      },
+      () => {
+        if (generation !== searchGeneration.current) return;
+        setResult((current) => current?.searchPage === searchPage && current.search === search && current.query === query
+          ? { ...current, loadingMore: false, moreFailed: true }
+          : current);
+      },
+    ).finally(() => {
+      if (generation === searchGeneration.current) loadingMore.current = false;
+    });
+  }
+
   return (
     <Combobox.Root
       items={items}
-      filter={search ? null : undefined}
+      filter={isSearchable ? null : undefined}
       value={value}
       isItemEqualToValue={(item, selected) => item.value === selected.value}
       onValueChange={(option) => {
@@ -180,7 +236,13 @@ export function AppSearchSelect({
                   ? "Search unavailable. Try again."
                   : emptyMessage}
             </Combobox.Empty>
-            <Combobox.List className="min-h-0 overflow-y-auto overscroll-contain">
+            <Combobox.List
+              className="min-h-0 overflow-y-auto overscroll-contain"
+              onScroll={(event) => {
+                const list = event.currentTarget;
+                if (list.scrollHeight - list.scrollTop - list.clientHeight < 72) loadMore();
+              }}
+            >
               {(option: AppSearchOption) => (
                 <Combobox.Item
                   key={option.value}
@@ -198,6 +260,12 @@ export function AppSearchSelect({
                 </Combobox.Item>
               )}
             </Combobox.List>
+            {currentResult?.loadingMore && (
+              <p role="status" className="px-2 py-1 text-[11px] text-muted-foreground">Loading more results…</p>
+            )}
+            {currentResult?.moreFailed && (
+              <p role="status" className="px-2 py-1 text-[11px] text-destructive">Could not load more results. Scroll to retry.</p>
+            )}
           </Combobox.Popup>
         </Combobox.Positioner>
       </Combobox.Portal>

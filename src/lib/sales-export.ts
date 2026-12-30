@@ -36,14 +36,50 @@ export async function findSalesForExport(where: Prisma.SaleWhereInput) {
       advancePayment: true,
       status: true,
       collectionSuspendedAt: true,
-      collectionRestrictionEvents: { where: { action: "WRITE_OFF" }, take: 1, select: { writtenOffAmount: true } },
-      cancellations: { where: { status: { in: ["REQUESTED", "APPROVED", "SETTLEMENT_PENDING"] } }, take: 1, select: { id: true } },
+      collectionRestrictionEvents: {
+        where: { action: "WRITE_OFF" },
+        take: 1,
+        select: { writtenOffAmount: true },
+      },
+      cancellations: {
+        where: {
+          status: { in: ["REQUESTED", "APPROVED", "SETTLEMENT_PENDING"] },
+        },
+        take: 1,
+        select: { id: true },
+      },
       createdAt: true,
       updatedAt: true,
-      customer: { select: { fullName: true, nic: true, mobile: true, additionalMobile: true, address: true, area: true } },
-      customerSnapshot: { select: { fullName: true, nic: true, mobile: true, additionalMobile: true, address: true, area: true } },
+      customer: {
+        select: {
+          fullName: true,
+          nic: true,
+          mobile: true,
+          additionalMobile: true,
+          address: true,
+          area: true,
+        },
+      },
+      customerSnapshot: {
+        select: {
+          fullName: true,
+          nic: true,
+          mobile: true,
+          additionalMobile: true,
+          address: true,
+          area: true,
+        },
+      },
       salesEmployee: { select: { fullName: true } },
-      items: { where: { effective: true }, select: { productName: true, quantity: true, productBrand: { select: { brand: { select: { name: true } } } } } },
+      items: {
+        where: { effective: true },
+        select: {
+          productId: true,
+          productName: true,
+          quantity: true,
+          productBrand: { select: { brand: { select: { name: true } } } },
+        },
+      },
       installments: {
         where: { scheduleCurrent: true },
         orderBy: { installmentNumber: "asc" },
@@ -58,57 +94,163 @@ export async function findSalesForExport(where: Prisma.SaleWhereInput) {
       },
       payments: {
         where: { status: "POSTED" },
-        orderBy: [{ paymentDate: "desc" }, { createdAt: "desc" }, { id: "desc" }],
-        select: { amount: true, paymentDate: true, collectedBy: { select: { fullName: true } } },
+        orderBy: [
+          { paymentDate: "desc" },
+          { createdAt: "desc" },
+          { id: "desc" },
+        ],
+        select: {
+          amount: true,
+          paymentDate: true,
+          collectedBy: { select: { fullName: true } },
+        },
       },
     },
   });
 }
 
-export function salesExportCsv(sales: Awaited<ReturnType<typeof findSalesForExport>>) {
+export function salesExportCsv(
+  sales: Awaited<ReturnType<typeof findSalesForExport>>,
+) {
   const headers = [
-    "Bill Number", "Customer Name", "NIC", "Primary Mobile", "Additional Mobile", "Address", "Collection Area",
-    "Sale Date", "Salesman", "Product Line Count", "Total Quantity", "Product Names", "Brands", "Sale Total",
-    "Advance Payment", "Posted Collections", "Total Received", "Outstanding Balance", "Payment Progress",
-    "Installment Count", "First Due Date", "First Installment Amount", "Next Unpaid Due Date", "Final Due Date",
-    "Final Installment Amount", "Payment Count", "Latest Payment Date", "Latest Payment Amount", "Last Collected By",
-    "Sale Status", "Registered At", "Last Updated", "Collection Status", "Recorded Write-off Amount", "Collectible Balance",
+    "Bill Number",
+    "Customer Name",
+    "NIC",
+    "Primary Mobile",
+    "Additional Mobile",
+    "Address",
+    "Collection Area",
+    "Sale Date",
+    "Salesman",
+    "Products",
+    "Total Quantity",
+    "Product Names",
+    "Brands",
+    "Sale Total",
+    "Advance Payment",
+    "Posted Collections",
+    "Total Received",
+    "Outstanding Balance",
+    "Payment Progress",
+    "Installment Count",
+    "First Due Date",
+    "First Installment Amount",
+    "Next Unpaid Due Date",
+    "Final Due Date",
+    "Final Installment Amount",
+    "Payment Count",
+    "Latest Payment Date",
+    "Latest Payment Amount",
+    "Last Collected By",
+    "Sale Status",
+    "Registered At",
+    "Last Updated",
+    "Collection Status",
+    "Recorded Write-off Amount",
+    "Collectible Balance",
   ];
   const rows = sales.map((sale) => {
     const customer = sale.customerSnapshot ?? sale.customer;
-    const posted = sale.payments.reduce((sum, payment) => sum.plus(payment.amount), new Prisma.Decimal(0));
+    const posted = sale.payments.reduce(
+      (sum, payment) => sum.plus(payment.amount),
+      new Prisma.Decimal(0),
+    );
     const received = sale.advancePayment.plus(posted);
-    const outstanding = Prisma.Decimal.max(new Prisma.Decimal(0), sale.totalAmount.minus(received));
+    const outstanding = Prisma.Decimal.max(
+      new Prisma.Decimal(0),
+      sale.totalAmount.minus(received),
+    );
     const first = sale.installments[0];
     const final = sale.installments.at(-1);
     const nextUnpaid = sale.installments.find((installment) =>
-      installment.allocations.reduce((sum, allocation) => sum.plus(allocation.amount), new Prisma.Decimal(0)).lt(installment.scheduledAmount),
+      installment.allocations
+        .reduce(
+          (sum, allocation) => sum.plus(allocation.amount),
+          new Prisma.Decimal(0),
+        )
+        .lt(installment.scheduledAmount),
     );
     const latest = sale.payments[0];
     const products = [...new Set(sale.items.map((item) => item.productName))];
-    const brands = [...new Set(sale.items.map((item) => item.productBrand?.brand.name).filter((value): value is string => Boolean(value)))];
-    const progress = sale.totalAmount.isZero() ? 100 : Prisma.Decimal.min(new Prisma.Decimal(100), received.div(sale.totalAmount).mul(100)).toFixed(1);
-    const suspended = sale.status === "ACTIVE" && Boolean(sale.collectionSuspendedAt);
+    const brands = [
+      ...new Set(
+        sale.items
+          .map((item) => item.productBrand?.brand.name)
+          .filter((value): value is string => Boolean(value)),
+      ),
+    ];
+    const progress = sale.totalAmount.isZero()
+      ? 100
+      : Prisma.Decimal.min(
+          new Prisma.Decimal(100),
+          received.div(sale.totalAmount).mul(100),
+        ).toFixed(1);
+    const suspended =
+      sale.status === "ACTIVE" && Boolean(sale.collectionSuspendedAt);
     const writeOff = sale.collectionRestrictionEvents?.[0]?.writtenOffAmount;
-    const unpaid = sale.installments.map(installment => installment.allocations.reduce(
-      (amount, allocation) => amount.minus(allocation.amount), installment.scheduledAmount,
-    ));
-    const canCollect = sale.status === "ACTIVE" && !suspended && !sale.cancellations?.length && outstanding.gt(0)
-      && unpaid.every(amount => amount.gte(0))
-      && unpaid.reduce((sum, amount) => sum.plus(amount), new Prisma.Decimal(0)).eq(outstanding);
+    const unpaid = sale.installments.map((installment) =>
+      installment.allocations.reduce(
+        (amount, allocation) => amount.minus(allocation.amount),
+        installment.scheduledAmount,
+      ),
+    );
+    const canCollect =
+      sale.status === "ACTIVE" &&
+      !suspended &&
+      !sale.cancellations?.length &&
+      outstanding.gt(0) &&
+      unpaid.every((amount) => amount.gte(0)) &&
+      unpaid
+        .reduce((sum, amount) => sum.plus(amount), new Prisma.Decimal(0))
+        .eq(outstanding);
     return [
-      sale.billNumber, customer.fullName, customer.nic, customer.mobile, customer.additionalMobile, customer.address, customer.area,
-      formatDate(sale.saleDate), sale.salesEmployee?.fullName, sale.items.length, sale.items.reduce((sum, item) => sum + item.quantity, 0),
-      products.join(", "), brands.join(", "), money(sale.totalAmount), money(sale.advancePayment), money(posted), money(received),
-      money(outstanding), `${progress}%`, sale.installments.length, formatDate(first?.dueDate), first ? money(first.scheduledAmount) : "",
-      formatDate(nextUnpaid?.dueDate), formatDate(final?.dueDate), final ? money(final.scheduledAmount) : "", sale.payments.length,
-      formatDate(latest?.paymentDate), latest ? money(latest.amount) : "", latest?.collectedBy.fullName, sale.status,
-      formatDate(sale.createdAt), formatDate(sale.updatedAt),
-      suspended ? "Collections Suspended" : sale.status === "WRITTEN_OFF" ? "Written Off" : canCollect ? "Open" : "Unavailable",
-      writeOff ? money(writeOff) : "", canCollect ? money(outstanding) : "0.00",
+      sale.billNumber,
+      customer.fullName,
+      customer.nic,
+      customer.mobile,
+      customer.additionalMobile,
+      customer.address,
+      customer.area,
+      formatDate(sale.saleDate),
+      sale.salesEmployee?.fullName,
+      new Set(sale.items.map((item) => item.productId)).size,
+      sale.items.reduce((sum, item) => sum + item.quantity, 0),
+      products.join(", "),
+      brands.join(", "),
+      money(sale.totalAmount),
+      money(sale.advancePayment),
+      money(posted),
+      money(received),
+      money(outstanding),
+      `${progress}%`,
+      sale.installments.length,
+      formatDate(first?.dueDate),
+      first ? money(first.scheduledAmount) : "",
+      formatDate(nextUnpaid?.dueDate),
+      formatDate(final?.dueDate),
+      final ? money(final.scheduledAmount) : "",
+      sale.payments.length,
+      formatDate(latest?.paymentDate),
+      latest ? money(latest.amount) : "",
+      latest?.collectedBy.fullName,
+      sale.status,
+      formatDate(sale.createdAt),
+      formatDate(sale.updatedAt),
+      suspended
+        ? "Collections Suspended"
+        : sale.status === "WRITTEN_OFF"
+          ? "Written Off"
+          : canCollect
+            ? "Open"
+            : "Unavailable",
+      writeOff ? money(writeOff) : "",
+      canCollect ? money(outstanding) : "0.00",
     ];
   });
-  return [headers.map(csvCell).join(","), ...rows.map((row) => row.map(csvCell).join(","))].join("\r\n");
+  return [
+    headers.map(csvCell).join(","),
+    ...rows.map((row) => row.map(csvCell).join(",")),
+  ].join("\r\n");
 }
 
 export function csvDownload(csv: string, filename: string) {

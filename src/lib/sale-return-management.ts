@@ -77,7 +77,7 @@ async function workflow(tx: Prisma.TransactionClient, input: { saleId: string; c
   });
   if (!cancellation || cancellation.updatedAt.getTime() !== input.expectedCancellationUpdatedAt.getTime()) fail("STALE_WORKFLOW", "Reload the cancellation workflow before continuing.");
   if (cancellation.status !== "SETTLEMENT_PENDING" || !cancellation.approvedByUserId || !cancellation.settlement) fail("INELIGIBLE_CANCELLATION", "Return evidence requires an approved cancellation in settlement planning.");
-  if (!new Set(["ACTIVE", "PAID"]).has(cancellation.sale.status)) fail("INELIGIBLE_SALE", "This Sale is not eligible for return management.");
+  if (!cancellation.sale || !new Set(["ACTIVE", "PAID"]).has(cancellation.sale.status)) fail("INELIGIBLE_SALE", "This Sale is not eligible for return management.");
   return cancellation;
 }
 

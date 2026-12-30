@@ -67,7 +67,7 @@ async function DashboardContent() {
       FROM months m ORDER BY m.month`,
     collectionOverview(day),
     prisma.payment.findMany({ where: { status: "POSTED" }, orderBy: [{ paymentDate: "desc" }, { createdAt: "desc" }, { id: "desc" }], take: 6,
-      select: { id: true, amount: true, paymentDate: true, sale: { select: { billNumber: true, customer: { select: { fullName: true } } } }, collectedBy: { select: { fullName: true } } } }),
+      select: { id: true, amount: true, paymentDate: true, sale: { select: { billNumber: true, customer: { select: { fullName: true } } } }, saleIdentity: { select: { originalBillNumber: true, customerSnapshot: { select: { fullName: true } } } }, collectedBy: { select: { fullName: true } } } }),
   ]);
 
   const chartData: MonthlyPerformance[] = months.map(({ key, label }) => {
@@ -109,7 +109,7 @@ async function DashboardContent() {
     <Card className="gap-0 overflow-hidden border-border/70 py-0 shadow-sm">
       <CardHeader className="border-b border-border/70 px-4 py-3.5 sm:px-5"><CardTitle className="text-sm">Recent collections</CardTitle><CardDescription>Latest posted payments</CardDescription></CardHeader>
       {recent.length ? <CardContent className="divide-y divide-border/60 p-0">{recent.map((payment) => <div key={payment.id} className="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-3 sm:px-5">
-        <div className="min-w-0"><p className="truncate text-sm font-medium">{payment.sale.customer.fullName}</p><p className="text-xs text-muted-foreground">Bill {payment.sale.billNumber} · {payment.collectedBy.fullName} · {formatBusinessDay(collectionDay(payment.paymentDate))}</p></div><span className="shrink-0 text-sm font-semibold tabular-nums">{formatCurrency(payment.amount)}</span>
+        <div className="min-w-0"><p className="truncate text-sm font-medium">{payment.sale?.customer.fullName ?? payment.saleIdentity.customerSnapshot?.fullName ?? "Archived customer"}</p><p className="text-xs text-muted-foreground">Bill {payment.sale?.billNumber ?? payment.saleIdentity.originalBillNumber ?? "Archived sale"} · {payment.collectedBy.fullName} · {formatBusinessDay(collectionDay(payment.paymentDate))}</p></div><span className="shrink-0 text-sm font-semibold tabular-nums">{formatCurrency(payment.amount)}</span>
       </div>)}</CardContent> : <CardContent className="px-4 py-10 text-center text-sm text-muted-foreground">No posted collections yet.</CardContent>}
     </Card>
     <p className="flex items-center gap-1.5 text-xs text-muted-foreground"><CircleHelp className="size-3.5" />Products sold is a gross count; physical returns are not deducted.</p>

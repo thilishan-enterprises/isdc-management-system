@@ -132,16 +132,17 @@ async function EmployeeDetailsContent({ params, searchParams }: EmployeeDetailsP
     window = result.window;
     columns = [{ key: "bill", header: "Bill / customer" }, { key: "day", header: "Collection date" },
       { key: "total", header: "Amount", align: "right" }, { key: "method", header: "Method" }, { key: "status", header: "Status" }, { key: "batch", header: "Collection group" }];
-    rows = payments.map(payment => {
+    rows = payments.flatMap(payment => {
+      if (!payment.sale) return [];
       const detail = "/collections?" + new URLSearchParams({ view: "payments", payment: payment.id });
-      return { id: payment.id, href: detail, cells: {
+      return [{ id: payment.id, href: detail, cells: {
         bill: <><Link href={detail} className="font-semibold hover:underline">{payment.sale.billNumber}</Link>
           <p className="text-muted-foreground">{(payment.sale.customerSnapshot ?? payment.sale.customer).fullName}</p></>,
         day: collectionDay(payment.paymentDate), total: format(payment.amount), method: payment.method ? titleCase(payment.method) : "Not recorded",
         status: titleCase(payment.status), batch: <details className="min-w-40"><summary className="cursor-pointer">{payment.collectionBatch.kind ? titleCase(payment.collectionBatch.kind) : "Historical group"}</summary>
           <p>{payment.collectionBatchId}</p><p>Recorded by {payment.collectionBatch.enteredBy.username}</p>
           <p>Sold by {payment.sale.salesEmployee?.fullName ?? "Not recorded"}</p></details>,
-      } };
+      } }];
     });
   } else {
     const days = await employeeActivity(id, month);

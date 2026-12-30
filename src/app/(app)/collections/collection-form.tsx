@@ -560,9 +560,9 @@ export function CollectionForm({ today, collectors, commissionRate: initialColle
           <AppTextarea aria-label="Notes or reference" className="mt-2 min-h-14" maxLength={1000} value={notes} onChange={event => setNotes(event.target.value)} />
         </details>
         {!batch && <>
-          <DriverOption key={editing} employeeId={employee} day={day} activity="COLLECTIONS" locked={busy || Boolean(review)}
+          <DriverOption key={`driver-${editing ?? "new"}`} employeeId={employee} day={day} activity="COLLECTIONS" locked={busy || Boolean(review)}
             restoredDecision={matchingDriver?.decision} preserveRestoredDecision={!!matchingDriver} onDecision={setDriverDecision} />
-          <VehicleDriverSelector key={editing} employeeId={employee} day={day} value={vehicleId}
+          <VehicleDriverSelector key={`vehicle-${editing ?? "new"}`} employeeId={employee} day={day} value={vehicleId}
             restoredId={matchingDriver?.vehicle} onChange={setVehicleId} disabled={locked || driverDecision === "decline"} />
         </>}
         {batch && !!typedAmount && typedAmount <= sale.outstanding && <div className="rounded-lg bg-muted/55 p-2"><p className="mb-1 text-xs font-semibold">Expected allocation</p>

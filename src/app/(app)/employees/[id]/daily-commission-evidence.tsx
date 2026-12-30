@@ -21,7 +21,7 @@ export async function DailyCommissionEvidence({ employeeId, day }: { employeeId:
     prisma.employeeCommissionSource.findMany({ where: { employeeId, businessDate: date },
       orderBy: { saleItemId: "asc" }, select: {
         id: true, productName: true, brandName: true, quantity: true, unitCommission: true, amount: true,
-        saleItem: { select: { sale: { select: { billNumber: true, status: true } } } },
+        saleItem: { select: { sale: { select: { billNumber: true, status: true } }, saleIdentity: { select: { originalBillNumber: true } } } },
       } }),
     prisma.employeeCollectionCommission.findMany({ where: { employeeId, businessDate: date },
       orderBy: [{ postedAt: "asc" }, { batchId: "asc" }] }),
@@ -121,7 +121,7 @@ export async function DailyCommissionEvidence({ employeeId, day }: { employeeId:
       <h3 className="flex items-center justify-between text-sm font-semibold">Sales <span className="tabular-nums">{format(sales.reduce((sum, row) => sum.plus(corrected("SALES", row.id, row.amount).amount ?? 0), new Prisma.Decimal(0)))}</span></h3>
       {sales.map(sale => <details key={sale.id} className="group rounded-lg border p-2">
         <DisclosureSummary className="text-sm">{sale.productName}{sale.brandName ? " · " + sale.brandName : ""} · {sale.amount ? format(corrected("SALES", sale.id, sale.amount).amount ?? new Prisma.Decimal(0)) : "Unresolved"}</DisclosureSummary>
-        <div className="space-y-2 pt-2 text-sm"><p>Bill {sale.saleItem.sale.billNumber} · {sale.saleItem.sale.status.toLowerCase().replace("_", " ")}</p>
+        <div className="space-y-2 pt-2 text-sm"><p>Bill {sale.saleItem.sale?.billNumber ?? sale.saleItem.saleIdentity.originalBillNumber ?? "Archived sale"}{sale.saleItem.sale ? ` · ${sale.saleItem.sale.status.toLowerCase().replace("_", " ")}` : " · deleted sale"}</p>
         <p>{sale.quantity} units · {sale.unitCommission ? format(sale.unitCommission) + " per unit" : "Commission unknown"}</p>
         {correctionForm("SALES", sale.id, sale.amount)}</div>
       </details>)}

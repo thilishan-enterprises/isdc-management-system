@@ -22,15 +22,16 @@ type PageStatsProps = {
   togglePosition?: "top-right" | "bottom-right";
 };
 
-export function PageStatsToolbarToggle({ visible, onVisibleChange }: {
+export function PageStatsToolbarToggle({ visible, onVisibleChange, size = "icon-sm" }: {
   visible: boolean;
   onVisibleChange: (visible: boolean) => void;
+  size?: "icon-sm" | "icon-lg";
 }) {
   const label = visible ? "Hide statistics" : "Show statistics";
   return (
     <Tooltip>
       <TooltipTrigger render={
-        <Button type="button" variant="outline" size="icon-sm" aria-label={label}
+        <Button type="button" variant="outline" size={size} aria-label={label}
           aria-expanded={visible} onClick={() => onVisibleChange(!visible)} />
       }>
         <ChartNoAxesColumnIncreasing className="size-4" />

@@ -132,9 +132,10 @@ function paymentRows(
   rows: PaymentHistoryRow[],
   params: Record<string, string>,
 ): DataTableRow[] {
-  return rows.map((row) => {
+  return rows.flatMap((row) => {
+    if (!row.sale) return [];
     const href = collectionHref(params, { view: "payments", payment: row.id });
-    return {
+    return [{
       id: row.id,
       href,
       cells: {
@@ -173,7 +174,7 @@ function paymentRows(
         ),
         collector: row.collectedBy.fullName,
       },
-    };
+    }];
   });
 }
 
@@ -244,7 +245,7 @@ async function PaymentDetail({
     returnTo && !params.receipt
       ? "Back to Collections"
       : "Back to Payment History";
-  if (!payment)
+  if (!payment || !payment.sale)
     return (
       <PageHeader
         title="Payment unavailable"
@@ -385,7 +386,8 @@ async function CollectionGroup({ id, back }: { id: string; back?: string }) {
     },
   });
   if (submission) {
-    const payments = submission.batches.flatMap(row => row.payments.map(payment => ({ ...payment, date: row.collectionDate, commission: row.commissionSource })));
+    const payments = submission.batches.flatMap(row => row.payments.flatMap(payment =>
+      payment.sale ? [{ ...payment, date: row.collectionDate, commission: row.commissionSource }] : []));
     const posted = payments.filter(row => row.status === "POSTED");
     const sumAmount = (rows: typeof posted) => rows.reduce((sum, row) => sum.plus(row.amount), new Prisma.Decimal(0));
     const sumCommission = (field: "gross" | "entryExpenses" | "net" | "amount") => submission.batches.reduce(
@@ -409,7 +411,7 @@ async function CollectionGroup({ id, back }: { id: string; back?: string }) {
       ]} />
       <div className="divide-y border-t">
         {payments.map((row, index) => <div key={index} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs">
-          <span>{collectionDay(row.date)} · Bill {row.sale.billNumber} · {row.collectedBy.fullName} · {row.method === "CASH" ? "Cash" : row.method === "BANK_TRANSFER" ? "Bank transfer" : "Not recorded"}</span>
+          <span>{collectionDay(row.date)} · Bill {row.sale?.billNumber ?? "Archived sale"} · {row.collectedBy.fullName} · {row.method === "CASH" ? "Cash" : row.method === "BANK_TRANSFER" ? "Bank transfer" : "Not recorded"}</span>
           <strong className="tabular-nums">{row.status === "POSTED" ? money(row.amount) : `${money(row.amount)} · Voided`}</strong>
         </div>)}
       </div>

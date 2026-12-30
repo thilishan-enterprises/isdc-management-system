@@ -24,6 +24,7 @@ type AppDatePickerProps = {
   className?: string;
   id?: string;
   max?: string;
+  min?: string;
   allowTyping?: boolean;
   displayMonth?: string;
 };
@@ -53,17 +54,19 @@ export function AppDatePicker({
   className,
   id,
   max,
+  min,
   allowTyping = false,
   displayMonth,
 }: AppDatePickerProps) {
   const selectedDate = parseDate(value);
   const requestedMonth = parseDate(displayMonth ?? "");
   const maxDate = max ? parseDate(max) : undefined;
+  const minDate = min ? parseDate(min) : undefined;
   const [open, setOpen] = useState(false);
   const [calendarMonth, setCalendarMonth] = useState<Date | undefined>();
   const [typed, setTyped] = useState("");
   const typedDate = parseDate(typed);
-  const validTyped = /^\d{4}-\d{2}-\d{2}$/.test(typed) && Boolean(typedDate) && (!max || typed <= max);
+  const validTyped = /^\d{4}-\d{2}-\d{2}$/.test(typed) && Boolean(typedDate) && (!max || typed <= max) && (!min || typed >= min);
 
   return (
     <>
@@ -83,7 +86,7 @@ export function AppDatePicker({
                 className,
               )}
             >
-              <span>
+              <span className="min-w-0 truncate">
                 {selectedDate
                   ? format(selectedDate, "dd MMM yyyy")
                   : placeholder}
@@ -113,8 +116,13 @@ export function AppDatePicker({
             mode="single"
             month={calendarMonth}
             onMonthChange={setCalendarMonth}
+            startMonth={minDate ? new Date(minDate.getFullYear(), minDate.getMonth(), 1) : undefined}
+            endMonth={maxDate ? new Date(maxDate.getFullYear(), maxDate.getMonth(), 1) : undefined}
             selected={selectedDate}
-            disabled={maxDate ? { after: maxDate } : undefined}
+            disabled={[
+              ...(minDate ? [{ before: minDate }] : []),
+              ...(maxDate ? [{ after: maxDate }] : []),
+            ]}
             onSelect={(date) => {
               if (!date) return;
 

@@ -98,12 +98,29 @@ function fixtureSales(): FixtureSale[] {
     {
       billNumber: "9182",
       customer: {
-        fullName: "Historical Customer",
+        fullName: "Current Customer Name",
         nic: "123456789",
         mobile: "0711111111",
         additionalMobile: null,
-        address: "Current address",
-        sales: [{ billNumber: "9182", customerSnapshot: { fullName: "Old Customer Name", nic: "987654321", mobile: "07711114286", additionalMobile: "0760000000", address: "Old Street" } }],
+        address: "New Street",
+        sales: [
+          { billNumber: "9182", customerSnapshot: { fullName: "Old Customer Name", nic: "987654321", mobile: "07711114286", additionalMobile: "0760000000", address: "Old Street" } },
+          { billNumber: "9183", customerSnapshot: { fullName: "Current Customer Name", nic: "123456789", mobile: "0711111111", additionalMobile: null, address: "New Street" } },
+        ],
+      },
+    },
+    {
+      billNumber: "9183",
+      customer: {
+        fullName: "Current Customer Name",
+        nic: "123456789",
+        mobile: "0711111111",
+        additionalMobile: null,
+        address: "New Street",
+        sales: [
+          { billNumber: "9182", customerSnapshot: { fullName: "Old Customer Name", nic: "987654321", mobile: "07711114286", additionalMobile: "0760000000", address: "Old Street" } },
+          { billNumber: "9183", customerSnapshot: { fullName: "Current Customer Name", nic: "123456789", mobile: "0711111111", additionalMobile: null, address: "New Street" } },
+        ],
       },
     },
   ];
@@ -119,7 +136,7 @@ test("Bill Number mode matches the exact bill and same-customer linked sales onl
 });
 
 test("Customer Details mode can find a four-digit mobile fragment", () => {
-  assert.deepEqual(search("4286").map((sale) => sale.billNumber), ["4286", "2714", "3459", "9182"]);
+  assert.deepEqual(search("4286").map((sale) => sale.billNumber), ["4286", "2714", "3459", "9182", "9183"]);
 });
 
 test("Customer Details mode retains NIC, name, address and additional mobile matching", () => {
@@ -130,9 +147,19 @@ test("Customer Details mode retains NIC, name, address and additional mobile mat
 });
 
 test("Customer Details mode searches historical sale-time customer snapshots", () => {
-  assert.deepEqual(search("Old Customer Name").map((sale) => sale.billNumber), ["9182"]);
-  assert.deepEqual(search("987654321").map((sale) => sale.billNumber), ["9182"]);
-  assert.deepEqual(search("Old Street").map((sale) => sale.billNumber), ["9182"]);
+  assert.deepEqual(search("Old Customer Name").map((sale) => sale.billNumber), ["9182", "9183"]);
+  assert.deepEqual(search("987654321").map((sale) => sale.billNumber), ["9182", "9183"]);
+  assert.deepEqual(search("Old Street").map((sale) => sale.billNumber), ["9182", "9183"]);
+});
+
+test("current and historical customer names find related bills once each", () => {
+  const currentProfileResults = search("Current Customer Name").map((sale) => sale.billNumber);
+  const historicalProfileResults = search("Old Customer Name").map((sale) => sale.billNumber);
+  assert.deepEqual(currentProfileResults, ["9182", "9183"]);
+  assert.deepEqual(historicalProfileResults, ["9182", "9183"]);
+  assert.equal(new Set(currentProfileResults).size, currentProfileResults.length);
+  assert.equal(new Set(historicalProfileResults).size, historicalProfileResults.length);
+  assert.equal(currentProfileResults.length, 2, "The root Sale predicate should produce the accurate filtered count.");
 });
 
 test("switching modes changes search conditions from partial identity to exact bill lookup", () => {

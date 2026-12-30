@@ -14,7 +14,7 @@ import { FormField } from "@/components/common/form-field";
 import { Button } from "@/components/ui/button";
 import { ConfirmationDialog } from "@/components/common/confirmation-dialog";
 import { notify } from "@/lib/notify";
-import { addCalendarMonths } from "@/lib/vehicle-management";
+import { addCalendarMonths } from "@/lib/vehicle-date";
 import { assignVehicleDriver, changeVehicleStatus, getVehicleDriverContext, recordMaintenance, recordVehicleExpense, rescheduleMaintenance, searchVehicleEmployees, updateVehicle } from "./actions";
 
 type VehicleInfo = { id: string; name: string; registrationNumber: string; vehicleType: string | null; notes: string | null; version: number; isActive: boolean; lastMaintenanceDate: string; nextMaintenanceDate: string; currentOdometerKm?: number | null; licenceExpiryDate?: string; insuranceExpiryDate?: string };

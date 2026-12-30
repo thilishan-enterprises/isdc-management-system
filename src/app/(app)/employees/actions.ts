@@ -7,9 +7,9 @@ import { isValidPrimaryMobile, isValidAdditionalMobile } from "@/lib/customer-co
 import { collectionDate, collectionDay, collectionDayMs } from "@/lib/collection-money";
 import { attendanceLabels, dateText, employeeDay, withinEmployment } from "@/lib/employee-dates";
 import { prisma } from "@/lib/prisma";
-import { DriverRateChanged, driverTaskId, recordDriverDecision } from "@/lib/employee-driver";
+import { DriverRateChanged, driverTaskId, lockEmployeeDriverDays, recordDriverDecision } from "@/lib/employee-driver";
 import { lockEmployeeCommission } from "@/lib/employee-commission-adjustment";
-import { recordVehicleDriverDay } from "@/lib/vehicle-management";
+import { lockVehicleDriverDays, lockVehiclesForShare, recordVehicleDriverDay } from "@/lib/vehicle-management";
 import { AccountSecurityError, employeeAccessChanged, lockAccountLifecycle, verifyAccountActor } from "@/lib/account-security";
 
 const value = (form: FormData, key: string) => String(form.get(key) ?? "").trim();
@@ -294,8 +294,15 @@ export async function addEmployeeAssignments(form: FormData) {
         : await tx.employeeAssignment.create({ data: { employeeId, taskTypeId, day, rate: 0, createdById: actor, updatedById: actor } });
       await audit(tx, actor, "EmployeeAssignment", after.id, prior ? "ASSIGNMENT_REINSTATED" : "ASSIGNMENT_CREATED", prior, after);
     }
+    await lockEmployeeDriverDays(tx, [{ employeeId, day }]);
     const activeVehicles = await tx.vehicleDriverDay.findMany({ where: { employeeId, day, isActive: true }, select: { id: true, vehicleId: true } });
     const remove = activeVehicles.filter(row => !vehicleIds.includes(row.vehicleId));
+    const additions = vehicleIds.filter(id => !activeVehicles.some(row => row.vehicleId === id)).sort((left, right) => left.localeCompare(right));
+    await lockVehicleDriverDays(tx, [
+      ...activeVehicles.map(row => ({ employeeId, vehicleId: row.vehicleId, day })),
+      ...additions.map(vehicleId => ({ employeeId, vehicleId, day })),
+    ]);
+    await lockVehiclesForShare(tx, additions);
     const reasonText = value(form, "vehicleRemovalReason");
     if (remove.length && reasonText.length < 5) fail("Enter a reason of at least five characters to remove vehicle associations.");
     if (vehicleIds.length || activeVehicles.length) {
@@ -308,7 +315,7 @@ export async function addEmployeeAssignments(form: FormData) {
       await tx.auditLog.create({ data: { userId: actor, entityType: "VehicleDriverDay", entityId: row.id, action: "VEHICLE_DRIVER_ASSOCIATION_REMOVED", reason: reasonText,
         beforeData: { employeeId, vehicleId: row.vehicleId, day: dateText(day), isActive: true }, afterData: { employeeId, vehicleId: row.vehicleId, day: dateText(day), isActive: false } } });
     }
-    for (const vehicleId of vehicleIds.filter(id => !activeVehicles.some(row => row.vehicleId === id))) {
+    for (const vehicleId of additions) {
       await recordVehicleDriverDay(tx, { actorId: actor, employeeId, vehicleId, day, sourceType: "ASSIGNMENT", sourceId: `${employeeId}:${dateText(day)}:${vehicleId}` });
     }
   });

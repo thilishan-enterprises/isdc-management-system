@@ -12,8 +12,11 @@ import { DraftPostingError, formDraftDigest, lockDraftForPosting, matchDraftForm
 import { dateText } from "@/lib/employee-dates";
 import { employedOnSql } from "@/lib/employee-employment";
 import { DriverRateChanged, recordDriverDecision, type DriverRateChange } from "@/lib/employee-driver";
-import { lockCommissionRates } from "@/lib/commission-settings";
-import { recordVehicleDriverDay } from "@/lib/vehicle-management";
+import { lockCommissionRates, parseCommissionRate } from "@/lib/commission-settings";
+import { lockVehicleDriverDays, recordVehicleDriverDay } from "@/lib/vehicle-management";
+import { isVehicleEligibleForDate, prepareInitialSaleVehicleAssociation, readSaleVehicleAssociation, saleVehicleSourceId } from "@/lib/sale-vehicle-management";
+import { beginSaleRegistrationAttempt, finalizeSaleRegistrationAttempt, isSaleRegistrationReceiptConflictDetails, parseSaleDriverIntent, runSaleRegistrationTransactionWithRetry, runSaleVehicleRegistrationEffects, saleRegistrationPayloadDigest, saleRegistrationPayloadVersion, saleVehicleWritesEnabled, validateSaleRegistrationRequestKey } from "@/lib/sale-registration-idempotency";
+import { parseSaleRegistrationContext, singleFormValue, type SaleRegistrationContext } from "@/lib/sale-registration-context";
 import { lockEmployeeCommission } from "@/lib/employee-commission-adjustment";
 import { salesCommissionAmount } from "@/lib/employee-commission-money";
 import { lockInventoryProducts } from "@/lib/inventory-lock";
@@ -42,43 +45,131 @@ export type SaleRegistrationState = {
   error?: string;
   driverRateChange?: DriverRateChange;
 };
+
+async function persistInitialSaleVehicle(tx: Prisma.TransactionClient, input: {
+  associationId: string;
+  sale: { id: string; salesEmployeeId: string | null; saleDate: Date; status: string };
+  vehicle: { id: string; name: string; registrationNumber: string; isActive: boolean; deactivatedAt: Date | null };
+  actorId: string;
+  driverDuty: Parameters<typeof prepareInitialSaleVehicleAssociation>[0]["driverDuty"];
+  linkedSource?: { vehicleDriverDayId: string; vehicleDriverDayCreated: boolean; sourceId: string; employeeId: string; vehicleId: string; day: Date };
+  eventId?: string;
+}) {
+  const eventId = input.eventId ?? randomUUID();
+  const prepared = prepareInitialSaleVehicleAssociation({
+    sale: input.sale, vehicle: input.vehicle, actorId: input.actorId, driverDuty: input.driverDuty,
+    associationId: input.associationId, eventId, linkedSource: input.linkedSource,
+  });
+  const event = prepared.event;
+  await tx.$executeRaw`
+    INSERT INTO "SaleVehicleEvent" (
+      id, "saleVehicleId", sequence, "eventType", "previousVehicleId", "newVehicleId", "previousVehicleLabel", "newVehicleLabel",
+      "previousActive", "newActive", "saleDateAtEvent", "previousDriverLinkageState", "newDriverLinkageState",
+      "driverLinkageOriginEventId", "currentDriverSourceEventId", "previousDriverSourceEventId", "deactivatedDriverSourceEventId",
+      "vehicleDriverDayId", "vehicleDriverDayCreated", "driverSourceType", "driverSourceId", "actorId", reason,
+      "operationKey", "operationDigest", "cancellationId", "saleCorrectionId"
+    ) VALUES (
+      ${event.id}, ${event.saleVehicleId}, ${event.sequence}, ${event.eventType}::"SaleVehicleEventType", ${event.previousVehicleId},
+      ${event.newVehicleId}, ${event.previousVehicleLabel}, ${event.newVehicleLabel}, ${event.previousActive}, ${event.newActive},
+      ${event.saleDateAtEvent}::date, ${event.previousDriverLinkageState}::"SaleVehicleDriverLinkageState",
+      ${event.newDriverLinkageState}::"SaleVehicleDriverLinkageState", ${event.driverLinkageOriginEventId},
+      ${event.currentDriverSourceEventId}, ${event.previousDriverSourceEventId}, ${event.deactivatedDriverSourceEventId},
+      ${event.vehicleDriverDayId}, ${event.vehicleDriverDayCreated}, ${event.driverSourceType}, ${event.driverSourceId},
+      ${event.actorId}, ${event.reason}, ${event.operationKey}, ${event.operationDigest}, ${event.cancellationId}, ${event.saleCorrectionId}
+    )
+  `;
+  await tx.auditLog.create({ data: {
+    userId: input.actorId, entityType: "SaleVehicleEvent", entityId: event.id,
+    action: "SALE_VEHICLE_ASSOCIATION_ASSOCIATED",
+    afterData: { saleId: input.sale.id, saleVehicleId: prepared.aggregate.id, eventId: event.id,
+      driverLinkageState: event.newDriverLinkageState, driverSourceId: event.driverSourceId },
+  } });
+}
+
+async function createInitialSaleVehicleAggregate(tx: Prisma.TransactionClient, saleId: string, vehicleId: string, actorId: string) {
+  const associationId = randomUUID();
+  await tx.$executeRaw`
+    INSERT INTO "SaleVehicle" (id, "saleId", "vehicleId", active, "createdById", "updatedById", "createdAt", "updatedAt", version)
+    VALUES (${associationId}, ${saleId}, ${vehicleId}, TRUE, ${actorId}, ${actorId}, now(), now(), 1)
+  `;
+  return associationId;
+}
+
 export async function createSaleRegistration(
   _previousState: SaleRegistrationState,
   formData: FormData,
 ): Promise<SaleRegistrationState> {
   const session = await requireUser();
-  const draftRef = parseDraftRef(formData);
+  const scalarNames = ["draftId", "draftVersion", "driverDecision", "registrationRequestKey", "reviewedDriverRate", "vehicleId",
+    "billNumber", "fullName", "nic", "mobile", "additionalMobile", "address", "area", "guarantorDetails", "salesEmployeeId",
+    "notes", "items", "advancePayment", "monthlyInstallmentAmount", "saleDate", "firstInstallmentDate", "verificationToken",
+    "selectedCustomerId", "updateCustomerProfile"] as const;
+  const scalarValues = new Map<string, FormDataEntryValue | null>();
+  try {
+    for (const name of scalarNames) scalarValues.set(name, singleFormValue(formData, name));
+  } catch {
+    return { error: "invalid" };
+  }
+  const get = (name: typeof scalarNames[number]) => scalarValues.get(name) ?? null;
+  const submittedDraftRef = parseDraftRef(formData);
+  let registrationContext: SaleRegistrationContext;
+  try {
+    registrationContext = parseSaleRegistrationContext(get("draftId"), get("draftVersion"));
+    if ((submittedDraftRef?.id.toLowerCase() ?? null) !== registrationContext.draftId ||
+      (submittedDraftRef?.version ?? null) !== registrationContext.draftVersion) return { error: "invalid" };
+  } catch {
+    return { error: "invalid" };
+  }
+  const draftRef = registrationContext.draftId
+    ? { id: registrationContext.draftId, version: registrationContext.draftVersion as number } : null;
   const draftFields = {
     billNumber: "billNumber", customerName: "fullName", customerAddress: "address", customerNic: "nic",
     customerMobile: "mobile", customerAdditionalMobile: "additionalMobile", selectedCustomerId: "selectedCustomerId",
     customerArea: "area", customerGuarantor: "guarantorDetails", salesEmployeeId: "salesEmployeeId",
-    driverDecision: "driverDecision", vehicleId: "vehicleId", saleDate: "saleDate", firstInstallmentDate: "firstInstallmentDate",
+    driverDecision: "driverDecision", requestKey: "registrationRequestKey", vehicleId: "vehicleId", saleDate: "saleDate", firstInstallmentDate: "firstInstallmentDate",
     advancePayment: "advancePayment", monthlyInstallmentAmount: "monthlyInstallmentAmount", notes: "notes",
   };
   const submissionDigest = draftRef ? formDraftDigest(formData, { ...draftFields, items: "items", profile: "updateCustomerProfile" }) : "";
-  const driverDecision = formData.get("driverDecision");
-  const reviewedDriverRate = formData.get("reviewedDriverRate");
-  const vehicleId = String(formData.get("vehicleId") ?? "").trim();
-  const billNumber = String(formData.get("billNumber") ?? "").trim();
-  const fullName = String(formData.get("fullName") ?? "").trim();
+  const legacyDraftSubmissionDigest = draftRef ? formDraftDigest(formData, {
+    ...Object.fromEntries(Object.entries(draftFields).filter(([key]) => key !== "requestKey")),
+    items: "items", profile: "updateCustomerProfile",
+  }) : "";
+  const driverDecisionRaw = get("driverDecision");
+  const parsedDriverIntent = parseSaleDriverIntent(driverDecisionRaw);
+  if (!parsedDriverIntent.valid) return { error: "invalid" };
+  const driverDecision = parsedDriverIntent.decision ?? undefined;
+  const requestKeyInput = get("registrationRequestKey");
+  if (!validateSaleRegistrationRequestKey(requestKeyInput)) return { error: "registration-key" };
+  const registrationRequestKey = requestKeyInput.toLowerCase();
+  const reviewedDriverRateRaw = get("reviewedDriverRate");
+  if (reviewedDriverRateRaw !== null && typeof reviewedDriverRateRaw !== "string") return { error: "invalid" };
+  const reviewedDriverRate = typeof reviewedDriverRateRaw === "string" ? reviewedDriverRateRaw.trim() : null;
+  const reviewedDriverRateCanonical = driverDecision === "assign" || driverDecision === "suggested"
+    ? parseCommissionRate("driverDailyAmount", reviewedDriverRate ?? "")?.toFixed(2) ?? null : null;
+  if ((driverDecision === "assign" || driverDecision === "suggested") && !reviewedDriverRateCanonical) return { error: "invalid" };
+  const vehicleRaw = get("vehicleId");
+  if (vehicleRaw !== null && typeof vehicleRaw !== "string") return { error: "invalid" };
+  const vehicleId = typeof vehicleRaw === "string" ? vehicleRaw.trim() : "";
+  const billNumber = String(get("billNumber") ?? "").trim();
+  const fullName = String(get("fullName") ?? "").trim();
   const contactValidation = validateCustomerContact({
-    nic: String(formData.get("nic") ?? ""),
-    mobile: String(formData.get("mobile") ?? ""),
-    additionalMobile: String(formData.get("additionalMobile") ?? ""),
+    nic: String(get("nic") ?? ""),
+    mobile: String(get("mobile") ?? ""),
+    additionalMobile: String(get("additionalMobile") ?? ""),
   });
   const { nic, mobile, additionalMobile } = contactValidation.normalized;
-  const address = String(formData.get("address") ?? "").trim();
-  const area = normalizeCollectionArea(String(formData.get("area") ?? ""));
+  const address = String(get("address") ?? "").trim();
+  const area = normalizeCollectionArea(String(get("area") ?? ""));
   const guarantorDetails = String(
-    formData.get("guarantorDetails") ?? "",
+    get("guarantorDetails") ?? "",
   ).trim();
-  const employeeInput = formData.get("salesEmployeeId");
+  const employeeInput = get("salesEmployeeId");
   if (employeeInput === null || employeeInput === "") return { error: "employee-required" };
   if (typeof employeeInput !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(employeeInput)) return { error: "employee" };
   const salesEmployeeId = employeeInput;
-  const notes = String(formData.get("notes") ?? "").trim();
+  const notes = String(get("notes") ?? "").trim();
   // Read multiple sale items from the form.
-  const itemsText = String(formData.get("items") ?? "");
+  const itemsText = String(get("items") ?? "");
   let parsedItems: unknown;
   try {
     parsedItems = JSON.parse(itemsText);
@@ -163,18 +254,18 @@ export async function createSaleRegistration(
       lineTotalCents,
     });
   }
-  const advanceInput = String(formData.get("advancePayment") ?? "").trim();
+  const advanceInput = String(get("advancePayment") ?? "").trim();
   const advanceCents =
     advanceInput === "" ? 0 : parseMoneyToCents(advanceInput);
   const monthlyInput = String(
-    formData.get("monthlyInstallmentAmount") ?? "",
+    get("monthlyInstallmentAmount") ?? "",
   ).trim();
   const monthlyCents = advanceCents === totalCents ? 0 : parseMoneyToCents(
     monthlyInput,
   );
-  const saleDate = parseIsoDate(String(formData.get("saleDate") ?? ""));
+  const saleDate = parseIsoDate(String(get("saleDate") ?? ""));
   const firstInstallmentDate = advanceCents === totalCents ? saleDate : parseIsoDate(
-    String(formData.get("firstInstallmentDate") ?? ""),
+    String(get("firstInstallmentDate") ?? ""),
   );
   const valid =
     isValidSaleBillNumber(billNumber) &&
@@ -197,10 +288,10 @@ export async function createSaleRegistration(
   if (!valid) {
     return { error: "invalid" };
   }
-  const verificationToken = String(formData.get("verificationToken") ?? "");
-  const selectedCustomerId = String(formData.get("selectedCustomerId") ?? "");
+  const verificationToken = String(get("verificationToken") ?? "");
+  const selectedCustomerId = String(get("selectedCustomerId") ?? "");
   const updateCustomerProfile =
-    String(formData.get("updateCustomerProfile") ?? "") === "1";
+    String(get("updateCustomerProfile") ?? "") === "1";
   const verifiedRecord = verifyRecordToken(verificationToken, {
     userId: session.user.id,
     billNumber,
@@ -214,7 +305,6 @@ export async function createSaleRegistration(
     selectedCustomerId,
     updateCustomerProfile,
   });
-  if (!verifiedRecord) return { error: "verification" };
 
   const installmentPlan = createInstallmentPlan({
     totalCents,
@@ -226,24 +316,53 @@ export async function createSaleRegistration(
   if (!installmentPlan.success) return { error: installmentPlan.error };
 
   const { balanceCents, installments } = installmentPlan.plan;
+  const registrationDigest = saleRegistrationPayloadDigest({
+    billNumber, customer: { selectedCustomerId: selectedCustomerId || null, fullName, address, nic, mobile,
+      additionalMobile: additionalMobile || null, area: area || null, guarantorDetails: guarantorDetails || null,
+      notes: notes || null, updateCustomerProfile,
+      profileApprovalActorId: updateCustomerProfile ? signedRecordApprovalActorId(verificationToken) : null },
+    salespersonId: salesEmployeeId, saleDate: dateText(saleDate),
+    items: items.map(item => ({ productId: item.productId, productBrandId: item.productBrandId,
+      quantity: item.quantity, unitPriceCents: item.unitPriceCents, lineTotalCents: item.lineTotalCents })),
+    totalCents, advanceCents, monthlyCents, firstInstallmentDate: dateText(firstInstallmentDate),
+    installments: installments.map(item => ({ number: item.installmentNumber, dueDate: dateText(item.dueDate), amountCents: item.amountCents })),
+    vehicleId: vehicleId || null,
+    driverDecision: { supplied: parsedDriverIntent.supplied, value: driverDecisionRaw },
+    reviewedDriverRate: reviewedDriverRateCanonical,
+    submittedDraft: registrationContext,
+  });
+  let deletedRegistrationReplay = false;
   try {
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      try {
-        await prisma.$transaction(async (tx) => {
+    await runSaleRegistrationTransactionWithRetry(() => prisma.$transaction(async (tx) => {
+      const start = await beginSaleRegistrationAttempt({
+        lockRequest: async () => { await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtext('sale-registration-request'), hashtext(${session.user.id + ":" + registrationRequestKey}))`; },
+        readReceipt: async () => {
+          const rows = await tx.$queryRaw<{ payloadVersion: number; payloadDigest: string; originalSaleId: string; saleId: string | null }[]>`
+            SELECT "payloadVersion", "payloadDigest", "originalSaleId", "saleId"
+            FROM "SaleRegistrationSubmission" WHERE "actorId"=${session.user.id} AND "requestKey"=${registrationRequestKey}::uuid
+          `;
+          return rows[0] ?? null;
+        },
+        digest: registrationDigest, vehicleSelected: Boolean(vehicleId), driverDecision: driverDecision ?? null,
+        vehicleWritesEnabled: saleVehicleWritesEnabled(process.env.SALE_VEHICLE_WRITES_ENABLED),
+      });
+      if (start === "DELETED") { deletedRegistrationReplay = true; return; }
+      if (start === "COMPLETED") return;
       const draft = draftRef && await lockDraftForPosting(tx, session.user, "SALE", draftRef);
       if (draft?.receipt) {
-        if (draft.receipt !== submissionDigest) throw new DraftPostingError();
+        if (draft.receipt !== submissionDigest && draft.receipt !== legacyDraftSubmissionDigest) throw new DraftPostingError();
         return;
       }
       if (draft) {
         const payload = matchDraftForm(draft.payload, formData, draftFields);
         const savedItems = payload.selectedItems;
-        if (!Array.isArray(savedItems) || payload.profileUpdateRequested !== (formData.get("updateCustomerProfile") === "1") ||
+        if (!Array.isArray(savedItems) || payload.profileUpdateRequested !== (get("updateCustomerProfile") === "1") ||
           JSON.stringify(savedItems.map(item => {
             if (!item || typeof item !== "object" || Array.isArray(item)) throw new DraftPostingError();
             return { productId: item.productId, productBrandId: item.productBrandId, quantity: item.quantity, unitPrice: item.unitPrice };
           })) !== JSON.stringify(parsedItems)) throw new DraftPostingError();
       }
+      if (!verifiedRecord) throw new Error("CUSTOMER_UNAVAILABLE");
       // Hold the employee active through the sale commit, including concurrent deactivation.
       const [employee] = await tx.$queryRaw<{ id: string }[]>`
         SELECT e.id FROM "Employee" e WHERE e.id=${salesEmployeeId} AND e."isActive"
@@ -385,9 +504,11 @@ export async function createSaleRegistration(
             additionalMobile:
               additionalMobile || selected.additionalMobile || null,
             address,
-            area: area || selected.area || null,
+            area: verifiedRecord.area || selected.area || null,
             guarantorDetails:
-              guarantorDetails || selected.guarantorDetails || null,
+              verifiedRecord.guarantorDetails ||
+              selected.guarantorDetails ||
+              null,
           };
           const [nicOwner, phoneOwner] = await Promise.all([
             tx.customer.findFirst({
@@ -541,18 +662,62 @@ export async function createSaleRegistration(
         },
       });
 
-      if (driverDecision === "assign" || driverDecision === "decline" || driverDecision === "suggested") {
-        await recordDriverDecision(tx, salesEmployeeId, saleDate, session.user.id, driverDecision, "SALES",
-          typeof reviewedDriverRate === "string" ? reviewedDriverRate : null);
-      }
-      if (vehicleId) {
-        if (vehicleId.length > 100 || driverDecision === "decline") throw new Error("VEHICLE_REQUIRES_DRIVER");
-        if (driverDecision !== "assign" && driverDecision !== "suggested") {
-          await recordDriverDecision(tx, salesEmployeeId, saleDate, session.user.id, "assign", "SALES",
-            typeof reviewedDriverRate === "string" ? reviewedDriverRate : null);
+      await runSaleVehicleRegistrationEffects({
+        decision: driverDecision ?? null,
+        vehicleSelected: Boolean(vehicleId),
+        applyDecision: decision => recordDriverDecision(tx, salesEmployeeId, saleDate, session.user.id, decision, "SALES", reviewedDriverRate),
+        readAssignedDuty: async () => {
+          const assignedRows = await tx.$queryRaw<{ assigned: boolean }[]>`
+            SELECT assigned FROM "EmployeeDriverDay" WHERE "employeeId"=${salesEmployeeId} AND day=${saleDate}::date FOR UPDATE
+          `;
+          const dutyAssigned = assignedRows[0]?.assigned === true;
+          if (dutyAssigned) await lockVehicleDriverDays(tx, [{ employeeId: salesEmployeeId, vehicleId, day: saleDate }]);
+          return dutyAssigned;
+        },
+        persistVehicle: async vehicleOutcome => {
+        if (vehicleId.length > 100) throw new Error("VEHICLE_UNAVAILABLE");
+        const vehicleRows = await tx.$queryRaw<{ id: string; name: string; registrationNumber: string; isActive: boolean; deactivatedAt: Date | null }[]>`
+          SELECT id, name, "registrationNumber", "isActive", "deactivatedAt" FROM "Vehicle"
+          WHERE id=${vehicleId} FOR SHARE
+        `;
+        const vehicle = vehicleRows[0];
+        if (!vehicle || !isVehicleEligibleForDate(vehicle, saleDate)) throw new Error("VEHICLE_UNAVAILABLE");
+        const associationId = await createInitialSaleVehicleAggregate(tx, createdSale.id, vehicle.id, session.user.id);
+        let linkedSource: { vehicleDriverDayId: string; vehicleDriverDayCreated: boolean; sourceId: string; employeeId: string; vehicleId: string; day: Date } | undefined;
+        if (vehicleOutcome.linked) {
+          const priorDay = await tx.$queryRaw<{ id: string }[]>`
+            SELECT id FROM "VehicleDriverDay" WHERE "employeeId"=${salesEmployeeId} AND "vehicleId"=${vehicleId} AND day=${saleDate}::date FOR UPDATE
+          `;
+          const eventId = randomUUID();
+          const sourceId = saleVehicleSourceId(eventId);
+          const vehicleDriverDayId = await recordVehicleDriverDay(tx, {
+            actorId: session.user.id, employeeId: salesEmployeeId, vehicleId, day: saleDate,
+            sourceType: "SALES", sourceId, sourceMustBeNew: true,
+          });
+          const sourceRows = await tx.$queryRaw<{ vehicleDayId: string; isActive: boolean; employeeId: string; vehicleId: string; day: Date }[]>`
+            SELECT source."vehicleDayId", source."isActive", day."employeeId", day."vehicleId", day.day
+            FROM "VehicleDriverSource" source JOIN "VehicleDriverDay" day ON day.id=source."vehicleDayId"
+            WHERE source."sourceType"='SALES' AND source."sourceId"=${sourceId} FOR UPDATE OF source, day
+          `;
+          const source = sourceRows[0];
+          if (!source || source.vehicleDayId !== vehicleDriverDayId || !source.isActive || source.employeeId !== salesEmployeeId ||
+            source.vehicleId !== vehicleId || dateText(source.day) !== dateText(saleDate)) throw new Error("VEHICLE_SOURCE_PROVENANCE_INVALID");
+          linkedSource = { vehicleDriverDayId, vehicleDriverDayCreated: priorDay.length === 0, sourceId, employeeId: salesEmployeeId, vehicleId, day: saleDate };
+          await persistInitialSaleVehicle(tx, {
+            associationId,
+            sale: { id: createdSale.id, salesEmployeeId, saleDate, status: balanceCents === 0 ? "PAID" : "ACTIVE" },
+            vehicle, actorId: session.user.id, driverDuty: { intent: "AFFIRMATIVE", decision: driverDecision as "assign" | "suggested", employeeId: salesEmployeeId, day: saleDate, decisionApplied: true },
+            linkedSource, eventId,
+          });
+        } else {
+          await persistInitialSaleVehicle(tx, {
+            associationId,
+            sale: { id: createdSale.id, salesEmployeeId, saleDate, status: balanceCents === 0 ? "PAID" : "ACTIVE" },
+            vehicle, actorId: session.user.id, driverDuty: { intent: "OFF" },
+          });
         }
-        await recordVehicleDriverDay(tx, { actorId: session.user.id, employeeId: salesEmployeeId, vehicleId, day: saleDate, sourceType: "SALES", sourceId: createdSale.id });
-      }
+        },
+      });
       await tx.employeeCommissionSource.createMany({
         data: createdSale.items.map((item) => {
           const unitCommission = item.productBrand
@@ -602,19 +767,23 @@ export async function createSaleRegistration(
           }];
         }),
       });
-      if (draft) await retireUserDraft(tx, draft, submissionDigest);
+      await finalizeSaleRegistrationAttempt({
+        insertReceipt: async () => { await tx.$executeRaw`
+          INSERT INTO "SaleRegistrationSubmission" (id, "actorId", "requestKey", "payloadVersion", "payloadDigest", "originalSaleId", "saleId")
+          VALUES (${randomUUID()}, ${session.user.id}, ${registrationRequestKey}::uuid, ${saleRegistrationPayloadVersion},
+            ${registrationDigest}, ${createdSale.id}, ${createdSale.id})
+        `; },
+        retireDraft: async () => { if (draft) await retireUserDraft(tx, draft, submissionDigest); },
+      });
         }, {
           isolationLevel: "Serializable",
           maxWait: 5000,
           timeout: 15000,
-        });
-        break;
-      } catch (error) {
-        if (attempt < 2 && (hasPrismaCode(error, "P2034") || isRawSaleSerializationConflict(error))) continue;
-        throw error;
-      }
-    }
+        }), error => hasPrismaCode(error, "P2034") || isRawSaleSerializationConflict(error) ||
+          isSaleRegistrationReceiptConflict(error) || isConcurrentSaleBillConflict(error));
+    if (deletedRegistrationReplay) return { error: "registration-deleted" };
   } catch (error: unknown) {
+    if (deletedRegistrationReplay) return { error: "registration-deleted" };
     if (error instanceof DraftPostingError) return { error: "draft-conflict" };
     if (error instanceof DriverRateChanged) return { driverRateChange: error.change };
     if (error instanceof Error) {
@@ -645,10 +814,14 @@ export async function createSaleRegistration(
       if (error.message === "EMPLOYEE_UNAVAILABLE") {
         return { error: "employee" };
       }
+      if (error.message === "SALE_VEHICLE_WRITES_DISABLED") return { error: "vehicle-association-disabled" };
+      if (error.message === "VEHICLE_REQUIRES_DRIVER") return { error: "vehicle-driver-required" };
+      if (error.message === "VEHICLE_UNAVAILABLE") return { error: "vehicle-unavailable" };
+      if (error.message === "REGISTRATION_IDEMPOTENCY_CONFLICT") return { error: "registration-conflict" };
       if (getUniqueCustomerField(error)) {
         return { error: "customer-conflict" };
       }
-      if ("code" in error && error.code === "P2002") {
+      if ("code" in error && error.code === "P2002" && !isSaleRegistrationReceiptConflict(error)) {
         return { error: "duplicate" };
       }
     }
@@ -661,6 +834,93 @@ export async function createSaleRegistration(
   revalidatePath("/vehicles");
   redirect(`/sales/new?created=1&bill=${encodeURIComponent(billNumber)}&reset=${encodeURIComponent(randomUUID())}`);
 }
+
+export async function getSaleVehicleAssociationDetails(
+  saleId: string,
+): Promise<
+  | { success: true; association: SaleVehicleAssociationDetails | null }
+  | { success: false; error: string }
+> {
+  const session = await requireUser();
+  if (typeof saleId !== "string" || !saleId) {
+    return { success: false, error: "Sale details are unavailable." };
+  }
+
+  const saleContext = await prisma.$transaction(async (tx) => {
+    const sale = await tx.sale.findUnique({ where: { id: saleId }, select: { status: true } });
+    if (!sale) return null;
+    return {
+      status: sale.status,
+      snapshot: await readSaleVehicleAssociation(tx, saleId),
+    };
+  });
+  if (!saleContext) return { success: false, error: "Sale details were not found." };
+  const snapshot = saleContext.snapshot;
+  if (!snapshot) return { success: true, association: null };
+
+  const includeCost = session.user.role === "ADMIN";
+  const writeAvailable = saleVehicleWritesEnabled(process.env.SALE_VEHICLE_WRITES_ENABLED) &&
+    includeCost && saleContext.status !== "CANCELLED";
+  const [actors, vehicles, currentVehicle] = await Promise.all([
+    snapshot.events.length
+      ? prisma.user.findMany({
+          where: { id: { in: [...new Set(snapshot.events.map((event) => event.actorId))] } },
+          select: { id: true, username: true },
+        })
+      : Promise.resolve([]),
+    writeAvailable
+      ? prisma.vehicle.findMany({
+          where: { isActive: true },
+          orderBy: [{ name: "asc" }, { registrationNumber: "asc" }],
+          select: { id: true, name: true, registrationNumber: true },
+        })
+      : Promise.resolve([]),
+    snapshot.aggregate.active
+      ? prisma.vehicle.findUnique({
+          where: { id: snapshot.aggregate.vehicleId },
+          select: { name: true, registrationNumber: true },
+        })
+      : Promise.resolve(null),
+  ]);
+  const actorNames = new Map(actors.map((actor) => [actor.id, actor.username]));
+  return {
+    success: true,
+    association: {
+      id: snapshot.aggregate.id,
+      vehicleId: snapshot.aggregate.vehicleId,
+      vehicleLabel: currentVehicle ? `${currentVehicle.name} · ${currentVehicle.registrationNumber}` : null,
+      active: snapshot.aggregate.active,
+      version: snapshot.aggregate.version,
+      driverLinkageState: snapshot.latestEvent.newDriverLinkageState,
+      writeAvailable,
+      vehicles: vehicles.map((vehicle) => ({ id: vehicle.id, label: `${vehicle.name} · ${vehicle.registrationNumber}` })),
+      events: snapshot.events.map((event) => ({
+        id: event.id,
+        sequence: event.sequence,
+        eventType: event.eventType,
+        vehicleLabel: event.newVehicleLabel ?? event.previousVehicleLabel,
+        active: event.newActive,
+        driverLinkageState: event.newDriverLinkageState,
+        hasDriverVehicleAssignment: Boolean(event.driverSourceType && event.driverSourceId && event.vehicleDriverDayId),
+        actor: actorNames.get(event.actorId) ?? "Former user",
+        reason: event.reason,
+        saleDate: event.saleDateAtEvent.toISOString(),
+        createdAt: event.createdAt?.toISOString() ?? event.saleDateAtEvent.toISOString(),
+      })),
+    },
+  };
+}
+
+export async function resolveSaleRegistrationRequest(requestKey: string): Promise<"NOT_FOUND" | "COMPLETED" | "DELETED"> {
+  const session = await requireUser();
+  if (!validateSaleRegistrationRequestKey(requestKey)) return "NOT_FOUND";
+  const rows = await prisma.$queryRaw<{ saleId: string | null }[]>`
+    SELECT "saleId" FROM "SaleRegistrationSubmission"
+    WHERE "actorId"=${session.user.id} AND "requestKey"=${requestKey}::uuid
+  `;
+  return !rows[0] ? "NOT_FOUND" : rows[0].saleId ? "COMPLETED" : "DELETED";
+}
+
 export type CustomerRecordCheckInput = {
   billNumber: string;
   fullName: string;
@@ -749,6 +1009,7 @@ export type SaleCustomerSearchOption = {
   nic: string;
   mobile: string;
   billNumbers: string[];
+  bills: Array<{ id: string; billNumber: string }>;
   billCount: number;
 };
 
@@ -758,34 +1019,36 @@ export async function searchSaleCustomers(rawQuery: string): Promise<SaleCustome
   const query = rawQuery.trim().replace(/\s+/g, " ");
   if (query.length < 2) return [];
   const digits = /^\d+$/.test(query) ? query : "";
-  const matches = await prisma.customer.findMany({
-    where: {
-      OR: [
-        { fullName: { contains: query, mode: "insensitive" } },
-        { address: { contains: query, mode: "insensitive" } },
-        ...(digits.length >= 2 ? [
-          { nic: { contains: digits } },
-          { mobile: { contains: digits } },
-          { additionalMobile: { contains: digits } },
-          { phones: { some: { normalizedPhone: { contains: digits } } } },
-        ] : []),
-        { sales: { some: { billNumber: { contains: query, mode: "insensitive" } } } },
-      ],
-    },
-    select: {
-      id: true, fullName: true, nic: true, mobile: true, additionalMobile: true, address: true,
-      _count: { select: { sales: true } },
-      sales: { orderBy: [{ saleDate: "desc" }, { createdAt: "desc" }], select: { billNumber: true }, take: 5 },
-    },
-    orderBy: [{ fullName: "asc" }, { createdAt: "desc" }],
-    take: 60,
-  });
-  const exactBillMatches = query
-    ? await prisma.sale.findMany({
-        where: { billNumber: { equals: query, mode: "insensitive" } },
-        select: { customerId: true, billNumber: true },
-      })
-    : [];
+  const [matches, exactBillMatches] = await Promise.all([
+    prisma.customer.findMany({
+      where: {
+        OR: [
+          { fullName: { contains: query, mode: "insensitive" } },
+          { address: { contains: query, mode: "insensitive" } },
+          ...(digits.length >= 2 ? [
+            { nic: { contains: digits } },
+            { mobile: { contains: digits } },
+            { additionalMobile: { contains: digits } },
+            { phones: { some: { normalizedPhone: { contains: digits } } } },
+          ] : []),
+          { sales: { some: { billNumber: { contains: query, mode: "insensitive" } } } },
+        ],
+      },
+      select: {
+        id: true, fullName: true, nic: true, mobile: true, additionalMobile: true, address: true,
+        _count: { select: { sales: true } },
+        sales: { orderBy: [{ saleDate: "desc" }, { createdAt: "desc" }], select: { id: true, billNumber: true }, take: 5 },
+      },
+      orderBy: [{ fullName: "asc" }, { createdAt: "desc" }],
+      take: 60,
+    }),
+    query
+      ? prisma.sale.findMany({
+          where: { billNumber: { equals: query, mode: "insensitive" } },
+          select: { id: true, customerId: true, billNumber: true },
+        })
+      : Promise.resolve([]),
+  ]);
   const exactBillCustomerIds = new Set(exactBillMatches.map((sale) => sale.customerId));
   const ranked = matches.map((customer) => {
     const exactIdentifier = Boolean(digits) &&
@@ -797,10 +1060,11 @@ export async function searchSaleCustomers(rawQuery: string): Promise<SaleCustome
     return { customer, score: exactIdentifier ? 0 : exactBillMatch ? 1 : exactName ? 2 : startsName ? 3 : 4 };
   }).sort((a, b) => a.score - b.score || a.customer.fullName.localeCompare(b.customer.fullName));
   return ranked.slice(0, 20).map(({ customer }) => {
-    const billNumbers = [...new Set([
-      ...customer.sales.map((sale) => sale.billNumber),
-      ...exactBillMatches.filter((sale) => sale.customerId === customer.id).map((sale) => sale.billNumber),
-    ])];
+    const bills = [...new Map([
+      ...customer.sales,
+      ...exactBillMatches.filter((sale) => sale.customerId === customer.id),
+    ].map((sale) => [sale.id, { id: sale.id, billNumber: sale.billNumber }])).values()].slice(0, 5);
+    const billNumbers = bills.map((sale) => sale.billNumber);
     return {
       value: customer.id,
       label: customer.fullName,
@@ -809,6 +1073,7 @@ export async function searchSaleCustomers(rawQuery: string): Promise<SaleCustome
       nic: customer.nic,
       mobile: customer.mobile,
       billNumbers,
+      bills,
       billCount: customer._count.sales,
     };
   });
@@ -937,6 +1202,7 @@ export async function checkSaleCustomerRecords(
     }),
     prisma.saleCustomerSnapshot.findMany({
       where: {
+        saleId: { not: null },
         OR: [
           { nic },
           { mobile: { in: phoneNumbers } },
@@ -988,6 +1254,7 @@ export async function checkSaleCustomerRecords(
     }),
     prisma.saleCustomerSnapshot.findMany({
       where: {
+        saleId: { not: null },
         OR: [
           {
             fullName: {
@@ -1024,9 +1291,9 @@ export async function checkSaleCustomerRecords(
     new Set([
       ...(billMatch ? [billMatch.customerId] : []),
       ...currentIdentifierMatches.map((item) => item.id),
-      ...historicalIdentifierMatches.map((item) => item.sale.customerId),
+      ...historicalIdentifierMatches.flatMap((item) => item.sale ? [item.sale.customerId] : []),
       ...currentTextMatches.map((item) => item.id),
-      ...historicalTextMatches.map((item) => item.sale.customerId),
+      ...historicalTextMatches.flatMap((item) => item.sale ? [item.sale.customerId] : []),
     ]),
   );
   const hasMoreMatches =
@@ -1090,7 +1357,7 @@ export async function checkSaleCustomerRecords(
     ...historicalIdentifierMatches,
     ...historicalTextMatches,
   ]) {
-    collectReasons(record.sale.customerId, record, true);
+    if (record.sale) collectReasons(record.sale.customerId, record, true);
   }
   if (billMatch) {
     addReason(billMatch.customerId, "Existing bill number");
@@ -1204,6 +1471,19 @@ function isRawSaleSerializationConflict(error: unknown) {
   return error.meta?.code === "40001" || adapter?.cause?.originalCode === "40001";
 }
 
+function isSaleRegistrationReceiptConflict(error: unknown) {
+  if (!(error instanceof Prisma.PrismaClientKnownRequestError)) return false;
+  return isSaleRegistrationReceiptConflictDetails({ code: error.code, target: error.meta?.target,
+    constraint: error.meta?.constraint, meta: error.meta });
+}
+
+function isConcurrentSaleBillConflict(error: unknown) {
+  if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") return false;
+  const target = error.meta?.target;
+  return (Array.isArray(target) && target.length === 1 && target[0] === "billNumber") ||
+    (typeof target === "string" && target.includes("Sale_billNumber_key"));
+}
+
 function recordSecret(): string {
   const secret = process.env.AUTH_SECRET ?? process.env.NEXTAUTH_SECRET;
   if (!secret || secret.length < 32) {
@@ -1254,14 +1534,33 @@ function verifyRecordToken(
     const record = normalizeVerifiedRecord(payload.record as VerifiedRecord);
     const expectedInput = normalizeVerifiedRecord({
       ...input,
-      // Only approved profile updates may write these fields to an existing customer.
-      area: input.updateCustomerProfile ? input.area : record.area,
-      guarantorDetails: input.updateCustomerProfile ? input.guarantorDetails : record.guarantorDetails,
+      // Collection Area is sale-specific once record checking completes. Keep
+      // the signed value for any authorized profile update, but allow the sale
+      // snapshot to use the separately submitted area.
+      area: record.area,
+      // Guarantor details are sale-specific after Check Record. Keep any
+      // authorized profile update bound to the value that was signed.
+      guarantorDetails: record.guarantorDetails,
       profileUpdateApprovedById: record.profileUpdateApprovedById,
     });
     return JSON.stringify(record) === JSON.stringify(expectedInput)
       ? record
       : null;
+  } catch {
+    return null;
+  }
+}
+
+function signedRecordApprovalActorId(token: string) {
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 2 || !/^[a-f0-9]{64}$/.test(parts[1])) return null;
+    const expected = Buffer.from(signRecord(parts[0]), "hex");
+    const actual = Buffer.from(parts[1], "hex");
+    if (!timingSafeEqual(expected, actual)) return null;
+    const payload = JSON.parse(Buffer.from(parts[0], "base64url").toString("utf8"));
+    const record = normalizeVerifiedRecord(payload.record as VerifiedRecord);
+    return record.profileUpdateApprovedById;
   } catch {
     return null;
   }
@@ -1405,6 +1704,7 @@ export type RecentSaleDetails = {
   customer: CustomerRecordDetails;
   salesEmployee: { fullName: string; mobile: string | null } | null;
   items: Array<{
+    id: string;
     productName: string;
     brandName: string | null;
     quantity: number;
@@ -1439,7 +1739,7 @@ export type RecentSaleDetails = {
     id: string;
     sequence: number;
     createdAt: string;
-    reason: string;
+    reason: string | null;
     administrator: string;
     beforeData: unknown;
     afterData: unknown;
@@ -1450,6 +1750,30 @@ export type RecentSaleDetails = {
     scheduleRevisionId: string | null;
     scheduleBefore: unknown;
     scheduleAfter: unknown;
+  }>;
+};
+
+export type SaleVehicleAssociationDetails = {
+  id: string;
+  vehicleId: string;
+  vehicleLabel: string | null;
+  active: boolean;
+  version: number;
+  driverLinkageState: string;
+  writeAvailable: boolean;
+  vehicles: Array<{ id: string; label: string }>;
+  events: Array<{
+    id: string;
+    sequence: number;
+    eventType: string;
+    vehicleLabel: string | null;
+    active: boolean;
+    driverLinkageState: string;
+    hasDriverVehicleAssignment: boolean;
+    actor: string;
+    reason: string | null;
+    saleDate: string;
+    createdAt: string;
   }>;
 };
 
@@ -1551,18 +1875,24 @@ export async function getRecentSaleDetails(
 
   if (!sale) return { success: false, error: "Sale details were not found." };
 
-  const correctionRows = includeCost ? await prisma.saleCorrection.findMany({
-    where: { saleId },
-    orderBy: [{ sequence: "desc" }],
-    select: {
-      id: true, sequence: true, createdAt: true, reason: true,
-      actor: { select: { username: true, employee: { select: { fullName: true } } } },
-      beforeData: true, afterData: true,
-      inventoryMovements: { orderBy: { createdAt: "asc" }, select: { id: true } },
-      commissionAdjustments: { orderBy: { postedAt: "asc" }, select: { id: true } },
-      scheduleRevision: { select: { id: true, beforeData: true, afterData: true } },
-    },
-  }) : [];
+  const [correctionRows, issueCosts] = await Promise.all([
+    includeCost ? prisma.saleCorrection.findMany({
+      where: { saleId },
+      orderBy: [{ sequence: "desc" }],
+      select: {
+        id: true, sequence: true, createdAt: true, reason: true,
+        actor: { select: { username: true, employee: { select: { fullName: true } } } },
+        beforeData: true, afterData: true,
+        inventoryMovements: { orderBy: { createdAt: "asc" }, select: { id: true } },
+        commissionAdjustments: { orderBy: { postedAt: "asc" }, select: { id: true } },
+        scheduleRevision: { select: { id: true, beforeData: true, afterData: true } },
+      },
+    }) : Promise.resolve([]),
+    includeCost ? prisma.inventoryMovement.findMany({
+      where: { saleId, type: "SALE_ISSUE", costBasis: { not: null } },
+      select: { saleItemId: true, movementCost: true },
+    }) : Promise.resolve([]),
+  ]);
   const correctionAudits = correctionRows.length ? await prisma.auditLog.findMany({
     where: { entityType: "SaleCorrection", entityId: { in: correctionRows.map((row) => row.id) }, action: "SALE_FINANCIAL_CORRECTED" },
     select: { entityId: true, afterData: true },
@@ -1576,10 +1906,6 @@ export async function getRecentSaleDetails(
     return [row.entityId, Array.isArray(data.addedCommissionSourceIds) ? data.addedCommissionSourceIds.filter((id): id is string => typeof id === "string") : []];
   }));
 
-  const issueCosts = includeCost ? await prisma.inventoryMovement.findMany({
-    where: { saleId, type: "SALE_ISSUE", costBasis: { not: null } },
-    select: { saleItemId: true, movementCost: true },
-  }) : [];
   const costsByItem = new Map(issueCosts.map(row => [row.saleItemId, row.movementCost]));
   const customer = sale.customerSnapshot ?? sale.customer;
 
@@ -1597,6 +1923,7 @@ export async function getRecentSaleDetails(
       customer,
       salesEmployee: sale.salesEmployee,
       items: sale.items.map((item) => ({
+        id: item.id,
         productName: item.productName,
         brandName: item.productBrand?.brand.name ?? null,
         quantity: item.quantity,

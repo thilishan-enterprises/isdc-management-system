@@ -10,7 +10,7 @@ import { employedOnSql } from "@/lib/employee-employment";
 import { DriverRateChanged, recordDriverDecision, type DriverDecision } from "@/lib/employee-driver";
 import { lockCommissionRates, parseCommissionRate } from "@/lib/commission-settings";
 import { lockEmployeeCommission } from "@/lib/employee-commission-adjustment";
-import { recordVehicleDriverDay } from "@/lib/vehicle-management";
+import { lockVehicleDriverDays, lockVehiclesForShare, recordVehicleDriverDay } from "@/lib/vehicle-management";
 import { allocateCollection, collectionCents, collectionDate, collectionDay, collectionDecimal, overdueCollectionCents, remainingCollectionCents } from "./collection-money";
 import { parseCollectionExpense, reconcileCollectionExpenses, type ExpenseInput } from "./collection-expenses";
 
@@ -224,6 +224,21 @@ async function postMultiplePayments(actor: string, command: CollectionCommand, d
     const settings = await lockCommissionRates(tx);
     verifyCollectionRate(command, settings);
     for (const employeeId of employeeIds) await lockEmployeeCommission(tx, employeeId);
+    const driverOrder = [...reviewed].sort((a, b) =>
+      a.entry.employeeId!.localeCompare(b.entry.employeeId!) || a.entry.day!.localeCompare(b.entry.day!) ||
+      entries.indexOf(a.entry) - entries.indexOf(b.entry));
+    for (const row of driverOrder) {
+      const entry = row.entry;
+      if (entry.vehicleId && entry.driverDecision === "decline") throw new CollectionError("A vehicle association requires Driver duty.", saleId);
+      const driver = entry.vehicleId && entry.driverDecision !== "assign" && entry.driverDecision !== "suggested"
+        ? "assign" : entry.driverDecision;
+      if (driver) await recordDriverDecision(tx, entry.employeeId!, new Date(entry.day! + "T00:00:00Z"), actor, driver,
+        "COLLECTIONS", command.reviewedDriverRate);
+    }
+    await lockVehicleDriverDays(tx, reviewed.flatMap(row => row.entry.vehicleId ? [{
+      employeeId: row.entry.employeeId!, vehicleId: row.entry.vehicleId,
+      day: new Date(row.entry.day! + "T00:00:00Z"),
+    }] : []));
     const attributedVehicleIds = [...new Set(reviewed.flatMap(row => [
       ...(row.expense.cents && row.expense.vehicleId ? [row.expense.vehicleId] : []),
       ...(row.entry.vehicleId ? [row.entry.vehicleId] : []),
@@ -252,16 +267,6 @@ async function postMultiplePayments(actor: string, command: CollectionCommand, d
       } });
       return { ...row, index, batch };
     }));
-    const driverOrder = [...recorded].sort((a, b) =>
-      a.entry.employeeId!.localeCompare(b.entry.employeeId!) || a.entry.day!.localeCompare(b.entry.day!) || a.index - b.index);
-    for (const row of driverOrder) {
-      const entry = row.entry;
-      if (entry.vehicleId && entry.driverDecision === "decline") throw new CollectionError("A vehicle association requires Driver duty.", saleId);
-      const driver = entry.vehicleId && entry.driverDecision !== "assign" && entry.driverDecision !== "suggested"
-        ? "assign" : entry.driverDecision;
-      if (driver) await recordDriverDecision(tx, entry.employeeId!, new Date(entry.day! + "T00:00:00Z"), actor, driver,
-        "COLLECTIONS", command.reviewedDriverRate);
-    }
     const vehicleOrder = recorded.filter(row => row.entry.vehicleId).sort((a, b) =>
       a.entry.employeeId!.localeCompare(b.entry.employeeId!) || a.entry.vehicleId!.localeCompare(b.entry.vehicleId!) ||
       a.entry.day!.localeCompare(b.entry.day!) || a.index - b.index);
@@ -419,6 +424,29 @@ export async function postCollections(actor: string, command: CollectionCommand,
       const rate = settings.collectionRate;
       const totals = reconcileCollectionExpenses(reviewed.map(row => ({ gross: row.amount, expense: row.expense.cents })), shared.cents, rate.toFixed(2));
       if (!totals) throw new CollectionError("Total expenses cannot exceed gross collections.");
+      const businessDate = new Date(day + "T00:00:00Z");
+      if (driver) await recordDriverDecision(tx, employeeId, businessDate, actor, driver, "COLLECTIONS", command.reviewedDriverRate);
+      if (command.vehicleId) {
+        if (driver === "decline") throw new CollectionError("A vehicle association requires the Driver duty.");
+        if (driver !== "assign" && driver !== "suggested") await recordDriverDecision(tx, employeeId, businessDate, actor, "assign",
+          "COLLECTIONS", command.reviewedDriverRate);
+      }
+      if (command.vehicleId) await lockVehicleDriverDays(tx, [{ employeeId, vehicleId: command.vehicleId, day: businessDate }]);
+      const attributedVehicleIds = [...new Set([
+        ...reviewed.flatMap(row => row.expense.cents ? row.expense.vehicleId ? [row.expense.vehicleId] : [] : []),
+        ...(shared.cents && shared.vehicleId ? [shared.vehicleId] : []),
+        ...(command.vehicleId ? [command.vehicleId] : []),
+      ])].sort((left, right) => left.localeCompare(right));
+      await lockVehiclesForShare(tx, attributedVehicleIds);
+      const expenseVehicleIds = attributedVehicleIds.filter(id => id !== command.vehicleId);
+      if (expenseVehicleIds.length) {
+        const validVehicles = await tx.$queryRaw<{ id: string }[]>`
+          SELECT id FROM "Vehicle" WHERE id IN (${Prisma.join(expenseVehicleIds)})
+            AND ("isActive" OR ("deactivatedAt" IS NOT NULL AND ${date}::date <= "deactivatedAt"))
+          ORDER BY id
+        `;
+        if (validVehicles.length !== expenseVehicleIds.length) throw new CollectionError("A collection expense vehicle is no longer eligible for this date.");
+      }
       const batch = await tx.collectionBatch.create({
         data: { collectionDate: date, enteredByUserId: actor, kind, requestKey, requestDigest: digest,
           sharedExpenseType: shared.cents ? shared.type ?? null : null,
@@ -430,25 +458,8 @@ export async function postCollections(actor: string, command: CollectionCommand,
           sharedExpense: collectionDecimal(shared.cents), sharedDescription: shared.description || null,
           net: collectionDecimal(totals.net), amount: collectionDecimal(totals.amount) },
       });
-      const businessDate = new Date(day + "T00:00:00Z");
-      if (driver) await recordDriverDecision(tx, employeeId, businessDate, actor, driver, "COLLECTIONS", command.reviewedDriverRate);
       if (command.vehicleId) {
-        if (driver === "decline") throw new CollectionError("A vehicle association requires the Driver duty.");
-        if (driver !== "assign" && driver !== "suggested") await recordDriverDecision(tx, employeeId, businessDate, actor, "assign",
-          "COLLECTIONS", command.reviewedDriverRate);
         await recordVehicleDriverDay(tx, { actorId: actor, employeeId, vehicleId: command.vehicleId, day: businessDate, sourceType: kind === "BATCH" ? "BATCH" : "COLLECTION", sourceId: batch.id });
-      }
-      const attributedVehicleIds = [...new Set([
-        ...reviewed.flatMap(row => row.expense.cents ? row.expense.vehicleId ? [row.expense.vehicleId] : [] : []),
-        ...(shared.cents && shared.vehicleId ? [shared.vehicleId] : []),
-      ])];
-      if (attributedVehicleIds.length) {
-        const validVehicles = await tx.$queryRaw<{ id: string }[]>`
-          SELECT id FROM "Vehicle" WHERE id IN (${Prisma.join(attributedVehicleIds)})
-            AND ("isActive" OR ("deactivatedAt" IS NOT NULL AND ${date}::date <= "deactivatedAt"))
-          ORDER BY id FOR SHARE
-        `;
-        if (validVehicles.length !== attributedVehicleIds.length) throw new CollectionError("A collection expense vehicle is no longer eligible for this date.");
       }
       for (const [index, { entry, sale, amount, allocations, expense }] of reviewed.entries()) {
         const decimal = new Prisma.Decimal(collectionDecimal(amount));

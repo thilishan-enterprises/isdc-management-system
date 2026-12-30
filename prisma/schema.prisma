@@ -19,6 +19,22 @@ enum SaleStatus {
   WRITTEN_OFF
 }
 
+enum SaleVehicleEventType {
+  ASSOCIATED
+  CHANGED
+  REMOVED
+  REACTIVATED
+  CORRECTED
+  SALE_CANCELLED
+}
+
+enum SaleVehicleDriverLinkageState {
+  NONE
+  LINKED
+  REMOVED
+  CANCELLED
+}
+
 enum PaymentStatus {
   POSTED
   VOIDED
@@ -449,6 +465,9 @@ model User {
   deletedSaleTombstones          SaleDeletionTombstone[]      @relation("SaleDeletionDeletedBy")
   approvedSaleTombstones         SaleDeletionTombstone[]      @relation("SaleDeletionApprovedBy")
   saleCorrections                SaleCorrection[]             @relation("SaleCorrectionActor")
+  saleVehiclesCreated            SaleVehicle[]                @relation("SaleVehicleCreator")
+  saleVehiclesUpdated            SaleVehicle[]                @relation("SaleVehicleUpdater")
+  saleVehicleEvents               SaleVehicleEvent[]           @relation("SaleVehicleEventActor")
 }
 
 model UserDraft {
@@ -468,6 +487,22 @@ model UserDraft {
   @@id([userId, id])
   @@index([userId, closedAt, savedAt])
   @@index([closedAt, expiresAt])
+}
+
+model SaleRegistrationSubmission {
+  id             String   @id @default(cuid())
+  actorId        String
+  requestKey     String   @db.Uuid
+  payloadVersion Int
+  payloadDigest  String   @db.VarChar(64)
+  originalSaleId String   @unique(map: "SaleRegistrationSubmission_originalSaleId_key")
+  saleId         String?  @unique
+  createdAt      DateTime @default(now())
+
+  sale  Sale? @relation(fields: [saleId], references: [id], onDelete: SetNull, onUpdate: Restrict)
+  originalSale SaleIdentity @relation(fields: [originalSaleId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([actorId, requestKey])
 }
 
 model AuthSession {
@@ -652,6 +687,116 @@ model Sale {
   inventoryMovements InventoryMovement[]
   corrections        SaleCorrection[]
   scheduleRevisions  SaleScheduleRevision[]
+  vehicleAssociation SaleVehicle?
+  registrationSubmission SaleRegistrationSubmission?
+  identity SaleIdentity?
+}
+
+/// Stable historical anchor for a Sale.  The live Sale pointer is detached
+/// only by its protected FK action; sale-dependent evidence references this
+/// row so physical deletion cannot erase its identity.
+model SaleIdentity {
+  id                 String   @id
+  saleId             String?  @unique
+  originalBillNumber String?  @unique
+  createdAt          DateTime @default(now())
+  deletedAt          DateTime?
+
+  sale                      Sale?                         @relation(fields: [saleId], references: [id], onDelete: SetNull, onUpdate: Restrict)
+  registrationSubmissions   SaleRegistrationSubmission[]
+  deletionTombstone         SaleDeletionTombstone?
+  vehicleAssociation        SaleVehicle?
+  restrictionEvents         CollectionRestrictionEvent[]
+  items                     SaleItem[]
+  corrections               SaleCorrection[]
+  scheduleRevisions         SaleScheduleRevision[]
+  cancellations             SaleCancellation[]
+  customerSnapshot          SaleCustomerSnapshot?
+  installments              Installment[]
+  payments                  Payment[]
+  inventoryMovements        InventoryMovement[]
+}
+
+model SaleVehicle {
+  id          String   @id @default(cuid())
+  saleId      String?  @unique(map: "SaleVehicle_saleId_key")
+  saleIdentityId String @default(dbgenerated())
+  vehicleId   String
+  active      Boolean  @default(true)
+  createdById String
+  updatedById String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  version     Int      @default(1)
+
+  sale      Sale?               @relation(fields: [saleId], references: [id], onDelete: SetNull, onUpdate: Restrict)
+  saleIdentity SaleIdentity     @relation(fields: [saleIdentityId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  vehicle   Vehicle             @relation(fields: [vehicleId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  createdBy User                @relation("SaleVehicleCreator", fields: [createdById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  updatedBy User                @relation("SaleVehicleUpdater", fields: [updatedById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  events    SaleVehicleEvent[]
+
+  @@index([vehicleId, updatedAt], map: "SaleVehicle_vehicleId_updatedAt_idx")
+  @@index([active, updatedAt], map: "SaleVehicle_active_updatedAt_idx")
+  @@unique([saleIdentityId], map: "SaleVehicle_saleIdentityId_key")
+}
+
+model SaleVehicleEvent {
+  id                             String                          @id @default(cuid())
+  saleVehicleId                  String
+  sequence                       Int
+  eventType                      SaleVehicleEventType
+  previousVehicleId              String?
+  newVehicleId                   String?
+  previousVehicleLabel           String?                         @db.VarChar(300)
+  newVehicleLabel                String?                         @db.VarChar(300)
+  previousActive                 Boolean?
+  newActive                      Boolean
+  saleDateAtEvent                DateTime                        @db.Date
+  previousDriverLinkageState     SaleVehicleDriverLinkageState?
+  newDriverLinkageState          SaleVehicleDriverLinkageState
+  driverLinkageOriginEventId     String?
+  currentDriverSourceEventId     String?
+  previousDriverSourceEventId    String?
+  deactivatedDriverSourceEventId String?                         @unique(map: "SaleVehicleEvent_deactivatedSource_key")
+  vehicleDriverDayId             String?
+  vehicleDriverDayCreated        Boolean                         @default(false)
+  driverSourceType               String?                         @db.VarChar(24)
+  driverSourceId                 String?                         @db.VarChar(100)
+  actorId                        String
+  reason                         String?                         @db.Text
+  operationKey                   String                          @unique(map: "SaleVehicleEvent_operationKey_key") @db.VarChar(100)
+  operationDigest                String                          @db.VarChar(64)
+  cancellationId                 String?                         @unique(map: "SaleVehicleEvent_cancellationId_key")
+  saleCorrectionId               String?                         @unique(map: "SaleVehicleEvent_saleCorrectionId_key")
+  createdAt                      DateTime                        @default(now())
+
+  association SaleVehicle @relation(fields: [saleVehicleId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "SaleVehicleEvent_association_fkey")
+  previousVehicle Vehicle? @relation("SaleVehicleEventPrevious", fields: [previousVehicleId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  newVehicle Vehicle? @relation("SaleVehicleEventNew", fields: [newVehicleId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  driverVehicleSource VehicleDriverSource? @relation("SaleVehicleEventDriverSource", fields: [driverSourceType, driverSourceId, vehicleDriverDayId], references: [sourceType, sourceId, vehicleDayId], onDelete: Restrict, onUpdate: Restrict, map: "SaleVehicleEvent_driverSource_fkey")
+  driverLinkageOriginEvent SaleVehicleEvent? @relation("SaleVehicleLinkageOrigin", fields: [saleVehicleId, driverLinkageOriginEventId], references: [saleVehicleId, id], onDelete: Restrict, onUpdate: Restrict, map: "SaleVehicleEvent_origin_same_parent_fkey")
+  linkageDescendantEvents SaleVehicleEvent[] @relation("SaleVehicleLinkageOrigin")
+  currentDriverSourceEvent SaleVehicleEvent? @relation("SaleVehicleCurrentSource", fields: [saleVehicleId, currentDriverSourceEventId], references: [saleVehicleId, id], onDelete: Restrict, onUpdate: Restrict, map: "SaleVehicleEvent_currentSource_same_parent_fkey")
+  currentSourceReferenceEvents SaleVehicleEvent[] @relation("SaleVehicleCurrentSource")
+  previousDriverSourceEvent SaleVehicleEvent? @relation("SaleVehiclePreviousSource", fields: [saleVehicleId, previousDriverSourceEventId], references: [saleVehicleId, id], onDelete: Restrict, onUpdate: Restrict, map: "SaleVehicleEvent_previousSource_same_parent_fkey")
+  eventsFollowingSource SaleVehicleEvent[] @relation("SaleVehiclePreviousSource")
+  deactivatedDriverSourceEvent SaleVehicleEvent? @relation("SaleVehicleSourceDeactivation", fields: [saleVehicleId, deactivatedDriverSourceEventId], references: [saleVehicleId, id], onDelete: Restrict, onUpdate: Restrict, map: "SaleVehicleEvent_deactivatedSource_same_parent_fkey")
+  sourceDeactivationEvents SaleVehicleEvent[] @relation("SaleVehicleSourceDeactivation")
+  actor User @relation("SaleVehicleEventActor", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  cancellation SaleCancellation? @relation(fields: [cancellationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  saleCorrection SaleCorrection? @relation(fields: [saleCorrectionId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([saleVehicleId, sequence], map: "SaleVehicleEvent_parent_sequence_key")
+  @@unique([saleVehicleId, id], map: "SaleVehicleEvent_parent_id_key")
+  @@unique([driverSourceType, driverSourceId], map: "SaleVehicleEvent_source_key")
+  @@index([saleVehicleId, createdAt, id], map: "SaleVehicleEvent_parent_created_idx")
+  @@index([previousVehicleId, createdAt], map: "SaleVehicleEvent_previousVehicle_created_idx")
+  @@index([newVehicleId, createdAt], map: "SaleVehicleEvent_newVehicle_created_idx")
+  @@index([vehicleDriverDayId, createdAt], map: "SaleVehicleEvent_driverDay_created_idx")
+  @@index([driverLinkageOriginEventId, createdAt], map: "SaleVehicleEvent_origin_created_idx")
+  @@index([currentDriverSourceEventId], map: "SaleVehicleEvent_currentSource_idx")
+  @@index([previousDriverSourceEventId], map: "SaleVehicleEvent_previousSource_idx")
 }
 
 enum CollectionRestrictionAction {
@@ -662,7 +807,8 @@ enum CollectionRestrictionAction {
 
 model CollectionRestrictionEvent {
   id String @id @default(cuid())
-  saleId String
+  saleId String?
+  saleIdentityId String @default(dbgenerated())
   actorId String
   action CollectionRestrictionAction
   reason String @db.VarChar(80)
@@ -673,11 +819,13 @@ model CollectionRestrictionEvent {
   requestKey String @db.VarChar(36)
   digest String @db.VarChar(64)
   createdAt DateTime @default(now())
-  sale Sale @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  sale Sale? @relation(fields: [saleId], references: [id], onDelete: SetNull)
+  saleIdentity SaleIdentity @relation(fields: [saleIdentityId], references: [id], onDelete: Restrict)
   actor User @relation(fields: [actorId], references: [id], onDelete: Restrict)
 
   @@unique([actorId, requestKey])
   @@index([saleId, createdAt])
+  @@index([saleIdentityId, createdAt])
 }
 
 model SaleItem {
@@ -685,7 +833,8 @@ model SaleItem {
   stockDeducted Boolean @default(true)
   effective      Boolean @default(true)
   id             String   @id @default(cuid())
-  saleId         String
+  saleId         String?
+  saleIdentityId String @default(dbgenerated())
   productId      String
   productBrandId String?
   productName    String
@@ -694,42 +843,49 @@ model SaleItem {
   lineTotal      Decimal  @db.Decimal(12, 2)
   createdAt      DateTime @default(now())
 
-  sale               Sale                    @relation(fields: [saleId], references: [id])
+  sale               Sale?                   @relation(fields: [saleId], references: [id], onDelete: SetNull)
+  saleIdentity       SaleIdentity             @relation(fields: [saleIdentityId], references: [id], onDelete: Restrict)
   product            Product                 @relation(fields: [productId], references: [id])
   productBrand       ProductBrand?           @relation(fields: [productBrandId], references: [id])
   returnDispositions SaleReturnDisposition[]
   returnPlanItems    SaleReturnPlanItem[]
   returnReceiptItems SaleReturnReceiptItem[]
   inventoryMovements InventoryMovement[]
+  @@index([saleIdentityId, createdAt])
 }
 
 model SaleCorrection {
   id            String   @id @default(cuid())
-  saleId        String
+  saleId        String?
+  saleIdentityId String @default(dbgenerated())
   actorId       String
   sequence      Int
   requestKey    String   @db.Uuid
   requestDigest String   @db.VarChar(64)
-  reason        String   @db.VarChar(2000)
+  reason        String?  @db.VarChar(2000)
   beforeData    Json
   afterData     Json
   impact        Json
   createdAt     DateTime @default(now())
 
-  sale             Sale                  @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  sale             Sale?                 @relation(fields: [saleId], references: [id], onDelete: SetNull)
+  saleIdentity     SaleIdentity          @relation(fields: [saleIdentityId], references: [id], onDelete: Restrict)
   actor            User                  @relation("SaleCorrectionActor", fields: [actorId], references: [id], onDelete: Restrict)
   scheduleRevision SaleScheduleRevision?
   inventoryMovements InventoryMovement[]
   commissionAdjustments EmployeeCommissionAdjustment[]
+  saleVehicleEvents SaleVehicleEvent[]
 
   @@unique([saleId, sequence])
   @@unique([actorId, requestKey])
   @@index([saleId, createdAt])
+  @@unique([saleIdentityId, sequence], map: "SaleCorrection_saleIdentityId_sequence_key")
 }
 
 model SaleScheduleRevision {
   id            String   @id @default(cuid())
-  saleId        String
+  saleId        String?
+  saleIdentityId String @default(dbgenerated())
   correctionId  String   @unique
   revision      Int
   effectiveAt   DateTime
@@ -737,16 +893,19 @@ model SaleScheduleRevision {
   afterData     Json
   createdAt     DateTime @default(now())
 
-  sale       Sale           @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  sale       Sale?          @relation(fields: [saleId], references: [id], onDelete: SetNull)
+  saleIdentity SaleIdentity @relation(fields: [saleIdentityId], references: [id], onDelete: Restrict)
   correction SaleCorrection @relation(fields: [correctionId], references: [id], onDelete: Restrict)
 
   @@unique([saleId, revision])
   @@index([saleId, effectiveAt])
+  @@unique([saleIdentityId, revision], map: "SaleScheduleRevision_saleIdentityId_revision_key")
 }
 
 model SaleCancellation {
   id                    String                 @id @default(cuid())
-  saleId                String
+  saleId                String?
+  saleIdentityId        String @default(dbgenerated())
   status                SaleCancellationStatus @default(REQUESTED)
   reason                String                 @db.Text
   requestedByUserId     String
@@ -766,7 +925,8 @@ model SaleCancellation {
   createdAt             DateTime               @default(now())
   updatedAt             DateTime               @updatedAt
 
-  sale          Sale                        @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  sale          Sale?                       @relation(fields: [saleId], references: [id], onDelete: SetNull)
+  saleIdentity  SaleIdentity                @relation(fields: [saleIdentityId], references: [id], onDelete: Restrict)
   requestedBy   User                        @relation("SaleCancellationRequestedBy", fields: [requestedByUserId], references: [id], onDelete: Restrict)
   approvedBy    User?                       @relation("SaleCancellationApprovedBy", fields: [approvedByUserId], references: [id], onDelete: Restrict)
   rejectedBy    User?                       @relation("SaleCancellationRejectedBy", fields: [rejectedByUserId], references: [id], onDelete: Restrict)
@@ -774,8 +934,10 @@ model SaleCancellation {
   finalizedBy   User?                       @relation("SaleCancellationFinalizedBy", fields: [finalizedByUserId], references: [id], onDelete: Restrict)
   settlement    SaleCancellationSettlement?
   productReturn SaleReturn?
+  saleVehicleEvents SaleVehicleEvent[]
 
   @@index([saleId, createdAt])
+  @@index([saleIdentityId, createdAt])
   @@index([status, createdAt])
 }
 
@@ -1408,6 +1570,7 @@ model InventoryMovement {
   postingOrder           BigInt? @unique @default(autoincrement())
   inventoryCommandId     String?
   saleId                 String?
+  saleIdentityId         String?                    @default(dbgenerated())
   saleItemId             String?
   correctionId           String?
   sourceMovementId       String?
@@ -1421,6 +1584,7 @@ model InventoryMovement {
   inventoryCommand      InventoryCommand? @relation(fields: [inventoryCommandId], references: [id], onDelete: Restrict)
   productBrand          ProductBrand?           @relation(fields: [productBrandId], references: [id], onDelete: Restrict)
   sale                  Sale?                   @relation(fields: [saleId], references: [id], onDelete: SetNull)
+  saleIdentity          SaleIdentity?           @relation(fields: [saleIdentityId], references: [id], onDelete: Restrict)
   saleItem              SaleItem?               @relation(fields: [saleItemId], references: [id], onDelete: SetNull)
   returnDisposition     SaleReturnDisposition?  @relation(fields: [returnDispositionId], references: [id], onDelete: Restrict)
   sourceForDispositions SaleReturnDisposition[] @relation("SaleReturnDispositionSourceIssue")
@@ -1432,6 +1596,7 @@ model InventoryMovement {
   @@index([productId, createdAt])
   @@index([productBrandId, createdAt])
   @@index([saleId, createdAt])
+  @@index([saleIdentityId, createdAt])
   @@index([inventoryCommandId])
   @@index([correctionId])
 }
@@ -1477,7 +1642,7 @@ model SaleDeletionTombstone {
   billNumber                   String     @unique
   deletedByUserId              String
   approvedByUserId             String
-  deletionReason               String     @db.Text
+  deletionReason               String?    @db.Text
   originalStatus               SaleStatus
   originalTotalAmount          Decimal    @db.Decimal(12, 2)
   originalAdvancePayment       Decimal    @db.Decimal(12, 2)
@@ -1490,8 +1655,15 @@ model SaleDeletionTombstone {
   inventoryCorrectionReference String?    @db.VarChar(200)
   financialEligibilityEvidence Json
   inventoryCorrectionEvidence  Json
+  requestKey                   String?    @unique(map: "SaleDeletionTombstone_requestKey_key") @db.Uuid
+  requestDigest                String?    @db.VarChar(64)
+  reconciliationDigest         String?    @db.VarChar(64)
+  expectedUpdatedAt            DateTime?
+  deletionSnapshot             Json?
   deletedAt                    DateTime   @default(now())
   createdAt                    DateTime   @default(now())
+
+  saleIdentity SaleIdentity @relation(fields: [originalSaleId], references: [id], onDelete: Restrict, onUpdate: Restrict)
 
   deletedBy  User @relation("SaleDeletionDeletedBy", fields: [deletedByUserId], references: [id], onDelete: Restrict)
   approvedBy User @relation("SaleDeletionApprovedBy", fields: [approvedByUserId], references: [id], onDelete: Restrict)
@@ -1501,7 +1673,8 @@ model SaleDeletionTombstone {
 
 model SaleCustomerSnapshot {
   id     String @id @default(cuid())
-  saleId String @unique
+  saleId String? @unique
+  saleIdentityId String @default(dbgenerated()) @unique
 
   fullName         String
   nic              String
@@ -1513,24 +1686,28 @@ model SaleCustomerSnapshot {
 
   createdAt DateTime @default(now())
 
-  sale Sale @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  sale Sale? @relation(fields: [saleId], references: [id], onDelete: SetNull)
+  saleIdentity SaleIdentity @relation(fields: [saleIdentityId], references: [id], onDelete: Restrict)
 }
 
 model Installment {
   scheduleCurrent   Boolean  @default(true)
   id                String   @id @default(cuid())
-  saleId            String
+  saleId            String?
+  saleIdentityId    String @default(dbgenerated())
   installmentNumber Int
   dueDate           DateTime
   scheduledAmount   Decimal  @db.Decimal(12, 2)
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
 
-  sale        Sale                @relation(fields: [saleId], references: [id])
+  sale        Sale?               @relation(fields: [saleId], references: [id], onDelete: SetNull)
+  saleIdentity SaleIdentity       @relation(fields: [saleIdentityId], references: [id], onDelete: Restrict)
   allocations PaymentAllocation[]
 
   @@unique([saleId, installmentNumber])
   @@index([dueDate])
+  @@index([saleIdentityId])
 }
 
 enum CollectionKind {
@@ -1610,7 +1787,8 @@ model EmployeeCollectionCommission {
 
 model Payment {
   id                String        @id @default(cuid())
-  saleId            String
+  saleId            String?
+  saleIdentityId    String @default(dbgenerated())
   collectionBatchId String
   collectedById     String
   amount            Decimal       @db.Decimal(12, 2)
@@ -1628,7 +1806,8 @@ model Payment {
   createdAt         DateTime      @default(now())
   updatedAt         DateTime      @updatedAt
 
-  sale            Sale                @relation(fields: [saleId], references: [id])
+  sale            Sale?               @relation(fields: [saleId], references: [id], onDelete: SetNull)
+  saleIdentity    SaleIdentity        @relation(fields: [saleIdentityId], references: [id], onDelete: Restrict)
   collectionBatch CollectionBatch     @relation(fields: [collectionBatchId], references: [id])
   collectedBy     Employee            @relation(fields: [collectedById], references: [id])
   allocations     PaymentAllocation[]
@@ -1637,6 +1816,7 @@ model Payment {
   @@index([paymentDate])
   @@index([collectedById, paymentDate])
   @@index([saleId])
+  @@index([saleIdentityId])
   @@index([collectionExpenseVehicleId])
 }
 
@@ -1678,6 +1858,9 @@ model Vehicle {
   driverDays VehicleDriverDay[]
   paymentExpenses Payment[] @relation("PaymentCollectionExpenseVehicle")
   sharedCollectionExpenses CollectionBatch[] @relation("SharedCollectionExpenseVehicle")
+  saleVehicleAssociations SaleVehicle[]
+  previousSaleVehicleEvents SaleVehicleEvent[] @relation("SaleVehicleEventPrevious")
+  newSaleVehicleEvents SaleVehicleEvent[] @relation("SaleVehicleEventNew")
 
   @@index([licenceExpiryDate])
   @@index([insuranceExpiryDate])
@@ -1762,7 +1945,9 @@ model VehicleDriverSource {
   vehicleDay VehicleDriverDay @relation(fields: [vehicleDayId], references: [id], onDelete: Restrict)
   actor User @relation("VehicleDriverSourceActor", fields: [actorId], references: [id], onDelete: Restrict)
   removedBy User? @relation("VehicleDriverSourceRemover", fields: [removedById], references: [id], onDelete: Restrict)
+  saleVehicleEvents SaleVehicleEvent[] @relation("SaleVehicleEventDriverSource")
   @@unique([sourceType, sourceId])
+  @@unique([sourceType, sourceId, vehicleDayId], map: "VehicleDriverSource_exact_source_day_key")
   @@index([vehicleDayId, createdAt])
 }
 

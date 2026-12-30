@@ -115,7 +115,7 @@ async function initializeInTransaction(
   if (input.expectedVersion !== null) return settlementFailure("VALIDATION");
 
   const { cancellation } = parent;
-  if (cancellation.status !== "SETTLEMENT_PENDING" ||
+  if (cancellation.status !== "SETTLEMENT_PENDING" || !cancellation.sale ||
       !isCancellationEligibleSaleStatus(cancellation.sale.status)) {
     return settlementFailure("INELIGIBLE");
   }
@@ -242,7 +242,7 @@ export async function mutateSettlementRevision(
       return { success: true, revisionId: revision.id, version: existing.resultVersion, replayed: true };
     }
 
-    if (parent.cancellation.status !== "SETTLEMENT_PENDING" ||
+    if (parent.cancellation.status !== "SETTLEMENT_PENDING" || !parent.cancellation.sale ||
         !isCancellationEligibleSaleStatus(parent.cancellation.sale.status) ||
         revision.status !== "DRAFT" || revision.revisionNumber !== 1 || revision.predecessorId !== null) {
       return settlementFailure("INELIGIBLE");

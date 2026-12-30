@@ -21,7 +21,7 @@ type PageProps = {
 
 function PageFallback() {
   return (
-    <div className="mx-auto w-full max-w-[1440px] space-y-4" role="status">
+    <div className="mx-auto w-full max-w-[1360px] space-y-4" role="status">
       <div className="h-8 w-64 animate-pulse rounded-lg bg-muted" />
       <div className="h-72 animate-pulse rounded-xl bg-muted" />
       <span className="sr-only">Loading sale registration...</span>
@@ -142,7 +142,7 @@ async function RegisterSaleContent({ searchParams }: PageProps) {
   });
 
   return (
-    <div className="mx-auto w-full max-w-[1440px] space-y-5">
+    <div className="mx-auto w-full max-w-[1360px] space-y-6">
       <RouteToast messages={saleToastMessages} />
 
       <SaleForm
@@ -151,14 +151,17 @@ async function RegisterSaleContent({ searchParams }: PageProps) {
         canManageEmployees={session.user.role === "ADMIN"}
         today={getTodayInSriLanka()}
         currentDriverRate={commission.driverDailyAmount.toFixed(2)}
+        actorId={session.user.id}
+        registrationContextKey={saleFormKey}
       />
 
-      {/* Recent sales */}
-      <Card className="overflow-hidden border-border/70 shadow-sm">
-        <CardContent className="p-0">
-          <RecentSalesTable sales={recentSaleRows} />
-        </CardContent>
-      </Card>
+      <section aria-label="Recent sales" className="border-t border-border/70 pt-5">
+        <Card className="overflow-hidden">
+          <CardContent className="p-0">
+            <RecentSalesTable sales={recentSaleRows} />
+          </CardContent>
+        </Card>
+      </section>
     </div>
   );
 }

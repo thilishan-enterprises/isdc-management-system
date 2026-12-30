@@ -184,6 +184,9 @@ function validCalendarDate(value: unknown) {
 export function parseSalesDirectoryParams(raw: RawSalesDirectoryParams) {
   const requestedPage = Number(raw.page ?? "1");
   const optionalSet = new Set<string>(SALES_OPTIONAL_COLUMNS);
+  const saleFrom = validCalendarDate(raw.saleFrom?.trim());
+  const requestedSaleTo = validCalendarDate(raw.saleTo?.trim());
+  const saleTo = saleFrom && requestedSaleTo && requestedSaleTo >= saleFrom ? requestedSaleTo : "";
 
   return {
     q: typeof raw.q === "string" ? raw.q.trim().slice(0, 150) : "",
@@ -199,8 +202,8 @@ export function parseSalesDirectoryParams(raw: RawSalesDirectoryParams) {
         : "",
     area:
       typeof raw.area === "string" ? raw.area.trim().slice(0, 150) : "",
-    saleFrom: validCalendarDate(raw.saleFrom?.trim()),
-    saleTo: validCalendarDate(raw.saleTo?.trim()),
+    saleFrom,
+    saleTo,
     sort: SALES_SORTS.includes(raw.sort as SalesSort)
       ? (raw.sort as SalesSort)
       : "registered",

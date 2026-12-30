@@ -86,7 +86,7 @@ export async function GET(request: Request) {
   if (scope === "collections") {
     const rows = await employeeCollections(id, month, 0, limit + 1);
     return download(scope, format, ["Bill", "Customer", "Collection date", "Payment method", "Amount", "Status", "Group", "Recorded by"], rows.map(row =>
-      [row.sale.billNumber, (row.sale.customerSnapshot ?? row.sale.customer).fullName, collectionDay(row.paymentDate), row.method ?? "Not recorded",
+      [row.sale?.billNumber ?? "Archived sale", row.sale ? (row.sale.customerSnapshot ?? row.sale.customer).fullName : "Historical customer details retained", collectionDay(row.paymentDate), row.method ?? "Not recorded",
         row.amount.toFixed(2), row.status, row.collectionBatchId, row.collectionBatch.enteredBy.username]));
   }
   if (scope === "commission-payments") {
@@ -110,7 +110,7 @@ export async function GET(request: Request) {
       prisma.employeeCommissionSource.findMany({ where: { employeeId: id, businessDate: { gte: month.start, lt: month.end } },
         orderBy: [{ businessDate: "asc" }, { postedAt: "asc" }, { id: "asc" }], select: {
           id: true, businessDate: true, postedAt: true, productName: true, brandName: true, quantity: true,
-          unitCommission: true, amount: true, saleItem: { select: { sale: { select: { billNumber: true } } } },
+          unitCommission: true, amount: true, saleItem: { select: { sale: { select: { billNumber: true } }, saleIdentity: { select: { originalBillNumber: true } } } },
         } }),
       prisma.employeeCollectionCommission.findMany({ where: { employeeId: id, businessDate: { gte: month.start, lt: month.end } },
         orderBy: [{ businessDate: "asc" }, { postedAt: "asc" }, { batchId: "asc" }], include: { batch: { select: { payments: {
@@ -145,7 +145,7 @@ export async function GET(request: Request) {
     const balances = await commissionBalances(id);
     const dayBalance = (day: Date) => balances.find(balance => +balance.businessDate === +day)?.unpaid.toFixed(2) ?? "0.00";
     for (const source of sources) {
-      const sale = base(source.businessDate, source.postedAt, "EARNING", "SALES", source.saleItem.sale.billNumber);
+      const sale = base(source.businessDate, source.postedAt, "EARNING", "SALES", source.saleItem.sale?.billNumber ?? source.saleItem.saleIdentity.originalBillNumber ?? "Archived sale");
       sale[6] = source.amount?.toFixed(2) ?? ""; sale[8] = source.unitCommission?.toFixed(2) ?? ""; sale[9] = source.quantity;
       sale[16] = source.amount === null ? "Yes" : "No"; sale[26] = dayBalance(source.businessDate); rows.push(sale);
     }

@@ -51,6 +51,7 @@ type Props = {
   selectionScope?: "sales" | "catalogue";
   selectionContent?: ReactNode;
   selectionToolbarExternal?: boolean;
+  striped?: boolean;
 };
 
 function escapeCsv(value: string | number | null | undefined) {
@@ -126,6 +127,7 @@ export function DataTableRows({
   selectionScope,
   selectionContent,
   selectionToolbarExternal,
+  striped = false,
 }: Props) {
   /*
    * Customers use the persistent selection provider.
@@ -542,12 +544,12 @@ export function DataTableRows({
         <table className="w-full border-collapse text-left">
           <thead
             className={
-              fillHeight ? "sticky top-0 z-10 bg-muted" : "bg-muted/40"
+              fillHeight ? "sticky top-0 z-30 bg-muted" : "bg-muted/40"
             }
           >
             <tr className="border-b border-border/70">
               {selectable && (
-                <th className="w-10">
+                <th className="sticky left-0 z-40 w-10 border-r border-border/70 bg-muted">
                   <input
                     type="checkbox"
                     aria-label="Select all rows on this page"
@@ -576,9 +578,10 @@ export function DataTableRows({
                         : "text-left",
                     column.className ?? "",
                     column.sticky === "left"
-                      ? "sticky left-0 z-20 border-r border-border/70 bg-muted shadow-[4px_0_8px_-6px_hsl(var(--foreground)/0.35)]"
+                      ? "sticky z-20 border-r border-border/70 bg-muted shadow-[4px_0_8px_-6px_hsl(var(--foreground)/0.35)]"
                       : "",
                   ].join(" ")}
+                  style={column.sticky === "left" ? { left: selectable ? "2.5rem" : "0" } : undefined}
                 >
                   {column.header}
                 </th>
@@ -601,7 +604,7 @@ export function DataTableRows({
                 </td>
               </tr>
             ) : (
-              rows.map((row) => (
+              rows.map((row, rowIndex) => (
                 <tr
                   key={row.id}
                   tabIndex={onRowActivate || row.href ? 0 : undefined}
@@ -629,6 +632,7 @@ export function DataTableRows({
                   }
                   className={[
                     "transition-colors hover:bg-muted/25",
+                    striped && rowIndex % 2 === 1 ? "bg-muted/15" : "",
                     selectedSet.has(row.id) ? "bg-primary/5" : "",
                     onRowActivate || row.href
                       ? "group cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
@@ -636,7 +640,16 @@ export function DataTableRows({
                   ].join(" ")}
                 >
                   {selectable && (
-                    <td>
+                    <td
+                      className={[
+                        "sticky left-0 z-10 w-10 border-r border-border/70",
+                        selectedSet.has(row.id)
+                          ? "bg-card bg-[color-mix(in_oklab,var(--primary)_5%,var(--card))] group-hover:bg-muted"
+                          : rowIndex % 2 === 1 && striped
+                            ? "bg-card bg-[color-mix(in_oklab,var(--muted)_15%,var(--card))] group-hover:bg-muted"
+                            : "bg-card group-hover:bg-muted",
+                      ].join(" ")}
+                    >
                       <input
                         type="checkbox"
                         checked={selectedSet.has(row.id)}
@@ -662,13 +675,16 @@ export function DataTableRows({
                         column.className ?? "",
                         column.sticky === "left"
                           ? [
-                              "sticky left-0 z-[5] border-r border-border/70 shadow-[4px_0_8px_-6px_hsl(var(--foreground)/0.35)]",
+                              "sticky z-[5] border-r border-border/70 shadow-[4px_0_8px_-6px_hsl(var(--foreground)/0.35)]",
                               selectedSet.has(row.id)
-                                ? "bg-primary/5 group-hover:bg-primary/10"
-                                : "bg-card group-hover:bg-muted",
+                                ? "bg-card bg-[color-mix(in_oklab,var(--primary)_5%,var(--card))] group-hover:bg-muted"
+                                : rowIndex % 2 === 1 && striped
+                                  ? "bg-card bg-[color-mix(in_oklab,var(--muted)_15%,var(--card))] group-hover:bg-muted"
+                                  : "bg-card group-hover:bg-muted",
                             ].join(" ")
                           : "",
                       ].join(" ")}
+                      style={column.sticky === "left" ? { left: selectable ? "2.5rem" : "0" } : undefined}
                     >
                       {row.cells[column.key] ?? "—"}
                     </td>

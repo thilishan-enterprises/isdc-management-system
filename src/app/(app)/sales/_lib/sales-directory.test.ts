@@ -78,6 +78,12 @@ test("rejects invalid sale-date filters", () => {
   assert.equal(parsed.saleTo, "");
 });
 
+test("date-to filter requires a valid from date and cannot precede it", () => {
+  assert.equal(parseSalesDirectoryParams({ saleTo: "2026-03-10" }).saleTo, "");
+  assert.equal(parseSalesDirectoryParams({ saleFrom: "2026-03-10", saleTo: "2026-03-09" }).saleTo, "");
+  assert.equal(parseSalesDirectoryParams({ saleFrom: "2026-03-10", saleTo: "2026-03-10" }).saleTo, "2026-03-10");
+});
+
 test("keeps only supported optional columns without duplicates", () => {
   const parsed = parseSalesDirectoryParams({
     columns: "address,latestPaymentDate,address,unsafe",

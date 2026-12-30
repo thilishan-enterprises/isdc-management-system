@@ -289,12 +289,12 @@ async function Prices({ params, productId }: {params:InventoryParams;productId:s
 async function HistoricalSales({ productId,params }:{productId:string;params:InventoryParams}) {
   const where = { productId, effective: true };
   const window = directoryWindow(params, await prisma.saleItem.count({ where }));
-  const records = await prisma.saleItem.findMany({where, orderBy:[{sale:{saleDate:"desc"}},{id:"desc"}],
-    skip:window.skip,take:window.take,include:{sale:{select:{billNumber:true,saleDate:true,status:true}}}});
+  const records = await prisma.saleItem.findMany({where, orderBy:[{sale:{saleDate:"desc"}},{createdAt:"desc"},{id:"desc"}],
+    skip:window.skip,take:window.take,include:{sale:{select:{billNumber:true,saleDate:true,status:true}},saleIdentity:{select:{originalBillNumber:true}}}});
   return <InventoryTable path={"/products/"+productId} params={params} window={window} columns={[{key:"bill",header:"Bill"},{key:"product",header:"Product at sale"},
     {key:"quantity",header:"Quantity"},{key:"price",header:"Unit price"},{key:"date",header:"Sale date"},{key:"status",header:"Sale status"}]}
-    rows={records.map(row=>({id:row.id,cells:{bill:<Link className="text-primary underline" href={"/sales?q="+encodeURIComponent(row.sale.billNumber)}>{row.sale.billNumber}</Link>,
-      product:row.productName,quantity:row.quantity,price:inventoryMoney(row.unitPrice.toFixed(2)),date:date(row.sale.saleDate),status:row.sale.status}}))}/>;
+    rows={records.map(row=>({id:row.id,cells:{bill:row.sale ? <Link className="text-primary underline" href={"/sales?q="+encodeURIComponent(row.sale.billNumber)}>{row.sale.billNumber}</Link> : row.saleIdentity.originalBillNumber ?? "Archived sale",
+      product:row.productName,quantity:row.quantity,price:inventoryMoney(row.unitPrice.toFixed(2)),date:row.sale ? date(row.sale.saleDate) : "—",status:row.sale?.status ?? "Deleted sale"}}))}/>;
 }
 async function LifecycleHistory({ productId,params }:{productId:string;params:InventoryParams}) {
   const where = {entityType:"Product",entityId:productId,action:{in:["PRODUCT_LIFECYCLE", "PRODUCT_STOCK_INITIALIZED", "PRODUCT_BRAND_CORRECTED"]}};

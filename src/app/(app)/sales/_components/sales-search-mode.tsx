@@ -1,6 +1,7 @@
 "use client";
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { AppSelect } from "@/components/common/app-select";
 import type { SalesSearchMode } from "../_lib/sales-search";
 
 export function SalesSearchModeSelect({ mode }: { mode: SalesSearchMode }) {
@@ -17,8 +18,11 @@ export function SalesSearchModeSelect({ mode }: { mode: SalesSearchMode }) {
     router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
   }
 
-  return <div role="group" aria-label="Search sales by" className="flex w-full shrink-0 items-center justify-center rounded-lg border border-input bg-muted/40 p-0.5 sm:w-auto">
-    <button type="button" aria-pressed={mode === "bill"} onClick={() => changeMode("bill")} className={`h-8 rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${mode === "bill" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}>Bill No.</button>
-    <button type="button" aria-pressed={mode === "customer"} onClick={() => changeMode("customer")} className={`h-8 rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${mode === "customer" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}>Customer</button>
-  </div>;
+  return <AppSelect
+    ariaLabel="Search sales by"
+    value={mode}
+    onValueChange={changeMode}
+    options={[{ value: "bill", label: "Bill No." }, { value: "customer", label: "Customer" }]}
+    className="h-9 w-[6.5rem] shrink-0 rounded-none border-0 border-r border-input bg-muted/30 px-2.5 text-xs shadow-none hover:bg-muted/40"
+  />;
 }

@@ -1,6 +1,8 @@
 "use server";
 
+import { createHash } from "node:crypto";
 import { Prisma } from "@/generated/prisma/client";
+import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth-guards";
 import { authorizeCustomerMutation } from "@/lib/customer-admin-approval";
@@ -29,8 +31,13 @@ import {
   updateDraftSaleReturnPlan as updateDraftSaleReturnPlanAction,
   voidSaleReturnPlan as voidSaleReturnPlanAction,
 } from "./return-actions";
-import { applySaleCorrection as applySaleCorrectionService, reviewSaleCorrection as reviewSaleCorrectionService } from "@/lib/sale-correction-management";
+import { applySaleCorrection as applySaleCorrectionService, applySaleCorrectionInTransaction, reviewSaleCorrection as reviewSaleCorrectionService } from "@/lib/sale-correction-management";
+import { applySalePaymentCorrectionInTransaction, type SalePaymentCorrectionCommand } from "@/lib/sale-payment-correction";
+import { validateSalePaymentCorrectionCommand } from "@/lib/sale-payment-correction-core";
+import { lockSaleVehicleOperation, mutateSaleVehicleAssociation, appendSaleVehicleCorrectionEvent } from "@/lib/sale-vehicle-management";
+import { saleVehicleWritesEnabled } from "@/lib/sale-registration-idempotency";
 import { collectionAreaIdentity, normalizeCollectionArea } from "@/lib/collection-area";
+import { collectionDate, collectionDay } from "@/lib/collection-money";
 import { validateCustomerContact } from "@/lib/customer-contact";
 import { customerPhoneOwnershipWhere } from "@/lib/customer-ownership";
 
@@ -54,6 +61,7 @@ export async function updateSaleMetadata(
   input: SaleMetadataEditInput,
 ): Promise<SaleMetadataEditResult> {
   const session = await requireUser();
+  if (process.env.SALE_EDIT_WRITES_ENABLED !== "true") return { success: false, error: "Unified sale editing is unavailable until runtime acceptance is complete." };
   const validated = validateSaleMetadataEdit(input);
   if (!validated.success) return validated;
 
@@ -232,8 +240,8 @@ export async function updateSaleMetadata(
               return { success: false, error: "Customer profile addresses must be between 3 and 500 characters." };
             }
             const correctionChanged = hasSaleMetadataCorrection(currentMetadata, nextMetadata);
-            if (correctionChanged && (validated.data.correctionReason?.trim().length ?? 0) < 5) {
-              return { success: false, error: "Enter a correction reason of at least 5 characters." };
+            if (correctionChanged && (validated.data.correctionReason?.trim().length ?? 0) < 1) {
+              return { success: false, error: "Enter a correction reason." };
             }
             if (!hasSaleMetadataChanged(currentMetadata, nextMetadata)) {
               return { success: true, changed: false };
@@ -304,7 +312,7 @@ export async function updateSaleMetadata(
               }
               await tx.auditLog.create({ data: {
                 userId: authorization.actorId, action: "CUSTOMER_UPDATED", entityType: "Customer", entityId: profile.id,
-                reason: validated.data.correctionReason || "Customer profile updated from the sale editing workflow",
+                reason: validated.data.correctionReason || null,
                 beforeData: { fullName: profile.fullName, nic: profile.nic, mobile: profile.mobile, additionalMobile: profile.additionalMobile, address: profile.address },
                 afterData: { fullName: nextCustomerDetails.fullName, nic: nextCustomerDetails.nic, mobile: nextCustomerDetails.mobile, additionalMobile: nextCustomerDetails.additionalMobile, address: nextCustomerDetails.address, sourceSaleId: existing.id, approvedByUserId: authorization.approvedById },
               } });
@@ -324,9 +332,7 @@ export async function updateSaleMetadata(
                 action: "SALE_UPDATED",
                 entityType: "Sale",
                 entityId: existing.id,
-                reason: validated.data.correctionReason || (authorization.actorId === authorization.approvedById
-                  ? "Sale metadata updated by administrator"
-                  : "Sale metadata updated with administrator authorization"),
+                reason: validated.data.correctionReason || null,
                 beforeData: {
                   billNumber: existing.billNumber,
                   notes: existing.notes,
@@ -398,6 +404,7 @@ export async function reviewSaleFinancialCorrection(input: unknown) {
 
 export async function applySaleFinancialCorrection(input: unknown, stateDigest: unknown, payloadDigest: unknown) {
   const session = await requireUser();
+  if (process.env.SALE_EDIT_WRITES_ENABLED !== "true") return { success: false as const, error: "Unified sale editing is unavailable until runtime acceptance is complete." };
   if (session.user.role !== "ADMIN") return { success: false as const, error: "Active administrator access is required." };
   const result = await applySaleCorrectionService(session.user.id, input, stateDigest, payloadDigest);
   if (result.success) {
@@ -407,6 +414,298 @@ export async function applySaleFinancialCorrection(input: unknown, stateDigest: 
     revalidatePath("/collections");
   }
   return result;
+}
+
+type UnifiedSaleEditInput = {
+  requestKey: string;
+  saleDate: string;
+  evidenceVerified: boolean;
+  metadata: SaleMetadataEditInput;
+  correction?: { draft: unknown; stateDigest: string; payloadDigest: string };
+  vehicleChange?: { operationKey: string; expectedVersion: number; requestedVehicleId: string; reason: string };
+  paymentCorrections: SalePaymentCorrectionCommand[];
+};
+type ValidatedSaleMetadataEdit = Extract<ReturnType<typeof validateSaleMetadataEdit>, { success: true }>["data"];
+
+const saleEditRequestKeyPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const saleEditDigest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+function validSaleEditInput(value: unknown): value is UnifiedSaleEditInput {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const input = value as Partial<UnifiedSaleEditInput>;
+  if (!saleEditRequestKeyPattern.test(input.requestKey ?? "") || typeof input.saleDate !== "string" || !collectionDate(input.saleDate) ||
+      input.saleDate > collectionDay() || typeof input.evidenceVerified !== "boolean" || !Array.isArray(input.paymentCorrections) || input.paymentCorrections.length > 20) return false;
+  if (input.correction && (typeof input.correction !== "object" || typeof input.correction.stateDigest !== "string" ||
+      typeof input.correction.payloadDigest !== "string")) return false;
+  if (input.vehicleChange && (typeof input.vehicleChange !== "object" || !saleEditRequestKeyPattern.test(input.vehicleChange.operationKey) ||
+      !Number.isSafeInteger(input.vehicleChange.expectedVersion) || input.vehicleChange.expectedVersion < 1 ||
+      typeof input.vehicleChange.requestedVehicleId !== "string" || !input.vehicleChange.requestedVehicleId || input.vehicleChange.requestedVehicleId.length > 150 ||
+      typeof input.vehicleChange.reason !== "string" || input.vehicleChange.reason.trim().length < 1 || input.vehicleChange.reason.trim().length > 500)) return false;
+  const keys = new Set<string>();
+  const paymentIds = new Set<string>();
+  for (const command of input.paymentCorrections) {
+    if (!validateSalePaymentCorrectionCommand(command) || command.saleId !== input.metadata?.id || keys.has(command.requestKey) || command.requestKey === input.requestKey) return false;
+    if (command.kind === "REPLACE_PAYMENT" || command.kind === "REVERSE_PAYMENT") {
+      if (paymentIds.has(command.paymentId)) return false;
+      paymentIds.add(command.paymentId);
+    }
+    keys.add(command.requestKey);
+  }
+  if (!input.metadata || typeof input.metadata !== "object") return false;
+  return true;
+}
+
+async function applyUnifiedMetadataInTransaction(tx: Prisma.TransactionClient, input: {
+  metadata: ValidatedSaleMetadataEdit;
+  saleDate: string;
+  actorId: string;
+  approvedById: string;
+  correctionId: string;
+  originalSaleDate: Date;
+  saleVehicleOperationKey: string;
+}) {
+  const { metadata, actorId, approvedById, correctionId } = input;
+  await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtext('sale-normalized-bill'), hashtext(${metadata.billNumber ?? metadata.id}))`;
+  const existing = await tx.sale.findUnique({ where: { id: metadata.id }, select: {
+    id: true, status: true, billNumber: true, notes: true, salesEmployeeId: true, saleDate: true, updatedAt: true,
+    customer: { select: { id: true, fullName: true, nic: true, mobile: true, additionalMobile: true, address: true, area: true, guarantorDetails: true } },
+    customerSnapshot: { select: { id: true, fullName: true, nic: true, mobile: true, additionalMobile: true, address: true, area: true, guarantorDetails: true } },
+  } });
+  if (!existing) throw new Error("Sale not found.");
+  if (existing.status !== "ACTIVE" && existing.status !== "PAID") throw new Error("Cancelled or written-off sales cannot be edited.");
+  if (existing.status === "PAID" && metadata.billNumber !== undefined && metadata.billNumber !== existing.billNumber) {
+    throw new Error("Bill numbers on paid sales cannot be changed because they are historical payment references.");
+  }
+  if (input.saleDate !== existing.saleDate.toISOString().slice(0, 10) && existing.status === "PAID") {
+    throw new Error("The sale date on a paid sale cannot be changed.");
+  }
+  if ((metadata.salesEmployeeId || null) !== existing.salesEmployeeId) {
+    throw new Error("Salesperson changes require a reviewed financial and commission correction.");
+  }
+  const storedArea = existing.customerSnapshot ? existing.customerSnapshot.area : existing.customer.area;
+  const requestedArea = metadata.collectionArea !== undefined ? normalizeCollectionArea(metadata.collectionArea) || null : storedArea;
+  const nextArea = storedArea && requestedArea && collectionAreaIdentity(storedArea) === collectionAreaIdentity(requestedArea) ? storedArea : requestedArea;
+  const nextGuarantor = metadata.guarantorDetails !== undefined ? metadata.guarantorDetails || null :
+    (existing.customerSnapshot ? existing.customerSnapshot.guarantorDetails : existing.customer.guarantorDetails);
+  const currentCustomer = existing.customerSnapshot ?? existing.customer;
+  const nextCustomer = {
+    fullName: metadata.customerFullName ?? currentCustomer.fullName,
+    nic: metadata.customerNic ?? currentCustomer.nic,
+    mobile: metadata.customerMobile ?? currentCustomer.mobile,
+    additionalMobile: metadata.customerAdditionalMobile !== undefined ? metadata.customerAdditionalMobile || null : currentCustomer.additionalMobile,
+    address: metadata.customerAddress ?? currentCustomer.address,
+  };
+  const contact = validateCustomerContact({ ...nextCustomer, additionalMobile: nextCustomer.additionalMobile ?? "" });
+  if (contact.nicError || contact.mobileError || contact.additionalMobileError) throw new Error(contact.nicError ?? contact.mobileError ?? contact.additionalMobileError);
+  const personalChanged = currentCustomer.fullName !== nextCustomer.fullName || currentCustomer.nic !== nextCustomer.nic || currentCustomer.mobile !== nextCustomer.mobile ||
+    currentCustomer.additionalMobile !== nextCustomer.additionalMobile || currentCustomer.address !== nextCustomer.address;
+  const profileUpdate = metadata.customerProfileChoice === "profile" && personalChanged;
+  const profile = profileUpdate && existing.customer ? await tx.customer.findUnique({ where: { id: existing.customer.id }, select: {
+    id: true, fullName: true, nic: true, mobile: true, additionalMobile: true, address: true, updatedAt: true,
+  } }) : null;
+  if (profileUpdate && (!profile || !metadata.expectedCustomerUpdatedAt || profile.updatedAt.getTime() !== metadata.expectedCustomerUpdatedAt.getTime())) {
+    throw new Error("The customer profile changed since this form was opened. Reload and review the latest details.");
+  }
+  if (profileUpdate && nextCustomer.address.length < 3) throw new Error("Customer profile addresses must be at least 3 characters.");
+  if (profileUpdate && profile) {
+    const [nicOwner, phoneOwner] = await Promise.all([
+      tx.customer.findFirst({ where: { id: { not: profile.id }, nic: nextCustomer.nic }, select: { id: true } }),
+      tx.customerPhone.findFirst({ where: customerPhoneOwnershipWhere([nextCustomer.mobile, nextCustomer.additionalMobile ?? ""], profile.id), select: { id: true } }),
+    ]);
+    if (nicOwner || phoneOwner) throw new Error("The updated NIC or mobile number already belongs to another customer.");
+  }
+  const nextBill = metadata.billNumber ?? existing.billNumber;
+  if (nextBill !== existing.billNumber && await tx.sale.findFirst({ where: { id: { not: existing.id }, billNumber: nextBill }, select: { id: true } })) {
+    throw new Error("That bill number is already registered.");
+  }
+  const changedDate = input.saleDate !== existing.saleDate.toISOString().slice(0, 10);
+  const auditedCorrectionRequired = changedDate || nextBill !== existing.billNumber || storedArea !== nextArea ||
+    (existing.customerSnapshot?.guarantorDetails ?? existing.customer.guarantorDetails) !== nextGuarantor || personalChanged;
+  if (auditedCorrectionRequired && metadata.correctionReason.trim().length < 1) throw new Error("Enter a correction reason.");
+  const beforeData = { billNumber: existing.billNumber, saleDate: existing.saleDate.toISOString().slice(0, 10), notes: existing.notes,
+    collectionArea: storedArea, guarantorDetails: existing.customerSnapshot?.guarantorDetails ?? existing.customer.guarantorDetails, customer: currentCustomer };
+  const nextData = { billNumber: nextBill, saleDate: input.saleDate, notes: metadata.notes || null, collectionArea: nextArea, guarantorDetails: nextGuarantor, customer: nextCustomer };
+  const snapshotChanged = !existing.customerSnapshot ? personalChanged || storedArea !== nextArea || nextGuarantor !== existing.customer.guarantorDetails :
+    currentCustomer.fullName !== nextCustomer.fullName || currentCustomer.nic !== nextCustomer.nic || currentCustomer.mobile !== nextCustomer.mobile ||
+    currentCustomer.additionalMobile !== nextCustomer.additionalMobile || currentCustomer.address !== nextCustomer.address || storedArea !== nextArea ||
+    existing.customerSnapshot.guarantorDetails !== nextGuarantor;
+  if (snapshotChanged) {
+    if (!existing.customerSnapshot) await tx.saleCustomerSnapshot.create({ data: { saleId: existing.id, ...nextCustomer, area: nextArea, guarantorDetails: nextGuarantor } });
+    else await tx.saleCustomerSnapshot.update({ where: { id: existing.customerSnapshot.id }, data: { ...nextCustomer, area: nextArea, guarantorDetails: nextGuarantor } });
+  }
+  if (profileUpdate && profile) {
+    await tx.customer.update({ where: { id: profile.id }, data: nextCustomer });
+    if (profile.mobile !== nextCustomer.mobile) await tx.customerPhone.upsert({ where: { customerId_type: { customerId: profile.id, type: "PRIMARY" } },
+      create: { customerId: profile.id, type: "PRIMARY", normalizedPhone: nextCustomer.mobile }, update: { normalizedPhone: nextCustomer.mobile } });
+    if (profile.additionalMobile !== nextCustomer.additionalMobile) {
+      if (nextCustomer.additionalMobile) await tx.customerPhone.upsert({ where: { customerId_type: { customerId: profile.id, type: "ADDITIONAL" } },
+        create: { customerId: profile.id, type: "ADDITIONAL", normalizedPhone: nextCustomer.additionalMobile }, update: { normalizedPhone: nextCustomer.additionalMobile } });
+      else await tx.customerPhone.deleteMany({ where: { customerId: profile.id, type: "ADDITIONAL" } });
+    }
+    await tx.auditLog.create({ data: { userId: actorId, action: "CUSTOMER_UPDATED", entityType: "Customer", entityId: profile.id,
+      reason: metadata.correctionReason || null, beforeData: profile as Prisma.InputJsonValue,
+      afterData: { ...nextCustomer, sourceSaleId: existing.id, approvedByUserId: approvedById } as Prisma.InputJsonValue } });
+  }
+  if (nextArea) await tx.collectionArea.upsert({ where: { normalizedName: collectionAreaIdentity(nextArea) }, create: { name: nextArea, normalizedName: collectionAreaIdentity(nextArea) }, update: {} });
+  await tx.sale.update({ where: { id: existing.id }, data: { billNumber: nextBill, notes: metadata.notes || null, saleDate: new Date(`${input.saleDate}T00:00:00.000Z`) } });
+  if (changedDate) await appendSaleVehicleCorrectionEvent(tx, {
+    saleId: existing.id,
+    correctionId,
+    actorId,
+    reason: metadata.correctionReason,
+    originalSaleDate: input.originalSaleDate,
+    correctedSaleDate: new Date(`${input.saleDate}T00:00:00.000Z`),
+    operationKey: input.saleVehicleOperationKey,
+  });
+  const changed = JSON.stringify(beforeData) !== JSON.stringify(nextData) || changedDate || existing.billNumber !== nextBill;
+  if (changed) await tx.auditLog.create({ data: { userId: actorId, action: "SALE_UPDATED", entityType: "Sale", entityId: existing.id,
+    reason: metadata.correctionReason || null, beforeData: beforeData as Prisma.InputJsonValue,
+    afterData: { ...nextData, approvedByUserId: approvedById, saleCorrectionId: correctionId } as Prisma.InputJsonValue } });
+  return { changed, beforeData, afterData: nextData };
+}
+
+export async function saveUnifiedSaleEdit(rawInput: unknown) {
+  const session = await requireUser();
+  if (session.user.role !== "ADMIN" && session.user.role !== "STAFF") return { success: false as const, error: "Sale editing is not authorized." };
+  if (process.env.SALE_EDIT_WRITES_ENABLED !== "true") return { success: false as const, error: "Unified sale editing is unavailable until runtime acceptance is complete." };
+  if (!validSaleEditInput(rawInput)) return { success: false as const, error: "Sale edit details are invalid." };
+  const input = rawInput;
+  if ((input.correction || input.vehicleChange) && session.user.role !== "ADMIN") {
+    return { success: false as const, error: "Product, inventory, salesperson, commission and vehicle corrections require active administrator access." };
+  }
+  const metadataValidation = validateSaleMetadataEdit(input.metadata);
+  if (!metadataValidation.success) return { success: false as const, error: metadataValidation.error };
+  if (metadataValidation.data.id !== input.paymentCorrections[0]?.saleId && input.paymentCorrections.length > 0) return { success: false as const, error: "Payment correction sale identity does not match." };
+  if (input.correction) {
+    const correctionDraft = input.correction.draft as { saleId?: unknown; expectedUpdatedAt?: unknown; requestKey?: unknown } | null;
+    if (!correctionDraft || correctionDraft.saleId !== metadataValidation.data.id || correctionDraft.expectedUpdatedAt !== metadataValidation.data.originalUpdatedAt.toISOString() ||
+        typeof correctionDraft.requestKey !== "string" || !saleEditRequestKeyPattern.test(correctionDraft.requestKey)) {
+      return { success: false as const, error: "Reviewed financial correction does not match this sale and version." };
+    }
+  }
+  const authorization = await authorizeCustomerMutation(session.user.id, metadataValidation.data.adminPassword);
+  if (!authorization) return { success: false as const, error: "Administrator authorization failed." };
+  const payload = { ...input, metadata: { ...input.metadata, adminPassword: undefined } };
+  const requestDigest = saleEditDigest(payload);
+  const correctionChildKey = input.correction ? (input.correction.draft as { requestKey?: string }).requestKey : undefined;
+  if ((correctionChildKey && (correctionChildKey === input.requestKey || input.paymentCorrections.some(command => command.requestKey === correctionChildKey) || input.vehicleChange?.operationKey === correctionChildKey)) ||
+      input.vehicleChange?.operationKey === input.requestKey || input.paymentCorrections.some(command => command.requestKey === input.vehicleChange?.operationKey)) {
+    return { success: false as const, error: "Sale edit operation identities must be distinct." };
+  }
+  try {
+    let result: { success: true; replayed: boolean; correctionId: string } | { success: false; error: string } = { success: false, error: "Sale edit could not be confirmed." };
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        result = await prisma.$transaction(async tx => {
+          await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtext('sale-correction-request'), hashtext(${session.user.id + ":" + input.requestKey}))`;
+          const replay = await tx.saleCorrection.findUnique({ where: { actorId_requestKey: { actorId: session.user.id, requestKey: input.requestKey } }, select: { id: true, requestDigest: true } });
+          if (replay) return replay.requestDigest === requestDigest
+            ? { success: true as const, replayed: true, correctionId: replay.id }
+            : { success: false as const, error: "This sale edit request identity was already used for different details." };
+          const childKeys = [...new Set([correctionChildKey, input.vehicleChange?.operationKey, ...input.paymentCorrections.map(command => command.requestKey)].filter((key): key is string => Boolean(key)))].sort();
+          for (const key of childKeys) await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtext('sale-correction-request'), hashtext(${session.user.id + ":" + key}))`;
+          const saleVehicleOperationKeys = [...new Set([
+            `sale-vehicle-correction:${input.requestKey}`,
+            ...(input.vehicleChange ? [input.vehicleChange.operationKey] : []),
+          ])].sort();
+          for (const operationKey of saleVehicleOperationKeys) await lockSaleVehicleOperation(tx, operationKey);
+          await acquireSaleLifecycleLock(tx, metadataValidation.data.id);
+          await tx.$queryRaw`SELECT id FROM "Sale" WHERE id=${metadataValidation.data.id} FOR UPDATE`;
+          const initial = await tx.sale.findUnique({ where: { id: metadataValidation.data.id }, select: { id: true, updatedAt: true, saleDate: true, status: true, salesEmployeeId: true } });
+          if (!initial) return { success: false as const, error: "Sale not found." };
+          if (initial.updatedAt.toISOString() !== metadataValidation.data.originalUpdatedAt.toISOString()) return { success: false as const, error: "Sale changed since this form was opened. Reload and review it." };
+          try { await assertSaleFinancialMutationAllowed(tx, initial.id); } catch { return { success: false as const, error: "Cancellation or financial restrictions block this edit." }; }
+          if ((input.correction || input.paymentCorrections.length) && initial.status !== "ACTIVE") return { success: false as const, error: "Financial corrections are restricted to active sales." };
+          if (input.vehicleChange) await mutateSaleVehicleAssociation(tx, { saleId: initial.id, actor: { userId: session.user.id, role: "ADMIN" }, operation: "CHANGE",
+            requestedVehicleId: input.vehicleChange.requestedVehicleId, expectedVersion: input.vehicleChange.expectedVersion,
+            operationKey: input.vehicleChange.operationKey, reason: input.vehicleChange.reason, writesEnabled: saleVehicleWritesEnabled(process.env.SALE_VEHICLE_WRITES_ENABLED) });
+          let productCorrectionId: string | null = null;
+          if (input.correction) {
+            const correctionResult = await applySaleCorrectionInTransaction(tx, session.user.id, input.correction.draft, input.correction.stateDigest, input.correction.payloadDigest);
+            if (!correctionResult.success) throw new Error(correctionResult.error);
+            productCorrectionId = correctionResult.value.correctionId;
+          }
+          for (const command of input.paymentCorrections) {
+            const currentSale = await tx.sale.findUniqueOrThrow({ where: { id: initial.id }, select: { updatedAt: true } });
+            const paymentResult = await applySalePaymentCorrectionInTransaction(tx, { actorId: session.user.id, approvedByUserId: authorization.approvedById, evidenceVerified: input.evidenceVerified },
+              { ...command, expectedUpdatedAt: currentSale.updatedAt.toISOString() });
+            if (!paymentResult.success) throw new Error(paymentResult.error);
+          }
+          const sequence = (await tx.saleCorrection.aggregate({ where: { saleId: initial.id }, _max: { sequence: true } }))._max.sequence ?? 0;
+          const unifiedCorrection = await tx.saleCorrection.create({ data: { saleId: initial.id, saleIdentityId: initial.id, actorId: session.user.id,
+            sequence: sequence + 1, requestKey: input.requestKey, requestDigest, reason: metadataValidation.data.correctionReason || null,
+            beforeData: { saleDate: initial.saleDate.toISOString().slice(0, 10), updatedAt: initial.updatedAt.toISOString() },
+            afterData: { saleDate: input.saleDate, metadata: payload.metadata, productCorrectionId, paymentCorrectionKeys: input.paymentCorrections.map(row => row.requestKey), vehicleChange: input.vehicleChange ?? null },
+            impact: { groups: ["metadata", ...(input.correction ? ["products-and-payment-plan"] : []), ...(input.paymentCorrections.length ? ["payments"] : []), ...(input.vehicleChange ? ["sale-vehicle"] : [])] } }, select: { id: true } });
+          await applyUnifiedMetadataInTransaction(tx, { metadata: metadataValidation.data, saleDate: input.saleDate,
+            actorId: session.user.id, approvedById: authorization.approvedById, correctionId: unifiedCorrection.id, originalSaleDate: initial.saleDate,
+            saleVehicleOperationKey: `sale-vehicle-correction:${input.requestKey}` });
+          await tx.auditLog.create({ data: { userId: session.user.id, action: "SALE_EDIT_SAVED", entityType: "SaleCorrection", entityId: unifiedCorrection.id,
+            reason: metadataValidation.data.correctionReason || null, beforeData: { updatedAt: initial.updatedAt.toISOString() },
+            afterData: { productCorrectionId, paymentCorrectionKeys: input.paymentCorrections.map(row => row.requestKey), vehicleChange: input.vehicleChange ?? null, approvedByUserId: authorization.approvedById } } });
+          return { success: true as const, replayed: false, correctionId: unifiedCorrection.id };
+        }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, maxWait: 5_000, timeout: 60_000 });
+        break;
+      } catch (error) {
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034" && attempt < 2) continue;
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return { success: false as const, error: "A bill number or operation identity is already in use." };
+        throw error;
+      }
+    }
+    if (!result.success) return result;
+    if (!result.replayed) {
+      const { revalidatePath } = await import("next/cache");
+      for (const path of ["/sales", `/sales/${metadataValidation.data.id}`, "/collections", "/customers", "/products", "/employees", "/vehicles", "/reports", "/dashboard"]) revalidatePath(path);
+    }
+    return { success: true as const, replayed: result.replayed };
+  } catch (error) {
+    console.error("Unified sale edit failed; transaction rolled back.");
+    return { success: false as const, error: error instanceof Error ? error.message : "Unable to save sale changes." };
+  }
+}
+
+const saleVehicleMutationInput = z.strictObject({
+  saleId: z.string().min(1).max(150),
+  operation: z.enum(["CHANGE", "REMOVE", "REACTIVATE"]),
+  requestedVehicleId: z.string().min(1).max(150).nullable().optional(),
+  expectedVersion: z.number().int().positive().safe(),
+  operationKey: z.string().min(1).max(100),
+  reason: z.string().min(1).max(2_000),
+});
+
+export async function mutateSaleVehicle(input: unknown) {
+  const session = await requireUser();
+  if (session.user.role !== "ADMIN") return { success: false as const, error: "Active administrator access is required." };
+  const parsed = saleVehicleMutationInput.safeParse(input);
+  if (!parsed.success) return { success: false as const, error: "Sale vehicle operation is invalid." };
+  const command = parsed.data;
+  try {
+    let result: Awaited<ReturnType<typeof mutateSaleVehicleAssociation>> | undefined;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        result = await prisma.$transaction(tx => mutateSaleVehicleAssociation(tx, {
+          ...command,
+          actor: { userId: session.user.id, role: "ADMIN" },
+          writesEnabled: saleVehicleWritesEnabled(process.env.SALE_VEHICLE_WRITES_ENABLED),
+        }), { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, maxWait: 5_000, timeout: 15_000 });
+        break;
+      } catch (error) {
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034" && attempt < 2) continue;
+        throw error;
+      }
+    }
+    if (!result) return { success: false as const, error: "Sale vehicle operation could not be confirmed. Refresh and try again." };
+    if (!result.replayed) {
+      const { revalidatePath } = await import("next/cache");
+      revalidatePath(`/sales/${command.saleId}`);
+      revalidatePath("/sales");
+      revalidatePath(`/vehicles/${result.vehicleId}`);
+    }
+    return { success: true as const, value: result };
+  } catch (error) {
+    console.error("Sale vehicle operation failed.");
+    return { success: false as const, error: error instanceof Error ? error.message : "Sale vehicle operation failed." };
+  }
 }
 
 type CancellationActionResult = {

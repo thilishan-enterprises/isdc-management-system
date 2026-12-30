@@ -256,10 +256,10 @@ export async function searchVehicleOptions(query: string, dayText: string, emplo
 export async function getVehicleDriverContext(employeeId: string, dayText: string, restoredId?: string) {
   await requireUser();
   const date = day(dayText);
-  if (!employeeId || !date) return { assigned: false, vehicles: [] as { value: string; label: string }[] };
+  if (!date) return { assigned: false, vehicles: [] as { value: string; label: string }[], restored: null };
   const [driver, rows, restored] = await Promise.all([
-    prisma.employeeDriverDay.findUnique({ where: { employeeId_day: { employeeId, day: date } }, select: { assigned: true } }),
-    prisma.vehicleDriverDay.findMany({ where: { employeeId, day: date, isActive: true }, orderBy: { vehicle: { name: "asc" } }, select: { vehicleId: true, vehicle: { select: { name: true, registrationNumber: true } } } }),
+    employeeId ? prisma.employeeDriverDay.findUnique({ where: { employeeId_day: { employeeId, day: date } }, select: { assigned: true } }) : Promise.resolve(null),
+    employeeId ? prisma.vehicleDriverDay.findMany({ where: { employeeId, day: date, isActive: true }, orderBy: { vehicle: { name: "asc" } }, select: { vehicleId: true, vehicle: { select: { name: true, registrationNumber: true } } } }) : Promise.resolve([]),
     typeof restoredId === "string" && restoredId.length <= 150 && restoredId
       ? prisma.vehicle.findFirst({ where: { id: restoredId, OR: [{ isActive: true }, { deactivatedAt: { gte: date } }] },
         select: { id: true, name: true, registrationNumber: true } }) : null,

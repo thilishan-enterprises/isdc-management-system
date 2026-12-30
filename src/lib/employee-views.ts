@@ -56,7 +56,7 @@ export function employeeSales(id: string, month: ReturnType<typeof employeeMonth
 
 const collectionsWhere = (id: string, month: ReturnType<typeof employeeMonth>) => ({ collectedById: id, paymentDate: {
     gte: collectionDate(dateText(month.start))!, lt: collectionDate(dateText(month.end))!,
-  } });
+  }, saleId: { not: null } });
 export async function employeeCollectionsPage(id: string, month: ReturnType<typeof employeeMonth>, params: Parameters<typeof directoryWindow>[0]) {
   const where = collectionsWhere(id, month);
   const window = directoryWindow(params, await prisma.payment.count({ where }));

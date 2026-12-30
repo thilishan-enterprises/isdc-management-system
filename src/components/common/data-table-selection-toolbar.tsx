@@ -10,6 +10,7 @@ export type DataTableSelectionAction = {
   label: string;
   icon?: ReactNode;
   variant?: "default" | "destructive";
+  tone?: "neutral" | "blue" | "green" | "amber" | "red";
   singleOnly?: boolean;
   onClick: (selectedIds: string[]) => void;
 };
@@ -95,9 +96,15 @@ export function DataTableSelectionToolbar({
               onClick={() => action.onClick(selectedIds)}
               className={[
                 "inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40",
-                action.variant === "destructive"
-                  ? "border-destructive/30 bg-background text-destructive hover:bg-destructive/10"
-                  : "border-input bg-background hover:bg-muted",
+                action.tone === "blue"
+                  ? "border-blue-700/25 bg-blue-500/5 text-blue-800 hover:bg-blue-500/10 dark:border-blue-300/25 dark:text-blue-200"
+                  : action.tone === "green"
+                    ? "border-emerald-700/25 bg-emerald-500/5 text-emerald-800 hover:bg-emerald-500/10 dark:border-emerald-300/25 dark:text-emerald-200"
+                    : action.tone === "amber"
+                      ? "border-amber-700/25 bg-amber-500/5 text-amber-900 hover:bg-amber-500/10 dark:border-amber-300/25 dark:text-amber-200"
+                      : action.tone === "red" || action.variant === "destructive"
+                        ? "border-destructive/30 bg-destructive/5 text-destructive hover:bg-destructive/10"
+                        : "border-input bg-background text-foreground hover:bg-muted",
               ].join(" ")}
             >
               {action.icon}

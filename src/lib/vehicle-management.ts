@@ -1,5 +1,8 @@
-import type { Prisma } from "@/generated/prisma/client";
+import { Prisma } from "@/generated/prisma/client";
 import { dateText } from "./employee-dates";
+import { lockEmployeeDriverDays, type EmployeeDriverDayLockInput } from "./employee-driver";
+export { addCalendarMonths } from "./vehicle-date";
+export { vehicleMaintenanceStatus } from "./vehicle-maintenance-status";
 
 export type VehicleSourceType = "SALES" | "COLLECTION" | "BATCH" | "MANUAL" | "ASSIGNMENT";
 
@@ -12,27 +15,39 @@ export function latestMaintenanceDate(openingDate: Date | null, recordedDates: r
   return recordedDates.reduce<Date | null>((latest, value) => !latest || value > latest ? value : latest, openingDate);
 }
 
-export function addCalendarMonths(day: string, months: number) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isSafeInteger(months) || months < 1 || months > 120) return null;
-  const [year, month, date] = day.split("-").map(Number);
-  const index = year * 12 + (month - 1) + months;
-  const targetYear = Math.floor(index / 12);
-  const targetMonth = (index % 12) + 1;
-  const lastDay = new Date(Date.UTC(targetYear, targetMonth, 0)).getUTCDate();
-  return `${String(targetYear).padStart(4, "0")}-${String(targetMonth).padStart(2, "0")}-${String(Math.min(date, lastDay)).padStart(2, "0")}`;
-}
-
-export function vehicleMaintenanceStatus(nextDate: string | null, today: string, soonDays = 7) {
-  if (!nextDate) return "NOT_SCHEDULED" as const;
-  const diff = Math.floor((Date.parse(`${nextDate}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000);
-  if (diff < 0) return "OVERDUE" as const;
-  if (diff === 0) return "DUE_TODAY" as const;
-  if (diff <= soonDays) return "DUE_SOON" as const;
-  return "UP_TO_DATE" as const;
-}
-
 export function dateOnly(value: Date | null | undefined) {
   return value ? dateText(value) : null;
+}
+
+export type VehicleDriverDayLockInput = EmployeeDriverDayLockInput & { vehicleId: string };
+
+export function orderedVehicleDriverDayLocks(inputs: readonly VehicleDriverDayLockInput[]) {
+  const keys = [...new Set(inputs.map(({ employeeId, vehicleId, day }) => {
+    if (!employeeId || employeeId.length > 150 || !vehicleId || vehicleId.length > 150 || Number.isNaN(day.getTime())) {
+      throw new Error("INVALID_VEHICLE_DRIVER_DAY_LOCK_SCOPE");
+    }
+    return `${employeeId}:${vehicleId}:${dateText(day)}`;
+  }))].sort((left, right) => left.localeCompare(right));
+  if (keys.length > 500) throw new Error("INVALID_VEHICLE_DRIVER_DAY_LOCK_SCOPE");
+  return keys;
+}
+
+export async function lockVehicleDriverDays(
+  tx: Prisma.TransactionClient,
+  inputs: readonly VehicleDriverDayLockInput[],
+) {
+  for (const key of orderedVehicleDriverDayLocks(inputs)) {
+    await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtext('vehicle-driver-day'), hashtext(${key}))`;
+  }
+}
+
+export async function lockVehiclesForShare(tx: Prisma.TransactionClient, vehicleIds: readonly string[]) {
+  const orderedIds = [...new Set(vehicleIds)].sort((left, right) => left.localeCompare(right));
+  if (!orderedIds.length) return [] as string[];
+  const rows = await tx.$queryRaw<{ id: string }[]>`
+    SELECT id FROM "Vehicle" WHERE id IN (${Prisma.join(orderedIds)}) ORDER BY id FOR SHARE
+  `;
+  return rows.map(row => row.id);
 }
 
 export function centsOf(value: Prisma.Decimal | string | number | null | undefined) {
@@ -45,11 +60,11 @@ export function centsOf(value: Prisma.Decimal | string | number | null | undefin
 
 export async function recordVehicleDriverDay(
   tx: Prisma.TransactionClient,
-  input: { actorId: string; employeeId: string; vehicleId: string; day: Date; sourceType: VehicleSourceType; sourceId: string },
+  input: { actorId: string; employeeId: string; vehicleId: string; day: Date; sourceType: VehicleSourceType; sourceId: string; sourceMustBeNew?: boolean },
 ) {
   const dayText = dateText(input.day);
-  const lockKey = `${input.employeeId}:${input.vehicleId}:${dayText}`;
-  await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtext('vehicle-driver-day'), hashtext(${lockKey}))`;
+  await lockEmployeeDriverDays(tx, [{ employeeId: input.employeeId, day: input.day }]);
+  await lockVehicleDriverDays(tx, [{ employeeId: input.employeeId, vehicleId: input.vehicleId, day: input.day }]);
 
   const vehicles = await tx.$queryRaw<{ id: string }[]>`
     SELECT id FROM "Vehicle"
@@ -81,6 +96,7 @@ export async function recordVehicleDriverDay(
   if (!inserted.count) {
     const source = await tx.vehicleDriverSource.findUnique({ where: { sourceType_sourceId: { sourceType: input.sourceType, sourceId: input.sourceId } }, select: { id: true, vehicleDayId: true, isActive: true } });
     if (source?.vehicleDayId !== daily.id) throw new Error("This source is already associated with another vehicle.");
+    if (input.sourceMustBeNew) throw new Error("This sale vehicle source key is already in use.");
     if (!source.isActive) await tx.vehicleDriverSource.update({ where: { id: source.id }, data: { isActive: true, removedAt: null, removedById: null, removalReason: null } });
   }
   if (!existing || !existing.isActive) await tx.auditLog.create({ data: {

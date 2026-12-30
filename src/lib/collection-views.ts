@@ -136,6 +136,9 @@ export async function paymentHistory(filters: { query: string; employee: string;
   const order: Prisma.PaymentOrderByWithRelationInput = filters.sort === "amount" ? { amount: filters.direction } :
     filters.sort === "bill" ? { sale: { billNumber: filters.direction } } : { paymentDate: filters.direction };
   const where: Prisma.PaymentWhereInput = {
+      // This directory represents currently live sales. Archived receipt
+      // evidence remains available through settlement/history views.
+      saleId: { not: null },
       AND: [
         ...(filters.query ? [{ OR: [{ id: { contains: filters.query } }, { sale: collectionSearch(filters.query) }] }] : []),
         ...(filters.bill ? [{ saleId: filters.bill }] : []),

@@ -15,15 +15,37 @@ export class DriverRateChanged extends Error {
   }
 }
 
+export type EmployeeDriverDayLockInput = { employeeId: string; day: Date };
+
+export function orderedEmployeeDriverDayLocks(inputs: readonly EmployeeDriverDayLockInput[]) {
+  const keys = [...new Set(inputs.map(({ employeeId, day }) => {
+    if (!employeeId || employeeId.length > 150 || Number.isNaN(day.getTime())) {
+      throw new Error("INVALID_EMPLOYEE_DRIVER_DAY_LOCK_SCOPE");
+    }
+    return `${employeeId}:${dateText(day)}`;
+  }))].sort((left, right) => left.localeCompare(right));
+  if (keys.length > 500) throw new Error("INVALID_EMPLOYEE_DRIVER_DAY_LOCK_SCOPE");
+  return keys;
+}
+
+export async function lockEmployeeDriverDays(
+  tx: Prisma.TransactionClient,
+  inputs: readonly EmployeeDriverDayLockInput[],
+) {
+  for (const key of orderedEmployeeDriverDayLocks(inputs)) {
+    await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtext('employee-driver-day'), hashtext(${key}))`;
+  }
+}
+
 export async function recordDriverDecision(
   tx: Prisma.TransactionClient, employeeId: string, day: Date, actor: string, decision: DriverDecision, source: Origin,
   reviewedRate?: string | null,
 ) {
   // Sale and Collection already hold this share lock before their employee locks.
   const rates = decision === "decline" ? null : await lockCommissionRates(tx);
-  const key = employeeId + ":" + dateText(day);
   await lockEmployeeCommission(tx, employeeId);
-  await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtext('employee-driver-day'), hashtext(${key}))`;
+  await lockEmployeeDriverDays(tx, [{ employeeId, day }]);
+  const key = employeeId + ":" + dateText(day);
   const where = { employeeId_day: { employeeId, day } };
   const prior = await tx.employeeDriverDay.findUnique({ where });
   const identity = { employeeId, day, taskTypeId: driverTaskId };

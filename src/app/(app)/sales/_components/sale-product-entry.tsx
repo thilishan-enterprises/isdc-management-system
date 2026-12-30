@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CirclePlus, Package } from "lucide-react";
+import { CirclePlus, Pencil } from "lucide-react";
 import { NumericStepperInput } from "@/components/common/numeric-stepper-input";
 import {
   AppSearchSelect,
@@ -10,7 +10,7 @@ import {
 import { FormField } from "@/components/common/form-field";
 import { Button } from "@/components/ui/button";
 import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
-import { resolveSaleProduct, searchSaleCatalogue } from "../catalogue-actions";
+import { resolveSaleProduct, searchSaleCatalogue, searchSaleProductPage } from "../catalogue-actions";
 import {
   calculateLineTotalCents,
   formatCents,
@@ -22,6 +22,7 @@ export type SaleDraftItem = {
   productId: string;
   productBrandId: string | null;
   productName: string;
+  categoryName?: string | null;
   brandName: string | null;
   quantity: number;
   unitPrice: string;
@@ -47,31 +48,45 @@ const money = (cents: number) => currency.format(cents / 100);
 
 export function SaleProductEntry({
   items,
-  verified,
   pending,
+  verified,
   initial,
   draftSaved,
   onDraftChange,
   onAdd,
 }: {
   items: SaleDraftItem[];
-  verified: boolean;
   pending: boolean;
-  initial?: { input: SaleProductInputDraft; selection: ProductSelection | null };
+  verified: boolean;
+  initial?: {
+    input: SaleProductInputDraft;
+    selection: ProductSelection | null;
+  };
   draftSaved: boolean;
   onDraftChange: (input: SaleProductInputDraft | null) => void;
   onAdd: (item: SaleDraftItem) => void;
 }) {
   const [category, setCategory] = useState(initial?.input.category ?? null);
   const [brand, setBrand] = useState(initial?.input.brand ?? null);
-  const [selection, setSelection] = useState<ProductSelection | null>(initial?.selection ??
-    (initial?.input.product ? { product: initial.input.product, category: initial.input.category,
-      branded: !!initial.input.brand, stock: null } : null));
+  const [selection, setSelection] = useState<ProductSelection | null>(
+    initial?.selection ??
+      (initial?.input.product
+        ? {
+            product: initial.input.product,
+            category: initial.input.category,
+            branded: !!initial.input.brand,
+            stock: null,
+          }
+        : null),
+  );
   const [price, setPrice] = useState(initial?.input.price ?? "");
   const [quantity, setQuantity] = useState(initial?.input.quantity ?? "1");
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState(initial?.input.product && !initial.selection?.stock
-    ? "Review product and brand availability before adding this line." : "");
+  const [error, setError] = useState(
+    initial?.input.product && !initial.selection?.stock
+      ? "Review product and brand availability before adding this line."
+      : "",
+  );
   const version = useRef(0);
 
   const entryLocked = !verified || pending;
@@ -86,14 +101,32 @@ export function SaleProductEntry({
     [brandId],
   );
   const searchProducts = useCallback(
-    (query: string) =>
-      searchSaleCatalogue("product", query, categoryId, brandId),
+    (query: string, cursor?: string) =>
+      searchSaleProductPage(query, categoryId, brandId, cursor),
     [categoryId, brandId],
   );
   const searchBrands = useCallback(
     (query: string) =>
       searchSaleCatalogue("brand", query, categoryId, undefined, productId),
     [categoryId, productId],
+  );
+  const categorySearch = useCallback(
+    async (query: string) => {
+      return searchCategories(query);
+    },
+    [searchCategories],
+  );
+  const productSearch = useCallback(
+    async (query: string, cursor?: string) => {
+      return searchProducts(query, cursor);
+    },
+    [searchProducts],
+  );
+  const brandSearch = useCallback(
+    async (query: string) => {
+      return searchBrands(query);
+    },
+    [searchBrands],
   );
 
   const clear = useCallback(() => {
@@ -110,11 +143,20 @@ export function SaleProductEntry({
   useUnsavedChanges(hasDraft && !draftSaved, { onDiscard: clear });
   useEffect(() => {
     const product = selection?.product ?? null;
-    onDraftChange(category || brand || product || price || quantity !== "1" ? {
-      category: category && { value: category.value, label: category.label },
-      brand: brand && { value: brand.value, label: brand.label },
-      product: product && { value: product.value, label: product.label }, price, quantity,
-    } : null);
+    onDraftChange(
+      category || brand || product || price || quantity !== "1"
+        ? {
+            category: category && {
+              value: category.value,
+              label: category.label,
+            },
+            brand: brand && { value: brand.value, label: brand.label },
+            product: product && { value: product.value, label: product.label },
+            price,
+            quantity,
+          }
+        : null,
+    );
   }, [brand, category, onDraftChange, price, quantity, selection]);
 
   function changeCategory(next: AppSearchOption | null) {
@@ -234,6 +276,12 @@ export function SaleProductEntry({
     requestAnimationFrame(() =>
       document.getElementById("draftProductId")?.focus(),
     );
+  const focusExistingPrice = () => {
+    if (!existing) return;
+    const input = document.getElementById(`price-${existing.key}`);
+    input?.scrollIntoView({ behavior: "smooth", block: "center" });
+    input?.focus();
+  };
 
   function add() {
     if (!canAdd || !selection || !stock || unitCents === null) return;
@@ -242,6 +290,7 @@ export function SaleProductEntry({
       productId: selection.product.value,
       productBrandId: stock.variantId,
       productName: selection.product.label,
+      categoryName: selection.category?.label ?? null,
       brandName: stock.brand?.label ?? null,
       quantity: units,
       unitPrice: formatCents(unitCents),
@@ -257,7 +306,7 @@ export function SaleProductEntry({
   return (
     <section
       aria-label="Product entry"
-      className="min-w-0 space-y-3 rounded-xl border border-border/70 bg-muted/15 p-3"
+      className="min-w-0 space-y-3 rounded-lg border border-border/60 bg-muted/10 p-3 sm:p-4"
       onKeyDown={(event) => {
         if (event.key === "Enter" && event.target instanceof HTMLInputElement) {
           event.preventDefault();
@@ -269,7 +318,7 @@ export function SaleProductEntry({
         }
       }}
     >
-      <div className="grid gap-3 sm:grid-cols-3">
+      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-[minmax(0,0.8fr)_minmax(0,1.3fr)_minmax(0,0.9fr)]">
         <FormField
           label={
             selection && !category ? "Category (from product)" : "Category"
@@ -280,7 +329,8 @@ export function SaleProductEntry({
             id="draftCategoryId"
             label="Category"
             value={category}
-            search={searchCategories}
+            search={categorySearch}
+            emptyMessage="No matching categories found."
             placeholder={
               selection
                 ? (selection.category?.label ?? "Uncategorized")
@@ -297,7 +347,8 @@ export function SaleProductEntry({
             id="draftProductId"
             label="Product"
             value={selection?.product ?? null}
-            search={searchProducts}
+            searchPage={productSearch}
+            emptyMessage="No sellable products match this search and the selected filters."
             placeholder="Select product"
             searchPlaceholder="Search products"
             onChange={changeProduct}
@@ -314,7 +365,8 @@ export function SaleProductEntry({
             id="draftProductBrandId"
             label="Brand"
             value={brand ?? stock?.brand ?? null}
-            search={searchBrands}
+            search={brandSearch}
+            emptyMessage="No available brands found for this product."
             placeholder={
               selection && !selection.branded
                 ? "Not applicable"
@@ -330,8 +382,16 @@ export function SaleProductEntry({
         </FormField>
       </div>
       {loading && (
-        <p role="status" className="text-xs text-muted-foreground">
-          Checking stock…
+        <p
+          role="status"
+          aria-live="polite"
+          className="flex items-center gap-2 text-xs text-muted-foreground"
+        >
+          <span
+            className="size-3 animate-spin rounded-full border-2 border-current border-r-transparent"
+            aria-hidden="true"
+          />
+          Checking product availability…
         </p>
       )}
       {error && (
@@ -340,38 +400,40 @@ export function SaleProductEntry({
         </p>
       )}
       {stock && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card p-2.5 text-xs">
-          <div className="flex min-w-0 items-center gap-2">
-            <Package className="size-4 shrink-0 text-primary" aria-hidden />
+        <div className="grid gap-3 bg-background py-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
+          <div className="flex min-w-0 items-center">
             <div className="min-w-0">
-              <p className="wrap-anywhere font-semibold">
+              <p className="wrap-anywhere text-sm font-semibold">
                 {selection?.product.label}
               </p>
-              <p className="wrap-anywhere text-muted-foreground">
-                {selection?.category?.label ?? "Uncategorized"} ·{" "}
-                {stock.brand?.label ?? "Unbranded"}
+              <p className="mt-0.5 wrap-anywhere text-xs text-muted-foreground">
+                {[selection?.category?.label, stock.brand?.label]
+                  .filter(Boolean)
+                  .join(" · ") || "Standard product"}
               </p>
             </div>
           </div>
-          <div className="tabular-nums">
-            <p>
-              Current selling price{" "}
-              <strong>{money(Number(stock.price) * 100)}</strong>
-            </p>
-            <p className="text-muted-foreground">
-              {stock.quantity === null
-                ? "Stock not recorded"
-                : `${stock.quantity} in stock`}
-              {existing ? ` · ${existing.quantity} in draft` : ""}
-              {existing && remaining !== null
-                ? ` · ${remaining} remaining`
-                : ""}
-            </p>
-          </div>
+          <dl className="grid grid-cols-2 gap-x-5 gap-y-2 text-xs sm:min-w-52">
+            <div>
+              <dt className="text-muted-foreground">Current price</dt>
+              <dd className="mt-0.5 font-semibold tabular-nums">
+                {money(Number(stock.price) * 100)}
+              </dd>
+            </div>
+            {existing && (
+              <div className="col-span-2 border-t border-border/60 pt-2">
+                <dt className="sr-only">Already in this sale</dt>
+                <dd className="text-muted-foreground">
+                  {existing.quantity} already in this sale
+                  {remaining !== null ? ` · ${remaining} remaining` : ""}
+                </dd>
+              </div>
+            )}
+          </dl>
         </div>
       )}
-      <div className="grid items-end gap-3 sm:grid-cols-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.8fr)_minmax(0,1fr)_auto]">
-        <FormField label="Unit Price (LKR)" htmlFor="draftUnitPrice" required>
+      <div className="grid items-end gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,0.8fr)_minmax(0,0.8fr)] lg:grid-cols-[minmax(0,1fr)_minmax(0,0.8fr)_minmax(0,0.8fr)_auto]">
+        <FormField label="Unit price (LKR)" htmlFor="draftUnitPrice" required>
           <NumericStepperInput
             id="draftUnitPrice"
             inputMode="decimal"
@@ -383,9 +445,44 @@ export function SaleProductEntry({
             increaseLabel="Increase unit price by LKR 50"
             value={stock ? price : ""}
             onValueChange={setPrice}
+            aria-describedby={
+              [
+                stock && (!unitCents || unitCents <= 0)
+                  ? "draft-price-warning"
+                  : "",
+                stock?.averageCost &&
+                unitCents !== null &&
+                unitCents > 0 &&
+                unitCents / 100 < Number(stock.averageCost)
+                  ? "draft-cost-warning"
+                  : "",
+              ]
+                .filter(Boolean)
+                .join(" ") || undefined
+            }
             aria-invalid={Boolean(stock && (!unitCents || unitCents <= 0))}
             disabled={entryLocked || !stock}
           />
+          {stock && (!unitCents || unitCents <= 0) && (
+            <p
+              id="draft-price-warning"
+              className="mt-1 text-sm text-destructive"
+              role="alert"
+            >
+              Enter a price greater than zero.
+            </p>
+          )}
+          {stock?.averageCost &&
+            unitCents !== null &&
+            unitCents > 0 &&
+            unitCents / 100 < Number(stock.averageCost) && (
+              <p
+                id="draft-cost-warning"
+                className="mt-1 text-sm text-amber-700 dark:text-amber-300"
+              >
+                Selling price is below the recorded average inventory cost.
+              </p>
+            )}
         </FormField>
         <FormField label="Quantity" htmlFor="draftQuantity" required>
           <NumericStepperInput
@@ -405,15 +502,36 @@ export function SaleProductEntry({
             onValueChange={setQuantity}
             disabled={entryLocked || !stock}
             aria-invalid={Boolean(stock && !validQuantity)}
+            aria-describedby={
+              stock && !validQuantity ? "draft-quantity-warning" : undefined
+            }
           />
+          {stock && !validQuantity && (
+            <p
+              id="draft-quantity-warning"
+              className="mt-1 text-sm text-destructive"
+              role="alert"
+            >
+              {remaining === null
+                ? "Enter a whole quantity within the 10,000-unit limit."
+                : `Enter a whole quantity up to ${remaining} available unit${remaining === 1 ? "" : "s"}, within the 10,000-unit limit.`}
+            </p>
+          )}
         </FormField>
-        <div className="pb-1 text-xs">
-          <p className="text-muted-foreground">Total</p>
-          <p className="font-semibold tabular-nums">
-            {lineTotal === null ? "—" : money(lineTotal)}
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-1.5 sm:col-span-3 lg:col-span-1">
+        {selection && (
+          <div
+            className="flex min-h-9 flex-col justify-center rounded-lg border border-primary/20 bg-primary/5 px-3 py-0.5"
+            aria-live="polite"
+          >
+            <p className="text-[10px] font-medium leading-3 text-muted-foreground">
+              Total
+            </p>
+            <p className="text-sm font-semibold leading-4 tabular-nums">
+              {lineTotal === null ? "—" : money(lineTotal)}
+            </p>
+          </div>
+        )}
+        <div className="flex flex-wrap items-center justify-end gap-2 sm:col-span-3 lg:col-span-1">
           {hasDraft && (
             <Button
               type="button"
@@ -428,36 +546,32 @@ export function SaleProductEntry({
               Clear selection
             </Button>
           )}
-          <Button type="button" size="sm" disabled={!canAdd} onClick={add}>
+          <Button type="button" disabled={!canAdd} onClick={add}>
             <CirclePlus className="size-4" />
             Add product
           </Button>
         </div>
       </div>
-      {stock && !validQuantity && (
-        <p className="text-xs text-destructive">
-          {remaining === null
-            ? "Enter a whole quantity within the 10,000-unit limit."
-            : "Enter a whole quantity within the available stock and the 10,000-unit limit."}
-        </p>
-      )}
       {incompatiblePrice && (
-        <p className="text-xs text-destructive">
-          Use the price on the existing line or edit that line before adding
-          more units.
-        </p>
-      )}
-      {stock?.averageCost &&
-        unitCents !== null &&
-        unitCents > 0 &&
-        unitCents / 100 < Number(stock.averageCost) && (
-          <p className="text-xs text-amber-700 dark:text-amber-300">
-            Selling price is below the recorded average inventory cost.
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2">
+          <p className="text-xs text-amber-900 dark:text-amber-200">
+            This product and brand are already in the sale at a different price.
           </p>
-        )}
-      {!verified && stock && (
-        <p className="text-xs text-muted-foreground">
-          Verify the customer record to add this product.
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={focusExistingPrice}
+          >
+            <Pencil className="size-3.5" />
+            Edit existing line
+          </Button>
+        </div>
+      )}
+      {stock?.quantity === null && stock && (
+        <p className="text-sm text-muted-foreground">
+          No stock count is recorded. The existing 10,000-unit quantity limit
+          still applies.
         </p>
       )}
     </section>

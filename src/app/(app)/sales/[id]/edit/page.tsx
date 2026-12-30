@@ -7,6 +7,7 @@ import { Prisma } from "@/generated/prisma/client";
 import { requireUser } from "@/lib/auth-guards";
 import { prisma } from "@/lib/prisma";
 import { Button } from "@/components/ui/button";
+import { AppHeaderDetails } from "@/components/layout/app-header-details";
 import { SaleEditForm } from "../../_components/sale-edit-form";
 
 type EditSalePageProps = {
@@ -21,10 +22,32 @@ function safeReturnTo(value: string | string[] | undefined) {
 
 function EditSaleFallback() {
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-4" role="status">
-      <div className="h-20 animate-pulse rounded-xl bg-muted" />
-      <div className="h-48 animate-pulse rounded-xl bg-muted" />
-      <div className="h-72 animate-pulse rounded-xl bg-muted" />
+    <div className="flex min-w-0 w-full flex-col gap-4" role="status" aria-label="Loading sale information">
+      <div className="flex flex-col gap-3 rounded-xl bg-card py-3 text-sm ring-1 ring-foreground/10">
+        <div className="flex items-center justify-between gap-3 border-b px-3 pb-3">
+          <div className="h-4 w-52 animate-pulse rounded bg-muted" />
+          <div className="h-9 w-28 animate-pulse rounded-lg bg-muted" />
+        </div>
+        <div className="grid gap-4 px-3 sm:grid-cols-2 lg:grid-cols-3">
+          {Array.from({ length: 6 }, (_, index) => <div key={`customer-${index}`} className="space-y-1.5"><div className="h-4 w-24 animate-pulse rounded bg-muted" /><div className="h-9 animate-pulse rounded-lg bg-muted" /></div>)}
+        </div>
+      </div>
+      <div className="flex flex-col gap-3 rounded-xl bg-card py-3 ring-1 ring-foreground/10">
+        <div className="h-4 w-24 animate-pulse rounded bg-muted mx-3" />
+        <div className="space-y-3 px-3">
+          {Array.from({ length: 2 }, (_, index) => <div key={`product-${index}`} className="grid gap-3 rounded-lg border border-border/60 p-3 sm:grid-cols-2 xl:grid-cols-5">{Array.from({ length: 5 }, (_, field) => <div key={`product-${index}-${field}`} className="space-y-1.5"><div className="h-4 w-20 animate-pulse rounded bg-muted" /><div className="h-9 animate-pulse rounded-lg bg-muted" /></div>)}</div>)}
+        </div>
+      </div>
+      {[
+        { key: "payment-plan", fields: 3 },
+        { key: "sale-details", fields: 3 },
+        { key: "payments", fields: 3 },
+        { key: "additional", fields: 2 },
+        { key: "summary", fields: 4 },
+      ].map(section => <div key={section.key} className="flex flex-col gap-3 rounded-xl bg-card py-3 ring-1 ring-foreground/10">
+        <div className="h-4 w-40 animate-pulse rounded bg-muted mx-3" />
+        <div className="grid gap-4 px-3 sm:grid-cols-2 lg:grid-cols-3">{Array.from({ length: section.fields }, (_, index) => <div key={`${section.key}-${index}`} className="space-y-1.5"><div className="h-4 w-24 animate-pulse rounded bg-muted" /><div className="h-9 animate-pulse rounded-lg bg-muted" /></div>)}</div>
+      </div>)}
       <span className="sr-only">Loading sale information...</span>
     </div>
   );
@@ -45,7 +68,7 @@ async function EditSaleContent({ params, searchParams }: EditSalePageProps) {
   if (!id || id.length > 100) notFound();
   const returnTo = safeReturnTo(rawSearchParams.returnTo);
 
-  const [sale, employees] = await Promise.all([
+  const [sale, employees, vehicles, saleVehicleRows] = await Promise.all([
     prisma.sale.findUnique({
       where: { id },
       select: {
@@ -94,6 +117,7 @@ async function EditSaleContent({ params, searchParams }: EditSalePageProps) {
             productId: true,
             productBrandId: true,
             productName: true,
+            product: { select: { categoryId: true, category: { select: { name: true } } } },
             quantity: true,
             unitPrice: true,
             lineTotal: true,
@@ -123,6 +147,10 @@ async function EditSaleContent({ params, searchParams }: EditSalePageProps) {
             paymentDate: true,
             amount: true,
             status: true,
+            updatedAt: true,
+            collectedById: true,
+            method: true,
+            notes: true,
             collectedBy: { select: { fullName: true } },
           },
         },
@@ -133,6 +161,14 @@ async function EditSaleContent({ params, searchParams }: EditSalePageProps) {
       orderBy: [{ fullName: "asc" }, { id: "asc" }],
       select: { id: true, fullName: true },
     }),
+    prisma.vehicle.findMany({ where: { isActive: true }, orderBy: [{ name: "asc" }, { id: "asc" }], select: { id: true, name: true, registrationNumber: true } }),
+    prisma.$queryRaw<Array<{ id: string; vehicleId: string; active: boolean; version: number; name: string; registrationNumber: string; hasLinkedDriverDay: boolean }>>`
+      SELECT association.id, association."vehicleId", association.active, association.version, vehicle.name, vehicle."registrationNumber",
+        COALESCE((SELECT event."newDriverLinkageState"='LINKED'::"SaleVehicleDriverLinkageState"
+          FROM "SaleVehicleEvent" event WHERE event."saleVehicleId"=association.id ORDER BY event.sequence DESC LIMIT 1), FALSE) AS "hasLinkedDriverDay"
+      FROM "SaleVehicle" association JOIN "Vehicle" vehicle ON vehicle.id=association."vehicleId"
+      WHERE association."saleId"=${id}
+    `,
   ]);
 
   if (!sale) notFound();
@@ -164,10 +200,15 @@ async function EditSaleContent({ params, searchParams }: EditSalePageProps) {
   );
 
   return (
+    <>
+    <AppHeaderDetails title="Edit Sale" subtitle={`Bill ${sale.billNumber}`} />
     <SaleEditForm
       role={session.user.role === "ADMIN" ? "ADMIN" : "STAFF"}
       returnTo={returnTo}
+      writesEnabled={process.env.SALE_EDIT_WRITES_ENABLED === "true"}
+      vehicleWritesEnabled={process.env.SALE_VEHICLE_WRITES_ENABLED === "true"}
       employees={employees}
+      vehicles={vehicles}
       sale={{
         id: sale.id,
         billNumber: sale.billNumber,
@@ -177,18 +218,24 @@ async function EditSaleContent({ params, searchParams }: EditSalePageProps) {
         notes: sale.notes ?? "",
         salesEmployeeId: sale.salesEmployeeId ?? "",
         salesEmployee: sale.salesEmployee,
+        saleVehicle: saleVehicleRows[0] ? { id: saleVehicleRows[0].id, vehicleId: saleVehicleRows[0].vehicleId, active: saleVehicleRows[0].active, version: saleVehicleRows[0].version,
+          hasLinkedDriverDay: saleVehicleRows[0].hasLinkedDriverDay,
+          label: `${saleVehicleRows[0].name} · ${saleVehicleRows[0].registrationNumber}` } : null,
         customerSnapshotAvailable: Boolean(sale.customerSnapshot),
         customerId: sale.customerId,
         customerUpdatedAt: sale.customer.updatedAt.toISOString(),
         customer,
         totalAmount: sale.totalAmount.toFixed(2),
         advancePayment: sale.advancePayment.toFixed(2),
+        postedPayments: postedPayments.toFixed(2),
         outstandingAmount: outstanding.toFixed(2),
         items: sale.items.map((item) => ({
           id: item.id,
           productId: item.productId,
           productBrandId: item.productBrandId,
           productName: item.productName,
+          categoryId: item.product.categoryId,
+          categoryName: item.product.category?.name ?? "",
           brandName: item.productBrand?.brand.name ?? null,
           quantity: item.quantity,
           unitPrice: item.unitPrice.toFixed(2),
@@ -200,7 +247,19 @@ async function EditSaleContent({ params, searchParams }: EditSalePageProps) {
           dueDate: installment.dueDate.toISOString(),
           scheduledAmount: installment.scheduledAmount.toFixed(2),
         })),
+        payments: sale.payments.map((payment) => ({
+          id: payment.id,
+          paymentDate: payment.paymentDate.toISOString(),
+          amount: payment.amount.toFixed(2),
+          status: payment.status,
+          collector: payment.collectedBy?.fullName ?? null,
+          collectorEmployeeId: payment.collectedById,
+          method: payment.method,
+          notes: payment.notes ?? "",
+          updatedAt: payment.updatedAt.toISOString(),
+        })),
       }}
     />
+    </>
   );
 }

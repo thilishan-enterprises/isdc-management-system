@@ -21,7 +21,10 @@ import { Button } from "@/components/ui/button";
 import type { AppRole } from "@/lib/navigation";
 import { getAppHeaderMetadata } from "@/lib/app-header-metadata";
 import { useAppHeaderDetails } from "@/components/layout/app-header-details";
-import { UnsavedChangesLink, useUnsavedChangesGuard } from "@/components/common/unsaved-changes-guard";
+import {
+  UnsavedChangesLink,
+  useUnsavedChangesGuard,
+} from "@/components/common/unsaved-changes-guard";
 import { announceSignOut } from "@/components/common/session-monitor";
 import { ConfirmationDialog } from "@/components/common/confirmation-dialog";
 import { signOutAllDevices } from "@/app/(app)/account-actions";
@@ -32,7 +35,12 @@ function SignInDraftRecovery() {
   const params = useSearchParams();
   const path = usePathname();
   if (path !== "/dashboard" || params.get("recoverDrafts") !== "1") return null;
-  return <DraftRecovery afterSignIn onClose={() => window.history.replaceState(null, "", "/dashboard")} />;
+  return (
+    <DraftRecovery
+      afterSignIn
+      onClose={() => window.history.replaceState(null, "", "/dashboard")}
+    />
+  );
 }
 
 type AppHeaderProps = {
@@ -77,7 +85,9 @@ export function AppHeader({ username, role }: AppHeaderProps) {
       if (result.ok) announceSignOut();
       else notify.error(result.message);
     } catch {
-      notify.error("Sign-out could not be confirmed. Check whether your session is still active.");
+      notify.error(
+        "Sign-out could not be confirmed. Check whether your session is still active.",
+      );
     } finally {
       setRevoking(false);
       setRevokeOpen(false);
@@ -88,7 +98,10 @@ export function AppHeader({ username, role }: AppHeaderProps) {
     <header className="sticky top-0 z-30 flex h-18 shrink-0 items-center gap-2.5 border-b border-border/80 bg-background/95 px-3 py-3 backdrop-blur supports-[backdrop-filter]:bg-background/85 sm:gap-3 sm:px-4 md:px-6">
       <SidebarTrigger className="size-10 rounded-lg border border-transparent text-muted-foreground transition-colors hover:border-border/70 hover:bg-muted hover:text-foreground motion-reduce:transition-none" />
 
-      <Separator orientation="vertical" className="mx-0.5 h-6 opacity-70 sm:mx-1" />
+      <Separator
+        orientation="vertical"
+        className="mx-0.5 h-6 opacity-70 sm:mx-1"
+      />
 
       <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
         <div className="flex min-w-0 items-center gap-2">
@@ -98,7 +111,8 @@ export function AppHeader({ username, role }: AppHeaderProps) {
 
           {typeof pageDetails?.count === "number" && (
             <span className="inline-flex max-w-[38vw] shrink-0 items-center truncate rounded-md border border-border/60 bg-muted/70 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground sm:max-w-none sm:px-2.5 sm:py-1 sm:text-xs">
-              {pageDetails.count.toLocaleString("en-LK")} {pageDetails.countLabel}
+              {pageDetails.count.toLocaleString("en-LK")}{" "}
+              {pageDetails.countLabel}
             </span>
           )}
         </div>
@@ -145,13 +159,21 @@ export function AppHeader({ username, role }: AppHeaderProps) {
 
             <DropdownMenuSeparator />
 
-            <DropdownMenuItem onClick={() => setDraftsOpen(true)}>My Drafts</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => setDraftsOpen(true)}>
+              My Drafts
+            </DropdownMenuItem>
 
-            <DropdownMenuItem render={<UnsavedChangesLink href="/change-password" prefetch={false} />}>
+            <DropdownMenuItem
+              render={
+                <UnsavedChangesLink href="/change-password" prefetch={false} />
+              }
+            >
               <KeyRound aria-hidden="true" />
               Change password
             </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => requestNavigation(() => setRevokeOpen(true))}>
+            <DropdownMenuItem
+              onClick={() => requestNavigation(() => setRevokeOpen(true))}
+            >
               <Unplug aria-hidden="true" />
               Sign out of all devices
             </DropdownMenuItem>
@@ -167,11 +189,18 @@ export function AppHeader({ username, role }: AppHeaderProps) {
         </DropdownMenuContent>
       </DropdownMenu>
       {draftsOpen && <DraftRecovery onClose={() => setDraftsOpen(false)} />}
-      <Suspense fallback={null}>{!draftsOpen && <SignInDraftRecovery />}</Suspense>
-      <ConfirmationDialog open={revokeOpen} title="Sign out of all devices"
+      <Suspense fallback={null}>
+        {!draftsOpen && <SignInDraftRecovery />}
+      </Suspense>
+      <ConfirmationDialog
+        open={revokeOpen}
+        title="Sign out of all devices"
         description="All sessions for your account will end, including this browser. You will need to sign in again."
-        confirmLabel="Sign out of all devices" pending={revoking}
-        onConfirm={() => void revokeSessions()} onCancel={() => setRevokeOpen(false)} />
+        confirmLabel="Sign out of all devices"
+        pending={revoking}
+        onConfirm={() => void revokeSessions()}
+        onCancel={() => setRevokeOpen(false)}
+      />
     </header>
   );
 }

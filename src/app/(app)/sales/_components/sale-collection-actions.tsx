@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { CirclePause, Ellipsis, History, Play } from "lucide-react";
+import { ChevronDown, CirclePause, History, Play } from "lucide-react";
 import { AppSelect } from "@/components/common/app-select";
 import { AppTextarea } from "@/components/common/app-textarea";
 import { FormField } from "@/components/common/form-field";
@@ -97,7 +97,7 @@ export function SaleCollectionActions({ saleId, onChanged }: { saleId: string; o
       {suspended && <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/10 px-2 py-1 text-xs font-medium text-amber-800 dark:text-amber-300"><CirclePause className="size-3.5" />Collections Suspended</span>}
       {writtenOff && <span className="rounded-md bg-muted px-2 py-1 text-xs font-semibold">Written Off</span>}
       {options.length > 0 && <DropdownMenu>
-        <DropdownMenuTrigger render={<Button type="button" size="sm" variant="outline"><Ellipsis className="size-4" />Collection actions</Button>} />
+        <DropdownMenuTrigger render={<Button type="button" size="sm" variant="outline">Collection actions<ChevronDown className="size-4" aria-hidden="true" /></Button>} />
         <DropdownMenuContent align="end">
           {options.map(option => <DropdownMenuItem key={option} onClick={() => open(option)}>
             {option === "RESUME" ? <Play className="size-4" /> : null}{labels[option]}

@@ -84,6 +84,7 @@ type DataTableProps = {
   selectionScope?: "sales" | "catalogue";
   selectionContent?: ReactNode;
   selectionToolbarExternal?: boolean;
+  striped?: boolean;
 };
 
 export function DataTable({
@@ -122,6 +123,7 @@ export function DataTable({
   selectionScope,
   selectionContent,
   selectionToolbarExternal,
+  striped = false,
 }: DataTableProps) {
   const totalPages = totalRows === undefined ? null : Math.max(1, Math.ceil(totalRows / pageSize));
 
@@ -218,6 +220,7 @@ export function DataTable({
         selectionScope={selectionScope}
         selectionContent={selectionContent}
         selectionToolbarExternal={selectionToolbarExternal}
+        striped={striped}
         emptyTitle={emptyTitle}
         emptyDescription={emptyDescription}
       />

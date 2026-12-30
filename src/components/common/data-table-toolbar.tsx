@@ -42,6 +42,7 @@ type DataTableToolbarProps = {
   standalone?: boolean;
   searchable?: boolean;
   leading?: ReactNode;
+  searchLeading?: ReactNode;
   unselectedActions?: ReactNode;
   actionSelectionScope?: "customers" | "sales";
   clearFilterKeys?: string[];
@@ -63,6 +64,7 @@ export function DataTableToolbar({
   standalone = false,
   searchable = true,
   leading,
+  searchLeading,
   unselectedActions,
   actionSelectionScope,
   clearFilterKeys,
@@ -231,8 +233,9 @@ export function DataTableToolbar({
         {leading}
         {advancedFiltersPlacement === "leading" && filterPopover}
         {/* Live search input */}
-        {searchable && <div className={`relative w-full min-w-0 flex-1 sm:min-w-[200px] ${fullWidthMobileSearch ? "max-sm:min-w-full" : ""}`}>
-          <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+        {searchable && <div className={`relative flex h-9 w-full min-w-0 flex-1 items-center rounded-lg border border-input bg-background ${searchLeading ? "sm:min-w-[320px]" : "sm:min-w-[200px]"} ${fullWidthMobileSearch ? "max-sm:min-w-full" : ""}`}>
+          {searchLeading}
+          <Search className={`pointer-events-none absolute top-1/2 size-4 -translate-y-1/2 text-muted-foreground ${searchLeading ? "left-[7.25rem]" : "left-3"}`} />
 
           <input
             type="text"
@@ -245,7 +248,7 @@ export function DataTableToolbar({
             }}
             placeholder={searchPlaceholder}
             aria-label="Search records"
-            className="h-9 w-full rounded-lg border border-input bg-background pl-9 pr-9 text-sm outline-none transition-colors placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            className="h-full min-w-0 flex-1 rounded-lg bg-transparent pl-9 pr-9 text-sm outline-none transition-colors placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
           />
 
           {hasSearch && (

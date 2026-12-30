@@ -154,7 +154,7 @@ export function applyRefundPlanningCommand(
       return refundPlanningFailure("VERSION_CONFLICT");
     }
     if (parent.status !== "DRAFT" || revision.status !== "APPROVED" ||
-        parent.cancellation.status !== "SETTLEMENT_PENDING" || !isCancellationEligibleSaleStatus(parent.cancellation.sale.status)) {
+        parent.cancellation.status !== "SETTLEMENT_PENDING" || !parent.cancellation.sale || !isCancellationEligibleSaleStatus(parent.cancellation.sale.status)) {
       return refundPlanningFailure("INELIGIBLE");
     }
     if (!revision.approvedAt || !revision.approvedById || !revision.approvedRetainedAmount?.eq(parent.approvedRetainedAmount) ||

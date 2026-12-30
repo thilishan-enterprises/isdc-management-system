@@ -142,6 +142,7 @@ test("requires four-digit bill numbers and reports sale metadata corrections sep
   assert.equal(validateSaleMetadataEdit({ ...validInput, billNumber: "42" }).success, false);
   const current = { ...validInput, billNumber: "0042", collectionArea: "South", guarantorDetails: null };
   assert.equal(hasSaleMetadataCorrection(current, { ...current }), false);
+  assert.equal(hasSaleMetadataCorrection(current, { ...current, notes: "Synthetic note-only edit" }), false);
   assert.equal(hasSaleMetadataCorrection(current, { ...current, billNumber: "0043" }), true);
   assert.equal(hasSaleMetadataCorrection(current, { ...current, guarantorDetails: "New contact" }), true);
   assert.equal(hasSaleMetadataCorrection(current, { ...current, customerFullName: "New name" }), true);

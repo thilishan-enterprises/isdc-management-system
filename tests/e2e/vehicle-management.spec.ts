@@ -468,7 +468,7 @@ test("ADMIN submits a Sale with Driver duty and a selected vehicle", async ({ pa
   await page.getByLabel("NIC Number").fill(String(700000000000 + Number(suffix.slice(-6))));
   await page.getByLabel("Primary Mobile").fill(`071${String(suffix.slice(-7)).padStart(7, "0")}`);
   await page.getByRole("button", { name: "Check Record" }).click();
-  await expect(page.getByRole("status").filter({ hasText: "No matching customer records found" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Recheck Record", exact: true })).toBeVisible();
 
   const product = page.getByRole("combobox", { name: "Product" });
   await product.click();

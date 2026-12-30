@@ -7,16 +7,58 @@ import {
   getDefaultClassNames,
   type DayButton,
   type Locale,
+  type MonthCaptionProps,
+  useDayPicker,
 } from "react-day-picker"
 
 import { Button, buttonVariants } from "@/components/ui/button"
+import { AppSelect } from "@/components/common/app-select"
 import { ChevronLeftIcon, ChevronRightIcon, ChevronDownIcon } from "lucide-react"
+
+function CalendarMonthCaption({ calendarMonth, displayIndex, className, ...props }: MonthCaptionProps) {
+  const { dayPickerProps, goToMonth } = useDayPicker()
+  const displayed = calendarMonth.date
+  const currentYear = new Date().getFullYear()
+  const startMonth = dayPickerProps.startMonth ?? new Date(currentYear - 100, 0, 1)
+  const endMonth = dayPickerProps.endMonth ?? new Date(currentYear, 11, 1)
+  const firstYear = startMonth.getFullYear()
+  const lastYear = endMonth.getFullYear()
+  const month = displayed.getMonth()
+  const year = displayed.getFullYear()
+  const months = Array.from({ length: 12 }, (_, index) => ({
+    value: String(index),
+    label: new Intl.DateTimeFormat("en", { month: "long", timeZone: "UTC" }).format(new Date(Date.UTC(2020, index, 1))),
+    disabled: (year === firstYear && index < startMonth.getMonth()) || (year === lastYear && index > endMonth.getMonth()),
+  }))
+  const years = Array.from({ length: Math.max(0, lastYear - firstYear + 1) }, (_, index) => {
+    const value = firstYear + index
+    return { value: String(value), label: String(value) }
+  })
+
+  function navigate(nextYear: number, nextMonth: number) {
+    const requested = new Date(nextYear, nextMonth, 1)
+    if (requested < new Date(firstYear, startMonth.getMonth(), 1)) {
+      goToMonth(new Date(firstYear, startMonth.getMonth(), 1))
+    } else if (requested > new Date(lastYear, endMonth.getMonth(), 1)) {
+      goToMonth(new Date(lastYear, endMonth.getMonth(), 1))
+    } else {
+      goToMonth(requested)
+    }
+  }
+
+  return (
+    <div className={cn(className, "gap-1.5")} data-display-index={displayIndex} {...props}>
+      <AppSelect ariaLabel="Calendar month" value={String(month)} onValueChange={(value) => navigate(year, Number(value))} options={months} className="h-8 min-w-0 flex-1 px-2 text-xs" />
+      <AppSelect ariaLabel="Calendar year" value={String(year)} onValueChange={(value) => navigate(Number(value), month)} options={years} className="h-8 w-[4.75rem] shrink-0 px-2 text-xs tabular-nums" />
+    </div>
+  )
+}
 
 function Calendar({
   className,
   classNames,
   showOutsideDays = true,
-  captionLayout = "label",
+  captionLayout = "dropdown",
   buttonVariant = "ghost",
   locale,
   formatters,
@@ -30,6 +72,7 @@ function Calendar({
   return (
     <DayPicker
       showOutsideDays={showOutsideDays}
+      navLayout="after"
       className={cn(
         "group/calendar bg-background p-2 [--cell-radius:var(--radius-md)] [--cell-size:--spacing(7)] in-data-[slot=card-content]:bg-transparent in-data-[slot=popover-content]:bg-transparent",
         String.raw`rtl:**:[.rdp-button\_next>svg]:rotate-180`,
@@ -46,22 +89,22 @@ function Calendar({
       classNames={{
         root: cn("w-fit", defaultClassNames.root),
         months: cn(
-          "relative flex flex-col gap-4 md:flex-row",
+          "relative flex flex-col gap-2 md:flex-row",
           defaultClassNames.months
         ),
-        month: cn("flex w-full flex-col gap-4", defaultClassNames.month),
+        month: cn("flex w-full flex-col gap-2", defaultClassNames.month),
         nav: cn(
-          "absolute inset-x-0 top-0 flex w-full items-center justify-between gap-1",
+          "pointer-events-none absolute inset-x-0 top-0 flex w-full items-center justify-between gap-1",
           defaultClassNames.nav
         ),
         button_previous: cn(
           buttonVariants({ variant: buttonVariant }),
-          "size-(--cell-size) p-0 select-none aria-disabled:opacity-50",
+          "pointer-events-auto size-(--cell-size) p-0 select-none aria-disabled:opacity-50",
           defaultClassNames.button_previous
         ),
         button_next: cn(
           buttonVariants({ variant: buttonVariant }),
-          "size-(--cell-size) p-0 select-none aria-disabled:opacity-50",
+          "pointer-events-auto size-(--cell-size) p-0 select-none aria-disabled:opacity-50",
           defaultClassNames.button_next
         ),
         month_caption: cn(
@@ -93,7 +136,7 @@ function Calendar({
           "flex-1 rounded-(--cell-radius) text-[0.8rem] font-normal text-muted-foreground select-none",
           defaultClassNames.weekday
         ),
-        week: cn("mt-2 flex w-full", defaultClassNames.week),
+        week: cn("mt-1 flex w-full", defaultClassNames.week),
         week_number_header: cn(
           "w-(--cell-size) select-none",
           defaultClassNames.week_number_header
@@ -164,6 +207,7 @@ function Calendar({
         DayButton: ({ ...props }) => (
           <CalendarDayButton locale={locale} {...props} />
         ),
+        MonthCaption: CalendarMonthCaption,
         WeekNumber: ({ children, ...props }) => {
           return (
             <td {...props}>

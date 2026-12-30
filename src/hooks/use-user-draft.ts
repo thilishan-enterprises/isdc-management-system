@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { loadDraft } from "@/app/(app)/drafts/actions";
+import { discardDraft, loadDraft } from "@/app/(app)/drafts/actions";
 import { draftPayloadVersion, type DraftWorkflow } from "@/lib/draft-payload";
 import type { DraftFailure, DraftRef, saveUserDraft } from "@/lib/user-drafts";
 
@@ -48,10 +48,16 @@ async function storeDraft(ref: DraftRef, workflow: DraftWorkflow, payload: strin
 export function useUserDraft<T>(
   workflow: DraftWorkflow, payload: T, meaningful: boolean,
   restore: (payload: T) => void | Promise<void>,
+  options: { skipRestoreOnReload?: () => boolean | undefined } = {},
 ) {
   const params = useSearchParams();
   const id = params.get("draft");
   const requestedRevision = Number(params.get("revision") ?? 0);
+  const initialNavigationIsReload = useRef(typeof window !== "undefined" &&
+    performance.getEntriesByType("navigation").some((entry) => (entry as PerformanceNavigationTiming).type === "reload"));
+  const reloadRestoreDecisionMade = useRef(false);
+  const skippedReloadDraftId = useRef<string | null>(null);
+  const skipRestoreOnReload = options.skipRestoreOnReload;
   const serialized = serialize(payload);
   const current = useRef({ serialized, meaningful, restore });
   const completedPayload = useRef<string | null>(null);
@@ -76,8 +82,29 @@ export function useUserDraft<T>(
   useEffect(() => invalidate, [invalidate]);
 
   useEffect(() => {
-    if (!id || (identity.current?.id === id && identity.current.version >= Math.max(1, requestedRevision) &&
-      !blocked.current)) return;
+    if (!id) {
+      reloadRestoreDecisionMade.current = true;
+      return;
+    }
+    if (identity.current?.id === id && identity.current.version >= Math.max(1, requestedRevision) &&
+      !blocked.current) return;
+    if (skippedReloadDraftId.current === id) {
+      setLoading(false);
+      return;
+    }
+    if (!reloadRestoreDecisionMade.current) {
+      const reloadDecision = initialNavigationIsReload.current ? skipRestoreOnReload?.() : false;
+      // Registration identity comes from sessionStorage and may hydrate after this
+      // effect's first render. Keep the draft URL intact until its marker is checked.
+      if (reloadDecision === undefined) return;
+      reloadRestoreDecisionMade.current = true;
+      if (reloadDecision) {
+        skippedReloadDraftId.current = id;
+        setLoading(false);
+        replaceDraftUrl();
+        return;
+      }
+    }
     let live = true;
     generation.current++;
     blocked.current = true;
@@ -108,7 +135,7 @@ export function useUserDraft<T>(
       }
     })();
     return () => { live = false; invalidate(); };
-  }, [id, invalidate, requestedRevision, workflow]);
+  }, [id, invalidate, requestedRevision, skipRestoreOnReload, workflow]);
 
   const save = useCallback(async () => {
     const epoch = generation.current;
@@ -166,10 +193,20 @@ export function useUserDraft<T>(
     const interval = setInterval(() => void save(), 15_000);
     const flush = () => void save();
     const discarded = (event: Event) => {
-      if ((event as CustomEvent<string>).detail !== identity.current?.id) return;
-      blocked.current = true;
+      const discardedId = (event as CustomEvent<string>).detail;
+      if (discardedId !== identity.current?.id) return;
+      generation.current++;
+      identity.current = null;
+      acknowledged.current = "";
+      uncertainSave.current = null;
+      rejectedFirstSave.current = false;
+      completedPayload.current = current.current.serialized;
+      blocked.current = false;
+      if (new URL(window.location.href).searchParams.get("draft") === discardedId) replaceDraftUrl();
       setSaved(undefined);
-      setMessage(messages.unavailable);
+      setSaving(false);
+      setMessage("");
+      setConflict(false);
     };
     window.addEventListener(draftWarningEvent, flush);
     window.addEventListener(draftDiscardedEvent, discarded);
@@ -208,11 +245,26 @@ export function useUserDraft<T>(
     if (id) replaceDraftUrl();
   }
 
+  const discard = useCallback(async () => {
+    generation.current++;
+    const ref = identity.current;
+    identity.current = null;
+    acknowledged.current = "";
+    uncertainSave.current = null;
+    rejectedFirstSave.current = false;
+    blocked.current = true;
+    setSaved(undefined);
+    setMessage("");
+    setConflict(false);
+    if (id) replaceDraftUrl();
+    if (ref?.version) await discardDraft(ref);
+  }, [id]);
+
   function saveSeparate() {
     complete();
     completedPayload.current = null;
     void save();
   }
 
-  return { save, prepareSubmission, complete, saveSeparate, conflict, clean, dirty, saving, loading, message, savedAt: saved?.at };
+  return { save, prepareSubmission, complete, saveSeparate, discard, conflict, clean, dirty, saving, loading, message, savedAt: saved?.at };
 }

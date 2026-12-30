@@ -19,12 +19,18 @@ test("sales CSV uses snapshots and accurate posted financial totals", async () =
       customer: { fullName: "Current Name", nic: "123", mobile: "070", additionalMobile: null, address: "Current", area: null },
       customerSnapshot: { fullName: "Sale-time Name", nic: "456", mobile: "071", additionalMobile: null, address: "Historic", area: "North" },
       salesEmployee: { fullName: "Sales Person" },
-      items: [{ productName: "Product", quantity: 2, productBrand: { brand: { name: "Brand" } } }],
+      items: [
+        { productId: "product-1", productName: "Product", quantity: 2, productBrand: { brand: { name: "Brand" } } },
+        { productId: "product-1", productName: "Product", quantity: 1, productBrand: { brand: { name: "Brand" } } },
+        { productId: "product-2", productName: "Another product", quantity: 3, productBrand: null },
+      ],
       installments: [{ dueDate: date, scheduledAmount: new Prisma.Decimal("80.00"), allocations: [{ amount: new Prisma.Decimal("30.00") }] }],
       payments: [{ amount: new Prisma.Decimal("30.00"), paymentDate: date, collectedBy: { fullName: "Collector" } }],
     },
   ] as never);
   assert.match(csv, /"0042","Sale-time Name","456","071"/);
   assert.match(csv, /"20\.00","30\.00","50\.00","50\.00","50\.0%"/);
-  assert.match(csv, /"Product","Brand"/);
+  assert.match(csv, /"Product, Another product","Brand"/);
+  assert.match(csv, /"Products","Total Quantity"/);
+  assert.match(csv, /"Sales Person","2","6"/);
 });

@@ -28,6 +28,44 @@ async function shot(page: Page, info: TestInfo, name: string) {
   await page.screenshot({ path: info.outputPath(name + ".png"), animations: "disabled" });
 }
 
+test("allows guarantor details to change after Check Record and registers the final value", async ({ page }, info) => {
+  test.skip(process.env.ISDC_GUARANTOR_ONLY !== "true", "Requires the focused disposable guarantor fixture.");
+  test.setTimeout(65_000);
+  const bill = process.env.SALE_GUARANTOR_BILL!;
+  await page.goto("/login");
+  await page.getByText("Staff", { exact: true }).click();
+  await page.getByLabel("Username", { exact: true }).fill(process.env.RETURNS_E2E_STAFF!);
+  await page.getByLabel("Password", { exact: true }).fill(process.env.RETURNS_E2E_PASSWORD!);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page).toHaveURL(/\/dashboard$/);
+  await page.goto("/sales/new");
+  await verifyCustomer(page, bill, info);
+
+  const recheck = page.getByRole("button", { name: "Recheck Record", exact: true });
+  const guarantor = page.locator("#guarantorDetails");
+  const additionalDetails = page.locator("details").filter({ has: guarantor });
+  if (!(await additionalDetails.evaluate((element) => (element as HTMLDetailsElement).open))) {
+    await additionalDetails.locator("summary").click();
+  }
+  await expect(guarantor).toBeEnabled();
+  await guarantor.fill("Temporary guarantor details");
+  await expect(recheck).toBeVisible();
+  await guarantor.fill("");
+  await expect(recheck).toBeVisible();
+  await guarantor.fill("Final guarantor details");
+  await expect(recheck).toBeVisible();
+
+  await select(page, "#draftProductId", "Synthetic Registration Product");
+  await page.getByRole("button", { name: "Add product", exact: true }).click();
+  await date(page, "#saleDate", process.env.SALE_GUARANTOR_SALE_DATE!);
+  await date(page, "#firstInstallmentDate", process.env.SALE_GUARANTOR_FIRST_DATE!);
+  await page.locator("#advancePayment").fill("0");
+  await page.locator("#monthlyInstallmentAmount").fill("250");
+  await select(page, "#salesEmployeeId", "Synthetic Eligible Driver");
+  await page.getByRole("button", { name: "Register sale", exact: true }).click();
+  await expect(page.locator("[data-sonner-toast]").filter({ hasText: `Bill #${bill}` })).toBeVisible();
+});
+
 async function verifyCustomer(page: Page, bill: string, info: TestInfo) {
   for (const [id, value] of Object.entries({
     billNumber: bill, fullName: `Registration Browser ${bill}`, address: "Synthetic address",
@@ -36,13 +74,13 @@ async function verifyCustomer(page: Page, bill: string, info: TestInfo) {
   await page.getByRole("button", { name: "Check Record", exact: true }).click();
   await expect(page.locator("#fullName")).toHaveValue(`Registration Browser ${bill}`);
   const dialog = page.getByRole("dialog", { name: "Check Customer Records" });
-  const noMatch = page.getByRole("status").filter({ hasText: "No matching customer records found. You may proceed with the new sale registration." });
+  const noMatch = page.getByRole("status").filter({ hasText: "Customer record verified" });
   await expect(dialog.or(noMatch)).toBeVisible();
   if (await dialog.isVisible()) {
     await shot(page, info, "00-matching-customer-modal");
     const newCustomer = page.getByRole("radio", { name: /This is a genuinely new customer/ });
     if (await newCustomer.isVisible()) await newCustomer.check();
-    await page.getByRole("button", { name: "Confirm & Continue" }).click();
+    await page.getByRole("button", { name: /Use (new )?customer and continue/ }).click();
   }
 }
 

@@ -97,7 +97,7 @@ export async function restoreSaleReturnInventory(input: RestoreInventoryInput, a
         select: { id: true, status: true, updatedAt: true, approvedByUserId: true, sale: { select: { status: true } }, settlement: { select: { id: true } }, productReturn: { select: { id: true } } },
       });
       if (!cancellation || cancellation.updatedAt.getTime() !== expected.getTime()) throw new RestorationError("STALE_WORKFLOW", "Reload the cancellation workflow before restoring inventory.");
-      if (cancellation.status !== "SETTLEMENT_PENDING" || !cancellation.approvedByUserId || !cancellation.settlement || !cancellation.productReturn || !["ACTIVE", "PAID"].includes(cancellation.sale.status)) throw new RestorationError("INELIGIBLE_CANCELLATION", "This cancellation is not eligible for inventory restoration.");
+      if (cancellation.status !== "SETTLEMENT_PENDING" || !cancellation.approvedByUserId || !cancellation.settlement || !cancellation.productReturn || !cancellation.sale || !["ACTIVE", "PAID"].includes(cancellation.sale.status)) throw new RestorationError("INELIGIBLE_CANCELLATION", "This cancellation is not eligible for inventory restoration.");
       const saleReturnId = cancellation.productReturn.id;
 
       const replayAudit = await tx.auditLog.findFirst({ where: { action: "SALE_RETURN_STOCK_RESTORED", entityType: "InventoryRestoration", entityId: input.idempotencyKey }, select: { afterData: true } });

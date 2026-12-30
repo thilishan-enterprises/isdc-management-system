@@ -54,7 +54,7 @@ export function mutateSettlementAmendment(actorId: string, mutation: AmendmentMu
       return settlementFailure("APPROVED_VERSION_CONFLICT");
     }
     if (parent.status !== "DRAFT" || parent.cancellation.status !== "SETTLEMENT_PENDING" ||
-        !isCancellationEligibleSaleStatus(parent.cancellation.sale.status)) return settlementFailure("INELIGIBLE");
+        !parent.cancellation.sale || !isCancellationEligibleSaleStatus(parent.cancellation.sale.status)) return settlementFailure("INELIGIBLE");
     if (predecessor.status !== "APPROVED" || !predecessor.approvedAt || !predecessor.approvedById ||
         !predecessor.approvedRetainedAmount?.eq(parent.approvedRetainedAmount) ||
         !predecessor.grossSnapshot.eq(parent.grossReceived) || predecessor.approvedReason !== parent.retentionReason ||

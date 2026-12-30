@@ -82,9 +82,7 @@ export function RouteToast({ messages }: Props) {
           duration: message.duration,
         });
         if (message.scrollToTop) {
-          const content = document.querySelector<HTMLElement>(
-            "main.relative",
-          );
+          const content = document.querySelector<HTMLElement>("[data-app-scroll-container]");
           if (content) {
             content.scrollTop = 0;
             content.scrollLeft = 0;

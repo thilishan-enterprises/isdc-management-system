@@ -10,7 +10,7 @@ export function ToolbarFilterPopover({ active, children }: { active: number; chi
     <PopoverTrigger render={<Button type="button" variant="outline" size="sm">
       <SlidersHorizontal aria-hidden="true" /> Filters{active ? ` (${active})` : ""}
     </Button>} />
-    <PopoverContent align="end" className="w-64 max-w-[calc(100vw-2rem)]">
+    <PopoverContent align="end" className="w-72 max-w-[calc(100vw-2rem)]">
       <PopoverTitle>Advanced filters</PopoverTitle>
       {children}
     </PopoverContent>

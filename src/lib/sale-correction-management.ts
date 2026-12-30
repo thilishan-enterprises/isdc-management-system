@@ -10,6 +10,7 @@ import { lockInventoryProducts } from "@/lib/inventory-lock";
 import { commissionDifference, lockEmployeeCommission } from "@/lib/employee-commission-adjustment";
 import { salesCommissionAmount } from "@/lib/employee-commission-money";
 import { allocateCommissionPayment, applyCommissionCredits, commissionBalances, decimalCents, monetaryCents, remainingSettlementAssumption, reverseSettlementAssumption } from "@/lib/employee-commission-balances";
+import { appendSaleVehicleCorrectionEvent } from "@/lib/sale-vehicle-management";
 import {
   calculateCorrectedSaleTotal,
   calculateCorrectionFinancialImpact,
@@ -25,13 +26,12 @@ export type SaleCorrectionDraft = {
   reason: string;
   expectedUpdatedAt: string;
   salesEmployeeId: string;
-  inventoryRecordingErrorConfirmed?: boolean;
   lines: Array<{ saleItemId?: string; productId: string; productBrandId: string | null; quantity: number; unitPrice: string }>;
   monthlyAmount: string;
   firstDueDate: string;
 };
 
-type NormalizedDraft = SaleCorrectionDraft & { reason: string; inventoryRecordingErrorConfirmed: boolean; lines: Array<{ saleItemId?: string; productId: string; productBrandId: string | null; quantity: number; unitPrice: string }> };
+type NormalizedDraft = SaleCorrectionDraft & { reason: string; lines: Array<{ saleItemId?: string; productId: string; productBrandId: string | null; quantity: number; unitPrice: string }> };
 type ActionResult<T = never> = { success: true; value: T } | { success: false; error: string };
 
 export type HistoricalSaleReconciliationScope = {
@@ -156,7 +156,6 @@ function payloadDigestForDraft(draft: NormalizedDraft) {
     reason: draft.reason,
     expectedUpdatedAt: draft.expectedUpdatedAt,
     salesEmployeeId: draft.salesEmployeeId,
-    ...(draft.inventoryRecordingErrorConfirmed ? { inventoryRecordingErrorConfirmed: true } : {}),
     lines: draft.lines,
     monthlyAmount: draft.monthlyAmount,
     firstDueDate: draft.firstDueDate,
@@ -168,10 +167,9 @@ function normalizeDraft(value: unknown): NormalizedDraft | null {
   const input = value as Partial<SaleCorrectionDraft>;
   if (typeof input.saleId !== "string" || !input.saleId.trim() || input.saleId.length > 100 ||
       typeof input.requestKey !== "string" || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(input.requestKey) ||
-      typeof input.reason !== "string" || input.reason.trim().length < 5 || input.reason.trim().length > 2_000 ||
+      typeof input.reason !== "string" || input.reason.trim().length < 1 || input.reason.trim().length > 2_000 ||
       typeof input.expectedUpdatedAt !== "string" || !Number.isFinite(Date.parse(input.expectedUpdatedAt)) ||
       typeof input.salesEmployeeId !== "string" || input.salesEmployeeId.length > 100 ||
-      (input.inventoryRecordingErrorConfirmed !== undefined && typeof input.inventoryRecordingErrorConfirmed !== "boolean") ||
       new Date(input.expectedUpdatedAt).toISOString() !== input.expectedUpdatedAt ||
       typeof input.monthlyAmount !== "string" || typeof input.firstDueDate !== "string" ||
       !Array.isArray(input.lines) || input.lines.length < 1 || input.lines.length > 100) return null;
@@ -200,7 +198,6 @@ function normalizeDraft(value: unknown): NormalizedDraft | null {
     reason: input.reason.trim(),
     expectedUpdatedAt: input.expectedUpdatedAt,
     salesEmployeeId: input.salesEmployeeId.trim(),
-    inventoryRecordingErrorConfirmed: input.inventoryRecordingErrorConfirmed === true,
     lines,
     monthlyAmount: input.monthlyAmount,
     firstDueDate: input.firstDueDate,
@@ -347,14 +344,8 @@ function calculateReview(sale: CorrectionSale, draft: NormalizedDraft, latestAdj
   }
   const replacementLines = draft.lines.filter((line) => line.saleItemId && effectiveItems.some((item) => item.id === line.saleItemId && (item.productId !== line.productId || item.productBrandId !== line.productBrandId)));
   const replacementIds = new Set(replacementLines.flatMap((line) => line.saleItemId ? [line.saleItemId] : []));
-  const hasQuantityDecrease = effectiveItems.some((item) => (draft.lines.find((line) => line.saleItemId === item.id)?.quantity ?? 0) < item.quantity);
-  const hasAddedLines = draft.lines.some((line) => !line.saleItemId) || replacementLines.length > 0;
-  if (hasQuantityDecrease && !draft.inventoryRecordingErrorConfirmed) {
-    throw new Error("Confirm that the original sale quantity was recorded incorrectly. Physical returns must use Product Returns.");
-  }
-  if (hasAddedLines && !draft.inventoryRecordingErrorConfirmed) {
-    throw new Error("Confirm that omitted sale products are being recorded as an original entry correction.");
-  }
+  // This review can only be started by the explicit product-correction action.
+  // Physical returns remain a separate workflow and are never inferred here.
   const quantityIncreases = [] as Array<{
     saleItemId: string; delta: number; previousQuantity: number; newQuantity: number;
     productId: string; productBrandId: string | null; productName: string;
@@ -671,7 +662,7 @@ export async function reviewHistoricalSaleReconciliation(actorId: string, rawDra
   }
 }
 
-async function applySaleCorrectionInternal(actorId: string, rawDraft: unknown, expectedStateDigest: unknown, expectedPayloadDigest: unknown, historicalScope?: HistoricalSaleReconciliationScope): Promise<ActionResult<{ correctionId: string; sequence: number }>> {
+async function applySaleCorrectionInternal(actorId: string, rawDraft: unknown, expectedStateDigest: unknown, expectedPayloadDigest: unknown, historicalScope?: HistoricalSaleReconciliationScope, callerTx?: Prisma.TransactionClient): Promise<ActionResult<{ correctionId: string; sequence: number }>> {
   const draft = normalizeDraft(rawDraft);
   if (!draft || typeof expectedStateDigest !== "string" || !/^[\da-f]{64}$/.test(expectedStateDigest) ||
       typeof expectedPayloadDigest !== "string" || !/^[\da-f]{64}$/.test(expectedPayloadDigest)) {
@@ -683,7 +674,7 @@ async function applySaleCorrectionInternal(actorId: string, rawDraft: unknown, e
   try {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
-        return await prisma.$transaction(async (tx) => {
+        const operation = async (tx: Prisma.TransactionClient) => {
           await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtext('sale-correction-request'), hashtext(${actorId + ":" + draft.requestKey}))`;
           const replay = await tx.saleCorrection.findUnique({ where: { actorId_requestKey: { actorId, requestKey: draft.requestKey } }, select: { id: true, sequence: true, requestDigest: true } });
           if (replay) {
@@ -739,7 +730,6 @@ async function applySaleCorrectionInternal(actorId: string, rawDraft: unknown, e
             })),
             quantityDecreases: review.quantityDecreases.map((row) => ({
               saleItemId: row.saleItemId, quantity: { before: row.previousQuantity, after: row.newQuantity },
-              inventoryRecordingErrorConfirmed: draft.inventoryRecordingErrorConfirmed,
               commissionSourceId: row.commissionSourceId,
               commission: { before: money(row.previousCommission), after: money(row.nextCommission), unitRate: row.unitCommission ? money(row.unitCommission) : null },
               restorations: row.restorations.map((entry) => ({ sourceMovementId: entry.sourceMovementId, quantity: entry.quantity, cost: entry.restoreCost, costBasis: entry.costEvidence.costBasis })),
@@ -771,6 +761,14 @@ async function applySaleCorrectionInternal(actorId: string, rawDraft: unknown, e
               quantityIncreases: afterData.quantityIncreases, quantityDecreases: afterData.quantityDecreases,
               addedItems: afterData.addedItems } as Prisma.InputJsonValue,
           }, select: { id: true, sequence: true } });
+          if ((draft.salesEmployeeId || null) !== sale.salesEmployeeId) {
+            await appendSaleVehicleCorrectionEvent(tx, {
+              saleId: sale.id,
+              correctionId: correction.id,
+              actorId,
+              reason: draft.reason,
+            });
+          }
           const beforeSchedule = sale.installments.map((installment) => ({
             id: installment.id,
             installmentNumber: installment.installmentNumber,
@@ -1044,9 +1042,12 @@ async function applySaleCorrectionInternal(actorId: string, rawDraft: unknown, e
             afterData: { ...afterData, addedSaleItemIds, addedCommissionSourceIds, scheduleRevisionId: scheduleRevision.id, correctionId: correction.id, inventoryMovementIds, commissionAdjustmentIds, commissionCreditIds },
           } });
           return { success: true as const, value: { correctionId: correction.id, sequence: correction.sequence } };
-        }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, maxWait: 5_000, timeout: 30_000 });
+        };
+        return callerTx
+          ? await operation(callerTx)
+          : await prisma.$transaction(operation, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, maxWait: 5_000, timeout: 30_000 });
       } catch (error) {
-        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034" && attempt < 2) continue;
+        if (!callerTx && error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034" && attempt < 2) continue;
         throw error;
       }
     }
@@ -1061,6 +1062,12 @@ async function applySaleCorrectionInternal(actorId: string, rawDraft: unknown, e
 
 export async function applySaleCorrection(actorId: string, rawDraft: unknown, expectedStateDigest: unknown, expectedPayloadDigest: unknown) {
   return applySaleCorrectionInternal(actorId, rawDraft, expectedStateDigest, expectedPayloadDigest);
+}
+
+/** Applies a reviewed product/commission/schedule correction in the caller's transaction. */
+export async function applySaleCorrectionInTransaction(tx: Prisma.TransactionClient, actorId: string, rawDraft: unknown,
+  expectedStateDigest: unknown, expectedPayloadDigest: unknown) {
+  return applySaleCorrectionInternal(actorId, rawDraft, expectedStateDigest, expectedPayloadDigest, undefined, tx);
 }
 
 export async function applyHistoricalSaleReconciliation(actorId: string, rawDraft: unknown, expectedStateDigest: unknown, expectedPayloadDigest: unknown, scope: HistoricalSaleReconciliationScope) {

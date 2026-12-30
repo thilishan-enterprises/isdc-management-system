@@ -280,9 +280,9 @@ test("Mobile ADMIN posts a reviewed price and schedule correction with visible h
     const sales = parseCsv(await salesResponse.text(), { bom: true, columns: true, skip_empty_lines: true }) as Record<string, string>[];
     const primary = sales.find(row => row["Bill Number"] === fixture!.currentBill);
     const mobile = sales.find(row => row["Bill Number"] === fixture!.mobileBill);
-    expect(primary).toMatchObject({ "Product Line Count": "1", "Total Quantity": "3", "Product Names": fixture!.replacementProduct,
+    expect(primary).toMatchObject({ "Products": "1", "Total Quantity": "3", "Product Names": fixture!.replacementProduct,
       "Sale Total": "330.00", "Posted Collections": "5.00", "Outstanding Balance": "325.00", "Collectible Balance": "325.00" });
-    expect(mobile).toMatchObject({ "Product Line Count": "1", "Total Quantity": "1", "Product Names": "Mobile correction fixture product",
+    expect(mobile).toMatchObject({ "Products": "1", "Total Quantity": "1", "Product Names": "Mobile correction fixture product",
       "Sale Total": "1100.00", "Posted Collections": "0.00", "Outstanding Balance": "1100.00", "Collectible Balance": "1100.00" });
     const productResponse = await page.request.get(`/products/export?scope=products&format=csv&product=${encodeURIComponent(fixture!.mobileProductId)}`);
     expect(productResponse.status()).toBe(200);
@@ -352,7 +352,7 @@ test("customer directory and details show the multi-sale financial summary after
   expect(salesResponse.status()).toBe(200);
   const salesRows = parseCsv(await salesResponse.text(), { bom: true, columns: true, skip_empty_lines: true }) as Record<string, string>[];
   const replacementExport = salesRows.find(item => item["Bill Number"] === summary.exportBill);
-  expect(replacementExport).toMatchObject({ "Product Line Count": "3", "Total Quantity": "4",
+  expect(replacementExport).toMatchObject({ "Products": "3", "Total Quantity": "4",
     "Sale Total": "420.00", "Advance Payment": "50.00", "Posted Collections": "0.00",
     "Outstanding Balance": "370.00", "Collectible Balance": "370.00", "Brands": summary.exportedBrand });
   const exportedProducts = replacementExport!["Product Names"].split(", ").sort();

@@ -133,6 +133,7 @@ export async function getSaleSettlementDetails(input: unknown): Promise<SaleSett
       }
 
       const { sale, status: cancellationStatus } = parent.cancellation;
+      if (!sale) return failure("NOT_FOUND");
       const warnings = new Set<SettlementWarning>();
       let live: Awaited<ReturnType<typeof loadSettlementFinancialEvidence>> | undefined;
       try {
