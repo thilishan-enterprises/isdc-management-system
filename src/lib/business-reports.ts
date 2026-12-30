@@ -170,6 +170,36 @@ async function queryReport(tx: Prisma.TransactionClient, f: ReportFilters, from:
       return {generatedAt:new Date().toISOString(),filters:f,summary:summaries,rows:rows.map(normalizeRow),totalRows:count,trends:[],secondaryTitle:"",secondaryTrends:[],tertiaryTitle:"",tertiaryTrends:[],groups:[],notices:f.groupBy==="stock"?["Current stock pools are a snapshot as of report generation; Product stock is used only when no variants exist.","Unknown and uninitialized quantities/costs are not converted to zero."]: ["Quantity is stored as a positive magnitude; direction determines signed stock effect.","Stored movement cost remains a positive magnitude. REVERSAL rows are standalone evidence and are not netted or inferred to cancel another movement.","Business date and recording timestamp are shown separately. Rows without business dates appear under Recorded date basis.","A linked return disposition is displayed only when the movement stores that reference; no missing restoration or cancellation is inferred."]};
   }
   if (f.category === "vehicle-expense") {
+    if (f.groupBy === "sale-association") {
+      const dateFilter = f.dateBasis === "business"
+        ? Prisma.sql`event."saleDateAtEvent">=${f.from}::date AND event."saleDateAtEvent"<=${f.to}::date`
+        : Prisma.sql`event."createdAt">=${from} AND event."createdAt"<${to}`;
+      const where = Prisma.sql`${dateFilter}
+        AND (${f.vehicleId ? Prisma.sql`(event."previousVehicleId"=${f.vehicleId} OR event."newVehicleId"=${f.vehicleId})` : Prisma.sql`true`})
+        AND (${f.query ? Prisma.sql`(sale."billNumber" ILIKE ${pattern} OR coalesce(event."previousVehicleLabel",'') ILIKE ${pattern} OR coalesce(event."newVehicleLabel",'') ILIKE ${pattern} OR event."eventType"::text ILIKE ${pattern} OR coalesce(event.reason,'') ILIKE ${pattern} OR actor.username ILIKE ${pattern})` : Prisma.sql`true`})`;
+      const [totals] = await tx.$queryRaw<{ events: bigint; sales: bigint; linkedEvents: bigint }[]>`SELECT count(*) events,count(DISTINCT sale.id) sales,
+        count(*) FILTER(WHERE event."driverSourceType" IS NOT NULL AND event."driverSourceId" IS NOT NULL AND event."vehicleDriverDayId" IS NOT NULL) "linkedEvents"
+        FROM "SaleVehicleEvent" event JOIN "SaleVehicle" association ON association.id=event."saleVehicleId"
+        JOIN "Sale" sale ON sale.id=association."saleId" JOIN "User" actor ON actor.id=event."actorId" WHERE ${where}`;
+      const count = Number(totals?.events ?? 0);
+      const window = resultWindow(f, count, exportLimit);
+      const rows = await tx.$queryRaw<NumericRow[]>`SELECT event.id event_id,event.sequence,event."eventType"::text event,
+        sale.id sale_id,sale."billNumber" bill,coalesce(event."newVehicleLabel",event."previousVehicleLabel",'No vehicle') vehicle,
+        event."saleDateAtEvent"::date sale_date,event."createdAt" recorded_at,
+        CASE WHEN event."eventType"='SALE_CANCELLED' THEN 'Cancelled' WHEN event."newActive" THEN 'Active' ELSE 'Removed' END association_status,
+        event."newDriverLinkageState"::text driver_linkage,
+        CASE WHEN event."driverSourceType" IS NOT NULL AND event."driverSourceId" IS NOT NULL AND event."vehicleDriverDayId" IS NOT NULL THEN 'Linked driver-day assignment' ELSE 'No driver-day assignment from this event' END driver_assignment,
+        actor.username actor,event.reason
+        FROM "SaleVehicleEvent" event JOIN "SaleVehicle" association ON association.id=event."saleVehicleId"
+        JOIN "Sale" sale ON sale.id=association."saleId" JOIN "User" actor ON actor.id=event."actorId"
+        WHERE ${where} ORDER BY event."createdAt" DESC,event.sequence DESC,event.id DESC LIMIT ${window.take} OFFSET ${window.skip}`;
+      return {
+        generatedAt: new Date().toISOString(), filters: f, rows: rows.map(normalizeRow), totalRows: count,
+        summary: [countSummary("Sale association events", totals?.events, "One immutable association event per history record"), countSummary("Sales represented", totals?.sales, "Distinct sales with matching events"), countSummary("Events with linked driver-day assignment", totals?.linkedEvents, "Event provenance only; not additional sale uses")],
+        trends: [], secondaryTitle: "", secondaryTrends: [], tertiaryTitle: "", tertiaryTrends: [], groups: [],
+        notices: ["This report contains SaleVehicle association events only; each event is counted once.", "A linked driver-day assignment is shown as separate provenance and is not counted as another sale association, trip or vehicle use.", "Employee driver duty and earnings remain separate records. Legacy SALES sources are not reinterpreted or backfilled."],
+      };
+    }
     if (f.groupBy === "snapshot") {
       const where=Prisma.sql`(${f.vehicleId?Prisma.sql`v.id=${f.vehicleId}`:Prisma.sql`true`}) AND (${f.query?Prisma.sql`v.name ILIKE ${pattern} OR v."registrationNumber" ILIKE ${pattern}`:Prisma.sql`true`})`;
       const counts=await tx.$queryRaw<NumericRow[]>`SELECT CASE WHEN v."nextMaintenanceDate" IS NULL THEN 'NOT_SCHEDULED' WHEN v."nextMaintenanceDate"<${today}::date THEN 'OVERDUE' WHEN v."nextMaintenanceDate"=${today}::date THEN 'DUE_TODAY' WHEN v."nextMaintenanceDate"<=${today}::date+7 THEN 'DUE_SOON' ELSE 'UP_TO_DATE' END state,count(*) count

@@ -23,8 +23,15 @@ const groupOptions: Record<ReportCategory, { value: string; label: string }[]> =
   receivables: [{ value: "aging", label: "Aging band" }, { value: "customer", label: "Customer" }, { value: "area", label: "Customer area" }],
   "employee-commission": [{ value: "earning", label: "Earning activity" }, { value: "payment", label: "Payment activity" }, { value: "event", label: "Ledger events" }, { value: "activity", label: "Employment, attendance & tasks" }],
   inventory: [{ value: "stock", label: "Current stock pools" }, { value: "movement", label: "Historical movements" }],
-  "vehicle-expense": [{ value: "expense", label: "Expense register" }, { value: "activity", label: "Vehicle-day activity" }, { value: "snapshot", label: "Maintenance snapshot" }],
+  "vehicle-expense": [{ value: "expense", label: "Expense register" }, { value: "activity", label: "Vehicle-day activity" }, { value: "sale-association", label: "Sale associations" }, { value: "snapshot", label: "Maintenance snapshot" }],
 };
+const saleAssociationColumns: DataTableColumn[] = [
+  { key: "event_id", header: "Event ID" }, { key: "sequence", header: "Sequence", align: "right" }, { key: "event", header: "Event" },
+  { key: "bill", header: "Bill" }, { key: "vehicle", header: "Vehicle" }, { key: "sale_date", header: "Sale date" },
+  { key: "recorded_at", header: "Recorded at" }, { key: "association_status", header: "Association status" },
+  { key: "driver_linkage", header: "Driver linkage" }, { key: "driver_assignment", header: "Driver-vehicle assignment" },
+  { key: "actor", header: "Recorded by" }, { key: "reason", header: "Reason" },
+];
 const amountLabels = new Set(["total", "advance", "outstanding", "overdue", "amount", "expense", "scheduled", "allocated", "unpaid", "stored_cost", "known_cost"]);
 const columnsByCategory: Record<ReportCategory, DataTableColumn[]> = {
   overview: [
@@ -115,8 +122,12 @@ function ReportBars({ title, rows }: { title: string; rows: { label: string; val
   </CardContent></Card>;
 }
 
-function reportTableRows(rows: ReportRow[], category: ReportCategory): DataTableRow[] {
-  return rows.map(({ id, cells }) => ({ id, cells: Object.fromEntries(columnsByCategory[category].map(({ key }) => {
+function reportColumns(category: ReportCategory, groupBy: string) {
+  return category === "vehicle-expense" && groupBy === "sale-association" ? saleAssociationColumns : columnsByCategory[category];
+}
+
+function reportTableRows(rows: ReportRow[], category: ReportCategory, groupBy: string): DataTableRow[] {
+  return rows.map(({ id, cells }) => ({ id, cells: Object.fromEntries(reportColumns(category, groupBy).map(({ key }) => {
     const value = cells[key] ?? "—";
     return [key, amountLabels.has(key) && value !== "—" ? `LKR ${fmt(String(value))}` : value];
   })) }));
@@ -130,8 +141,8 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
   const filters = validateReportFilters(flat);
   const report = await businessReport(filters);
   const presets = ["today", "yesterday", "this-week", "last-week", "this-month", "last-month", "this-year"];
-  const salesTable = reportTableRows(report.rows, filters.category);
-  const detailTitle = filters.category === "receivables" ? "Current unpaid installment obligations" : filters.category === "collections" ? "Receipt activity" : filters.category === "employee-commission" ? filters.groupBy === "activity" ? "Employment, attendance and task facts" : "Commission and employee ledger events" : filters.category === "inventory" ? filters.groupBy === "stock" ? "Current stock pools" : "Historical inventory movements" : filters.category === "vehicle-expense" ? filters.groupBy === "activity" ? "Vehicle-day associations" : filters.groupBy === "snapshot" ? "Current maintenance schedule snapshot" : "Source-keyed expense register" : "Sales supporting records";
+  const salesTable = reportTableRows(report.rows, filters.category, filters.groupBy);
+  const detailTitle = filters.category === "receivables" ? "Current unpaid installment obligations" : filters.category === "collections" ? "Receipt activity" : filters.category === "employee-commission" ? filters.groupBy === "activity" ? "Employment, attendance and task facts" : "Commission and employee ledger events" : filters.category === "inventory" ? filters.groupBy === "stock" ? "Current stock pools" : "Historical inventory movements" : filters.category === "vehicle-expense" ? filters.groupBy === "activity" ? "Vehicle-day assignments" : filters.groupBy === "sale-association" ? "Sale vehicle association events" : filters.groupBy === "snapshot" ? "Current maintenance schedule snapshot" : "Source-keyed expense register" : "Sales supporting records";
   const pageParams = filters.category === "receivables" ? { category: filters.category, query: filters.query, groupBy: filters.groupBy } :
     { category: filters.category, from: filters.from, to: filters.to, query: filters.query, status: filters.status, type: filters.type, groupBy: filters.groupBy, dateBasis: filters.dateBasis, employeeId: filters.employeeId, vehicleId: filters.vehicleId, productId: filters.productId };
   const links = (page: number, size?: number) => {
@@ -189,7 +200,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
       <aside className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 text-sm" aria-label="Data completeness notes">
         <h2 className="font-medium">Reporting basis and completeness</h2><ul className="mt-1 list-disc space-y-1 pl-5 text-xs leading-5 text-muted-foreground">{report.notices.map((notice) => <li key={notice}>{notice}</li>)}</ul>
       </aside>
-      <DataTable columns={columnsByCategory[filters.category]} rows={salesTable} title={detailTitle}
+      <DataTable columns={reportColumns(filters.category, filters.groupBy)} rows={salesTable} title={detailTitle}
         description={`Generated ${new Intl.DateTimeFormat("en-LK", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Colombo" }).format(new Date(report.generatedAt))} Colombo time. Page-level database snapshot. ${filters.category === "receivables" ? "Live current balances, not period-end historical balances." : filters.category === "vehicle-expense" && filters.groupBy === "snapshot" ? "Current vehicle and maintenance schedule state, not a period-end historical snapshot." : `Period ${filters.from} through ${filters.to}.`}`}
         page={filters.page} pageSize={filters.size} totalRows={report.totalRows} pageHref={(page) => links(page)} pageSizeHref={(size) => links(1, size)}
         emptyTitle="No matching records" emptyDescription="Try a different period or clear the current filters." />

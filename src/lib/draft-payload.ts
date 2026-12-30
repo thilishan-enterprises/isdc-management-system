@@ -24,6 +24,8 @@ const shape = (fields: Record<string, Check>): Check => value => {
 const id = str(150);
 const date = str(10);
 const money = str(32);
+const uuidV4 = (value: unknown) => typeof value === "string" &&
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 const driver = optional(oneOf("assign", "decline", "suggested"));
 const method = oneOf("CASH", "BANK_TRANSFER");
 const choice = nullable(shape({ value: id, label: str(250) }));
@@ -45,6 +47,7 @@ const collection = (batch: boolean) => shape({
 });
 const schemas: Record<DraftWorkflow, Check> = {
   SALE: shape({
+    requestKey: optional(uuidV4),
     billNumber: str(100), customerName: str(150), customerAddress: str(500), customerNic: str(32),
     customerMobile: str(32), customerAdditionalMobile: str(32), selectedCustomerId: nullable(id),
     lookupCustomerId: optional(nullable(id)),

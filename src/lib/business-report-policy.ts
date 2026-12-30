@@ -2,7 +2,7 @@ import { collectionDate, collectionDay } from "@/lib/collection-money";
 
 export const reportCategories = ["overview", "sales", "collections", "receivables", "employee-commission", "inventory", "vehicle-expense"] as const;
 export type ReportCategory = typeof reportCategories[number];
-export type ReportGroup = "employee" | "product" | "area" | "status" | "collector" | "method" | "customer" | "aging" | "earning" | "payment" | "event" | "stock" | "movement" | "expense" | "activity" | "snapshot";
+export type ReportGroup = "employee" | "product" | "area" | "status" | "collector" | "method" | "customer" | "aging" | "earning" | "payment" | "event" | "stock" | "movement" | "expense" | "activity" | "snapshot" | "sale-association";
 export type ReportFilters = { category: ReportCategory; from: string; to: string; page: number; size: number; query: string; status: string; type: string; groupBy: ReportGroup; dateBasis: string; employeeId: string; vehicleId: string; productId: string };
 export class ReportFilterError extends Error { constructor(message: string) { super(message); this.name = "ReportFilterError"; } }
 
@@ -30,7 +30,7 @@ export function validateReportFilters(input: Record<string, unknown>, today = co
   if (input.query !== undefined && category === "overview") throw new ReportFilterError("Search is unavailable for the overview report.");
   const defaultGroup: ReportGroup = category === "sales" ? "employee" : category === "collections" ? "collector" : category === "receivables" ? "aging" : category === "employee-commission" ? "earning" : category === "inventory" ? "stock" : category === "vehicle-expense" ? "expense" : "status";
   const allowedGroups: ReportGroup[] = category === "sales" ? ["employee", "product", "area", "status"] :
-    category === "collections" ? ["collector", "method", "area", "status"] : category === "receivables" ? ["aging", "customer", "area"] : category === "employee-commission" ? ["earning", "payment", "event", "activity"] : category === "inventory" ? ["stock", "movement"] : category === "vehicle-expense" ? ["expense", "activity", "snapshot"] : ["status"];
+    category === "collections" ? ["collector", "method", "area", "status"] : category === "receivables" ? ["aging", "customer", "area"] : category === "employee-commission" ? ["earning", "payment", "event", "activity"] : category === "inventory" ? ["stock", "movement"] : category === "vehicle-expense" ? ["expense", "activity", "snapshot", "sale-association"] : ["status"];
   if (input.groupBy !== undefined && (typeof input.groupBy !== "string" || !allowedGroups.includes(input.groupBy as ReportGroup))) throw new ReportFilterError("Choose a supported report grouping.");
   const groupBy = input.groupBy === undefined ? defaultGroup : input.groupBy as ReportGroup;
   const typeValues = category === "inventory" && groupBy === "movement" ? ["", "OPENING_STOCK", "STOCK_IN", "SALE_ISSUE", "RETURN_RESTOCK", "DELETION_RESTOCK", "MANUAL_ADJUSTMENT", "REVERSAL", "SALE_CORRECTION"] : category === "vehicle-expense" && groupBy === "expense" ? ["", "FUEL", "OTHER", "GENERAL", "MAINTENANCE"] : [""];
