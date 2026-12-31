@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useState, type FormEvent } from "react";
-import { useRouter } from "next/navigation";
 import { Dialog } from "@base-ui/react/dialog";
 import { AppSearchSelect, type AppSearchOption } from "@/components/common/app-search-select";
 import { AppSelect } from "@/components/common/app-select";
@@ -18,7 +17,6 @@ type Props = {
 };
 
 export function ExpenseAttributionDialog(props: Props) {
-  const router = useRouter();
   const [open, setOpen] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState("");
   const [type, setType] = useState(props.type ?? ""), [vehicle, setVehicle] = useState<AppSearchOption | null>(
     props.vehicleId && props.vehicleLabel ? { value: props.vehicleId, label: props.vehicleLabel } : null);
@@ -29,7 +27,7 @@ export function ExpenseAttributionDialog(props: Props) {
     try {
       const result = await correctCollectionExpenseAttribution(new FormData(event.currentTarget));
       if (!result.success) { setError(result.error ?? "Could not update attribution."); return; }
-      notify.success("Collection expense attribution updated"); setOpen(false); router.refresh();
+      notify.success("Collection expense attribution updated"); setOpen(false);
     } catch { setError("Could not confirm the change. Refresh and check the collection record."); }
     finally { setBusy(false); }
   }

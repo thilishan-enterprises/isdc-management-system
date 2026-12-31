@@ -90,12 +90,49 @@ function summarize(sale: Prisma.SaleGetPayload<{ select: typeof readFields }>, d
 export type CollectionSale = ReturnType<typeof summarize>;
 
 export async function findCollectionSales(query: string, employeeId: string, day: string, restricted = false) {
-  if (!query && !employeeId) return [];
-  const rows = await prisma.sale.findMany({
-    where: { AND: [restricted ? { OR: [{ status: "ACTIVE", collectionSuspendedAt: { not: null } }, { status: "WRITTEN_OFF" }] } : collectibleWhere, ...(query ? [collectionSearch(query)] : []), ...(employeeId ? [{ salesEmployeeId: employeeId }] : [])] },
-    orderBy: [{ billNumber: "asc" }, { id: "asc" }], take: 20, select: readFields,
-  });
-  return rows.map(sale => summarize(sale, day)).filter(sale => restricted || sale.eligible);
+  const search = query.trim();
+  if (!search && !employeeId) return [];
+  const availability = restricted
+    ? { OR: [{ status: "ACTIVE" as const, collectionSuspendedAt: { not: null } }, { status: "WRITTEN_OFF" as const }] }
+    : collectibleWhere;
+  const find = (conditions: Prisma.SaleWhereInput[]) =>
+    prisma.sale.findMany({
+      where: {
+        AND: [availability, ...conditions, ...(employeeId ? [{ salesEmployeeId: employeeId }] : [])],
+      },
+      orderBy: [{ billNumber: "asc" }, { id: "asc" }],
+      take: 20,
+      select: readFields,
+    });
+  const present = (rows: Awaited<ReturnType<typeof find>>) =>
+    rows.map((sale) => summarize(sale, day)).filter((sale) => restricted || sale.eligible);
+
+  if (/^\d{4}$/.test(search)) {
+    const exact = await prisma.sale.findFirst({
+      where: { billNumber: { equals: search, mode: "insensitive" } },
+      select: { ...readFields, salesEmployeeId: true },
+    });
+    if (exact) {
+      if (employeeId && exact.salesEmployeeId !== employeeId) return [];
+      const sale = summarize(exact, day);
+      const available = restricted
+        ? sale.status === "WRITTEN_OFF" || (sale.status === "ACTIVE" && sale.suspended)
+        : sale.eligible;
+      return available ? [sale] : [];
+    }
+  }
+
+  // Four-digit bill numbers are handled by the exact lookup above. Shorter
+  // numeric input may be a partial bill number; avoid a redundant contains
+  // query for four-digit customer/contact searches with no exact bill.
+  if (/^\d{1,3}$/.test(search)) {
+    const billMatches = await find([
+      { billNumber: { contains: search, mode: "insensitive" } },
+    ]);
+    if (billMatches.length) return present(billMatches);
+  }
+
+  return present(await find(search ? [collectionSearch(search)] : []));
 }
 
 export async function readCollectionSale(id: string, day: string, db: Prisma.TransactionClient = prisma) {
@@ -104,7 +141,8 @@ export async function readCollectionSale(id: string, day: string, db: Prisma.Tra
 }
 
 export async function readCollectionSales(references: { id: string; day: string }[]) {
-  const rows = await prisma.sale.findMany({ where: { id: { in: references.map(row => row.id) } }, select: readFields });
+  const ids = [...new Set(references.map(row => row.id))];
+  const rows = await prisma.sale.findMany({ where: { id: { in: ids } }, select: readFields });
   const sales = new Map(rows.map(row => [row.id, row]));
   return references.map(({ id, day }) => {
     const sale = sales.get(id);
@@ -184,13 +222,22 @@ async function postMultiplePayments(actor: string, command: CollectionCommand, d
     const days = entries.map(entry => entry.day!);
     if (entries.some(entry => entry.day! > collectionDay())) throw new CollectionError("A payment date cannot be later than today.", saleId);
     const employeeIds = [...new Set(entries.map(entry => entry.employeeId!))].sort();
-    for (const employeeId of employeeIds) {
-      const active = await tx.$queryRaw<{ id: string }[]>`
-        SELECT id FROM "Employee" WHERE id=${employeeId} AND "isActive" FOR SHARE
-      `;
-      if (!active.length) throw new CollectionError("Select an active collector.", saleId);
-    }
-    for (const entry of entries) {
+    const activeEmployees = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id FROM "Employee"
+      WHERE id IN (${Prisma.join(employeeIds)}) AND "isActive"
+      ORDER BY id FOR SHARE
+    `;
+    if (activeEmployees.length !== employeeIds.length)
+      throw new CollectionError("Select an active collector.", saleId);
+    const employmentChecks = [
+      ...new Map(
+        entries.map((entry) => [
+          `${entry.employeeId!}\0${entry.day!}`,
+          entry,
+        ]),
+      ).values(),
+    ];
+    for (const entry of employmentChecks) {
       const employed = await tx.$queryRaw<{ id: string }[]>`
         SELECT e.id FROM "Employee" e WHERE e.id=${entry.employeeId!} AND ${employedOnSql(entry.day!)}
       `;
@@ -243,16 +290,21 @@ async function postMultiplePayments(actor: string, command: CollectionCommand, d
       ...(row.expense.cents && row.expense.vehicleId ? [row.expense.vehicleId] : []),
       ...(row.entry.vehicleId ? [row.entry.vehicleId] : []),
     ]))].sort();
+    const vehicleChecks = new Map<string, { vehicleId: string; day: string }>();
     for (const vehicleId of attributedVehicleIds) {
       for (const entry of reviewed.filter(row => row.entry.vehicleId === vehicleId || row.expense.vehicleId === vehicleId)) {
-        const vehicleDate = collectionDate(entry.entry.day!)!;
-        const valid = await tx.$queryRaw<{ id: string }[]>`
-          SELECT id FROM "Vehicle" WHERE id=${vehicleId}
-            AND ("isActive" OR ("deactivatedAt" IS NOT NULL AND ${vehicleDate}::date <= "deactivatedAt"))
-          FOR SHARE
-        `;
-        if (!valid.length) throw new CollectionError("A payment vehicle is no longer eligible for its date.", saleId);
+        const day = entry.entry.day!;
+        vehicleChecks.set(`${vehicleId}\0${day}`, { vehicleId, day });
       }
+    }
+    for (const { vehicleId, day } of vehicleChecks.values()) {
+      const vehicleDate = collectionDate(day)!;
+      const valid = await tx.$queryRaw<{ id: string }[]>`
+        SELECT id FROM "Vehicle" WHERE id=${vehicleId}
+          AND ("isActive" OR ("deactivatedAt" IS NOT NULL AND ${vehicleDate}::date <= "deactivatedAt"))
+        FOR SHARE
+      `;
+      if (!valid.length) throw new CollectionError("A payment vehicle is no longer eligible for its date.", saleId);
     }
 
     const submission = await tx.collectionSubmission.create({ data: { enteredByUserId: actor, requestKey, requestDigest: digest } });
@@ -306,7 +358,7 @@ async function postMultiplePayments(actor: string, command: CollectionCommand, d
     await tx.sale.update({ where: { id: saleId }, data: { status: outstanding === 0 ? "PAID" : "ACTIVE" } });
     await tx.auditLog.create({ data: {
       userId: actor, action: "MULTI_PAYMENT_COLLECTION_POSTED", entityType: "CollectionSubmission", entityId: submission.id,
-      afterData: { saleId, payments: reviewed.length, gross: collectionDecimal(reviewed.reduce((sum, row) => sum + row.amount, 0)), batchIds: (await tx.collectionBatch.findMany({ where: { submissionId: submission.id }, select: { id: true } })).map(row => row.id) },
+      afterData: { saleId, payments: reviewed.length, gross: collectionDecimal(reviewed.reduce((sum, row) => sum + row.amount, 0)), batchIds: recorded.map(row => row.batch.id) },
     } });
     if (draft) await retireUserDraft(tx, draft, `${digest}:${submission.id}`);
     return { success: true as const, id: submission.id };

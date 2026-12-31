@@ -10,6 +10,8 @@ export const draftWarningEvent = "isdc-draft-warning";
 export const draftStatusEvent = "isdc-draft-status";
 export const draftDiscardedEvent = "isdc-draft-discarded";
 
+export type DraftRestoreContext = { isCurrent: () => boolean };
+
 const messages = {
   unavailable: "This draft is no longer available. Open My Drafts to review your saved work.",
   expired: "This draft has expired.",
@@ -47,8 +49,8 @@ async function storeDraft(ref: DraftRef, workflow: DraftWorkflow, payload: strin
 
 export function useUserDraft<T>(
   workflow: DraftWorkflow, payload: T, meaningful: boolean,
-  restore: (payload: T) => void | Promise<void>,
-  options: { skipRestoreOnReload?: () => boolean | undefined } = {},
+  restore: (payload: T, context: DraftRestoreContext) => void | Promise<void>,
+  options: { skipRestoreOnReload?: () => boolean | undefined; restoreTimeoutMs?: number } = {},
 ) {
   const params = useSearchParams();
   const id = params.get("draft");
@@ -58,6 +60,7 @@ export function useUserDraft<T>(
   const reloadRestoreDecisionMade = useRef(false);
   const skippedReloadDraftId = useRef<string | null>(null);
   const skipRestoreOnReload = options.skipRestoreOnReload;
+  const restoreTimeoutMs = options.restoreTimeoutMs;
   const serialized = serialize(payload);
   const current = useRef({ serialized, meaningful, restore });
   const completedPayload = useRef<string | null>(null);
@@ -106,7 +109,8 @@ export function useUserDraft<T>(
       }
     }
     let live = true;
-    generation.current++;
+    const restoreGeneration = ++generation.current;
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
     blocked.current = true;
     identity.current = null;
     acknowledged.current = "";
@@ -117,25 +121,59 @@ export function useUserDraft<T>(
       setSaved(undefined);
       setMessage("");
       setConflict(false);
+      let timeoutPromise: Promise<never> | undefined;
+      if (restoreTimeoutMs && restoreTimeoutMs > 0) {
+        timeoutPromise = new Promise<never>((_resolve, reject) => {
+          timeoutId = setTimeout(() => {
+            live = false;
+            if (generation.current === restoreGeneration) generation.current++;
+            identity.current = null;
+            acknowledged.current = "";
+            blocked.current = false;
+            setMessage(messages.network);
+            setLoading(false);
+            reject(new Error("Draft restore timed out"));
+          }, restoreTimeoutMs);
+        });
+      }
       try {
-        const draft = await loadDraft(id, workflow);
-        if (!live) return;
-        if (!draft) { setMessage(messages.unavailable); return; }
-        const contents = serialize(draft.payload);
-        await current.current.restore(draft.payload as T);
-        if (!live) return;
-        identity.current = { id, version: draft.version };
-        acknowledged.current = contents;
-        setSaved({ contents, at: draft.savedAt });
-        blocked.current = false;
+        const restoreWork = async () => {
+          const draft = await loadDraft(id, workflow);
+          if (!live || generation.current !== restoreGeneration) return;
+          if (!draft) {
+            blocked.current = false;
+            identity.current = null;
+            acknowledged.current = "";
+            setMessage(messages.unavailable);
+            return;
+          }
+          const contents = serialize(draft.payload);
+          await current.current.restore(draft.payload as T, {
+            isCurrent: () => live && generation.current === restoreGeneration,
+          });
+          if (!live || generation.current !== restoreGeneration) return;
+          identity.current = { id, version: draft.version };
+          acknowledged.current = contents;
+          setSaved({ contents, at: draft.savedAt });
+          blocked.current = false;
+        };
+        const work = restoreWork();
+        if (timeoutPromise) await Promise.race([work, timeoutPromise]);
+        else await work;
       } catch {
-        if (live) setMessage(messages.network);
+        if (live) {
+          blocked.current = false;
+          identity.current = null;
+          acknowledged.current = "";
+          setMessage(messages.network);
+        }
       } finally {
+        if (timeoutId) clearTimeout(timeoutId);
         if (live) setLoading(false);
       }
     })();
-    return () => { live = false; invalidate(); };
-  }, [id, invalidate, requestedRevision, skipRestoreOnReload, workflow]);
+    return () => { live = false; if (timeoutId) clearTimeout(timeoutId); invalidate(); };
+  }, [id, invalidate, requestedRevision, restoreTimeoutMs, skipRestoreOnReload, workflow]);
 
   const save = useCallback(async () => {
     const epoch = generation.current;

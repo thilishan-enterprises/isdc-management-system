@@ -412,7 +412,7 @@ async function main() {
   } else {
     await migrateWithHistoricalSettlementFixture(db, testUrl.toString());
   }
-  const expectedMigrationCount = usesCurrentMigrations ? 45 : 42;
+  const expectedMigrationCount = usesCurrentMigrations ? 59 : 42;
   assert.equal((await db.query(`SELECT count(*)::int AS count FROM "_prisma_migrations" WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL`)).rows[0].count, expectedMigrationCount);
   if (freshMigrationCheck) {
     const { rows: [identity] } = await db.query(`
@@ -2420,7 +2420,7 @@ async function main() {
     execFileSync(process.execPath, ["node_modules/@playwright/test/cli.js", "test", "collections.spec.ts", "--output", `test-results/${collectionArtifacts}`,
       ...(expensesEvidence ? ["--grep", "reviews a gross payment|reviews shared expenses"] :
         multiplePaymentEvidence ? ["--grep", "records and reviews multiple payments"] :
-        collectionFormRegression ? ["--grep", "records a backdated collection|reviews a gross payment|STAFF can choose collectors"] :
+        collectionFormRegression ? ["--grep", "restores a collection draft after reload|records a backdated collection|reviews a gross payment|STAFF can choose collectors"] :
         collectionBatchFlow ? ["--grep", "records a backdated collection"] :
         collectionsDev ? ["--grep", "filters eligible batch bills|scrolls from the Collections page body" + (premiumCollections ? "|STAFF can choose collectors|uses Products navigation" : "")] : [])], {
       env: { ...process.env, RETURNS_E2E_ORIGIN: origin, RETURNS_E2E_ADMIN: adminName, RETURNS_E2E_STAFF: staffName,

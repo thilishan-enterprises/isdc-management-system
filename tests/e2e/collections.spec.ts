@@ -54,6 +54,39 @@ async function chooseBill(page: Page, bill: string) {
   await expect(page.getByLabel("Actual amount (LKR)")).toBeFocused();
 }
 
+test("restores a collection draft after reload and reopens bill search after clearing", async ({ page }, info) => {
+  test.skip(!fixture || info.project.name !== "desktop", "Uses the isolated desktop Collections fixture.");
+  test.setTimeout(60_000);
+  await signIn(page, "ADMIN");
+  await page.goto("/collections?mode=record");
+  const search = page.getByRole("combobox", { name: "Find a bill" });
+  await expect(search).toBeEnabled();
+  await expect(search).toBeFocused();
+
+  await chooseBill(page, fixture!.browserBill);
+  const amount = page.getByLabel("Actual amount (LKR)");
+  await amount.fill("1");
+  await expect(page).toHaveURL(/draft=/);
+  await page.reload();
+
+  await expect(page.getByLabel("Actual amount (LKR)")).toHaveValue("1");
+  await expect(page.getByRole("combobox", { name: "Find a bill" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Clear Bill", exact: true }).click();
+  const discard = page.getByRole("alertdialog", { name: "Discard this entry?" });
+  await expect(discard).toBeVisible();
+  await discard.getByRole("button", { name: "Discard entry", exact: true }).click();
+
+  await expect(search).toBeEnabled();
+  await expect(search).toBeFocused();
+  await search.fill(fixture!.browserBill);
+  await expect(page.getByRole("option", { name: new RegExp(`Bill ${fixture!.browserBill}`) })).toBeVisible();
+
+  await page.goto("/collections?mode=record&draft=00000000-0000-4000-8000-000000000000");
+  const unavailableDraftSearch = page.getByRole("combobox", { name: "Find a bill" });
+  await expect(unavailableDraftSearch).toBeEnabled();
+  await expect(unavailableDraftSearch).toBeFocused();
+});
+
 test("reviews a gross payment and separate employee expense", async ({ page }, info) => {
   test.skip(!fixture || info.project.name !== "mobile", "Uses the isolated mobile collections fixture.");
   await signIn(page, "STAFF");
@@ -69,8 +102,15 @@ test("reviews a gross payment and separate employee expense", async ({ page }, i
   await shot(page, info, "expenses-individual-mobile");
   await page.getByRole("button", { name: "Review Collection" }).click();
   const dialog = page.getByRole("alertdialog", { name: "Review collection" });
-  await expect(dialog.getByText("Total LKR 5,000.00", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("Bill reference", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("Bill 8832", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("Collection amount", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("LKR 5,000.00", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("Expense", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("Net collection", { exact: true })).toBeVisible();
   await expect(dialog.getByText("LKR 4,000.00", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("Expected allocation", { exact: true })).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Confirm Collection", exact: true })).toHaveClass(/bg-emerald-700/);
   await shot(page, info, "commission-review-mobile");
 });
 
@@ -90,26 +130,23 @@ test("reviews shared expenses on a batch", async ({ page }, info) => {
   await shot(page, info, "batch-shared-expense");
   await page.getByRole("button", { name: "Review Batch", exact: true }).click();
   const review = page.getByRole("alertdialog", { name: "Review batch" });
-  await expect(review).toContainText("Are you sure you want to confirm this batch collection?");
+  await expect(review).toContainText("Confirm this batch collection?");
   await expect(review.getByText("Bill 8832", { exact: true })).toHaveCount(0);
-  await expect(review.getByRole("button", { name: "Return to editing", exact: true })).toBeVisible();
-  await expect(review.getByRole("button", { name: "Confirm & Save Batch", exact: true })).toBeVisible();
+  await expect(review.getByRole("button", { name: "Cancel", exact: true })).toBeVisible();
+  await expect(review.getByRole("button", { name: "Confirm Batch", exact: true })).toBeVisible();
   await shot(page, info, "batch-expense-review");
 });
 
-test("shows an automatic batch Driver suggestion and explicit not-driving override", async ({ page }, info) => {
+test("keeps Driver duty and its vehicle selector out of normal batch entry", async ({ page }, info) => {
   test.skip(!fixture || info.project.name !== "desktop", "Uses the isolated desktop Collections fixture.");
   await signIn(page, "STAFF");
   await page.goto("/collections/batch");
   await chooseOption(page, "Collected by", "Test Collector");
   await chooseDate(page, "2024-02-10");
   await chooseBill(page, "8832");
-  const driver = page.getByRole("checkbox", { name: "Also assign Driver duty for this date" });
-  await expect(driver).toBeChecked();
-  await shot(page, info, "batch-driver-suggestion");
-  await driver.uncheck();
-  await expect(driver).not.toBeChecked();
-  await shot(page, info, "batch-driver-not-driving-override");
+  await expect(page.getByRole("checkbox", { name: "Also assign Driver duty for this date" })).toHaveCount(0);
+  await expect(page.getByText("Vehicle association for this Driver date:", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("combobox", { name: "Vehicle", exact: true })).toHaveCount(0);
 });
 
 test("records and reviews multiple payments for one bill", async ({ page }, info) => {
@@ -139,11 +176,13 @@ test("records and reviews multiple payments for one bill", async ({ page }, info
   await page.getByRole("button", { name: "Cancel edit" }).click();
   await page.getByRole("button", { name: "Review Payments" }).click();
   const review = page.getByRole("alertdialog", { name: "Review multiple payments" });
-  await expect(review).toContainText("Total LKR 3,000.00");
-  await expect(review).toContainText("Projected outstanding");
-  await expect(review).toContainText("LKR 300.00");
+  await expect(review.getByText("Bill 8832", { exact: true })).toBeVisible();
+  await expect(review.getByText("Payments", { exact: true })).toBeVisible();
+  await expect(review.getByText("Total payment amount", { exact: true })).toBeVisible();
+  await expect(review.getByText("LKR 3,000.00", { exact: true })).toBeVisible();
+  await expect(review.getByText("Projected outstanding")).toHaveCount(0);
   await shot(page, info, "multiple-payments-review");
-  await page.getByRole("button", { name: "Confirm & Save Payments" }).click();
+  await page.getByRole("button", { name: "Confirm Payments" }).click();
   await expect(page.locator("[data-sonner-toast]").filter({ hasText: "Multiple payments recorded" })).toBeVisible();
   await page.getByRole("link", { name: /Reference/ }).click();
   await expect(page.getByRole("heading", { name: "Multiple payments for one bill" })).toBeVisible();
@@ -226,11 +265,11 @@ test("records a backdated collection and a twenty-bill batch", async ({ page }, 
   await shot(page, info, "04-individual-allocation");
   await page.getByRole("button", { name: "Review Collection" }).click();
   await shot(page, info, "04b-individual-review");
-  await page.getByRole("button", { name: "Return to editing" }).click();
+  await page.getByRole("button", { name: "Cancel" }).click();
   await expect(page.getByLabel("Actual amount (LKR)")).toHaveValue("21000");
   await expect(page.getByRole("button", { name: "Review Collection" })).toBeFocused();
   await page.getByRole("button", { name: "Review Collection" }).click();
-  await page.getByRole("button", { name: "Confirm & Save Collection" }).click();
+  await page.getByRole("button", { name: "Confirm Collection" }).click();
   await expect(page.locator("[data-sonner-toast]").filter({ hasText: "Collection recorded" })).toBeVisible();
   await expect(page.getByRole("status").filter({ hasText: "Collection recorded" })).toBeVisible();
   await shot(page, info, "05-individual-saved");
@@ -293,16 +332,16 @@ test("records a backdated collection and a twenty-bill batch", async ({ page }, 
   await chooseDate(competing, data.day);
   await competing.getByLabel("Actual amount (LKR)").fill("100");
   await competing.getByRole("button", { name: "Review Collection" }).click();
-  await competing.getByRole("button", { name: "Confirm & Save Collection" }).click();
+  await competing.getByRole("button", { name: "Confirm Collection" }).click();
   await expect(competing.getByRole("status").filter({ hasText: "Collection recorded" })).toBeVisible();
   await competing.close();
-  await page.getByRole("button", { name: "Confirm & Save Batch" }).click();
+  await page.getByRole("button", { name: "Confirm Batch" }).click();
   await expect(page.getByRole("alert").filter({ hasText: "Bill 8802: This bill changed" })).toBeVisible();
   await expect(page.getByRole("alertdialog").getByText("20 payments", { exact: true })).toBeVisible();
   await shot(page, info, "13b-stale-balance");
   await page.getByRole("button", { name: "Refresh bill balance" }).click();
   await page.getByRole("button", { name: "Review Batch" }).click();
-  await page.getByRole("button", { name: "Confirm & Save Batch" }).click();
+  await page.getByRole("button", { name: "Confirm Batch" }).click();
   await expect(page.locator("[data-sonner-toast]").filter({ hasText: "Batch recorded" })).toBeVisible();
   await expect(page.getByRole("status").filter({ hasText: "Batch recorded" })).toBeVisible();
   await shot(page, info, "14-batch-saved");
@@ -402,7 +441,7 @@ test("STAFF can choose collectors and use responsive Collections", async ({ page
   await expect(page.getByText("This payment settles the outstanding balance.")).toBeVisible();
   await shot(page, info, "19b-final-balance");
   await page.getByRole("button",{name:"Review Collection"}).click();
-  await page.getByRole("button",{name:"Confirm & Save Collection"}).click();
+  await page.getByRole("button",{name:"Confirm Collection"}).click();
   await expect(page.getByRole("status").filter({hasText:"Collection recorded"})).toBeVisible();
   await page.goto("/collections");
   for (const theme of ["light", "dark"]) {
@@ -477,7 +516,7 @@ test("filters eligible batch bills only when requested and posts across salesmen
   await expectTableTypography(page.getByRole("table"));
   await expect(page.getByText("Total LKR 10.00", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Review Batch", exact: true }).click();
-  await page.getByRole("button", { name: "Confirm & Save Batch", exact: true }).click();
+  await page.getByRole("button", { name: "Confirm Batch", exact: true }).click();
   await expect(page.locator("[data-sonner-toast]").filter({ hasText: "Batch recorded" })).toBeVisible();
 });
 

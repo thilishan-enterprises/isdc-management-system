@@ -8,7 +8,9 @@ export function AppMain({ children }: { children: ReactNode }) {
   const usesTableWorkspace =
     pathname === "/customers" ||
     pathname === "/customers/import/history" ||
-    pathname === "/sales";
+    pathname === "/sales" ||
+    pathname === "/collections" ||
+    pathname === "/collections/batch";
   const usesImportWorkspace = pathname === "/customers/import";
 
   return (

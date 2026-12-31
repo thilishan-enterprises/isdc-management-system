@@ -8,8 +8,8 @@ const VisibilityContext = createContext<{ visible: boolean; setVisible: (visible
   setVisible: () => {},
 });
 
-export function CollectionStatsProvider({ children }: { children: ReactNode }) {
-  const [visible, setVisible] = useState(true);
+export function CollectionStatsProvider({ children, initialVisible = true }: { children: ReactNode; initialVisible?: boolean }) {
+  const [visible, setVisible] = useState(initialVisible);
   return <VisibilityContext.Provider value={{ visible, setVisible }}>{children}</VisibilityContext.Provider>;
 }
 
@@ -20,5 +20,11 @@ export function CollectionStats({ children }: { children: ReactNode }) {
 
 export function CollectionStatsToggle() {
   const { visible, setVisible } = useContext(VisibilityContext);
-  return <PageStatsToolbarToggle visible={visible} onVisibleChange={setVisible} />;
+  return (
+    <PageStatsToolbarToggle
+      visible={visible}
+      onVisibleChange={setVisible}
+      size="icon-lg"
+    />
+  );
 }

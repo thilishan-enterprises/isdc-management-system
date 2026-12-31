@@ -30,6 +30,8 @@ export async function runConfirmedDiscard(
 type RegisteredGuard = {
   isDirty: boolean;
   onDiscard?: DiscardAction;
+  discardLabel?: string;
+  continueLabel?: string;
 };
 
 type UnsavedChangesGuardContextValue = {
@@ -37,6 +39,7 @@ type UnsavedChangesGuardContextValue = {
     id: symbol,
     isDirty: boolean,
     onDiscard?: DiscardAction,
+    labels?: { discardLabel?: string; continueLabel?: string },
   ) => () => void;
   requestNavigation: (action: NavigationAction) => boolean;
 };
@@ -65,10 +68,19 @@ export function UnsavedChangesGuard({ children }: { children: ReactNode }) {
   const bypassBeforeUnload = useRef(false);
   const [isDirty, setIsDirty] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [dialogLabels, setDialogLabels] = useState({
+    discardLabel: "Discard & Leave",
+    continueLabel: "Stay on Page",
+  });
 
   const registerGuard = useCallback(
-    (id: symbol, isDirty: boolean, onDiscard?: DiscardAction) => {
-      guards.current.set(id, { isDirty, onDiscard });
+    (
+      id: symbol,
+      isDirty: boolean,
+      onDiscard?: DiscardAction,
+      labels?: { discardLabel?: string; continueLabel?: string },
+    ) => {
+      guards.current.set(id, { isDirty, onDiscard, ...labels });
       hasUnsavedChanges.current = [...guards.current.values()].some(
         (guard) => guard.isDirty,
       );
@@ -93,6 +105,11 @@ export function UnsavedChangesGuard({ children }: { children: ReactNode }) {
     if (pendingNavigation.current) return false;
 
     pendingNavigation.current = action;
+    const labels = [...guards.current.values()].find((guard) => guard.isDirty);
+    setDialogLabels({
+      discardLabel: labels?.discardLabel ?? "Discard & Leave",
+      continueLabel: labels?.continueLabel ?? "Stay on Page",
+    });
     setDialogOpen(true);
     return false;
   }, []);
@@ -152,6 +169,8 @@ export function UnsavedChangesGuard({ children }: { children: ReactNode }) {
         open={dialogOpen}
         onStay={stayOnPage}
         onDiscard={discardAndLeave}
+        discardLabel={dialogLabels.discardLabel}
+        continueLabel={dialogLabels.continueLabel}
       />
     </UnsavedChangesGuardContext.Provider>
   );

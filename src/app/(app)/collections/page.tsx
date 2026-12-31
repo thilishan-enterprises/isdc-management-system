@@ -1,4 +1,4 @@
-import { Suspense, type ReactNode } from "react";
+﻿import { Suspense, type ReactNode } from "react";
 import Link from "next/link";
 import { connection } from "next/server";
 import {
@@ -14,6 +14,7 @@ import {
 import { Prisma } from "@/generated/prisma/client";
 import { HeaderBackLink } from "@/components/common/header-back-link";
 import { PageHeader } from "@/components/layout/page-header";
+import { AppHeaderDetails } from "@/components/layout/app-header-details";
 import { directoryLinks } from "@/lib/directory-pagination";
 import {
   DirectoryContent,
@@ -24,10 +25,7 @@ import {
   type DataTableColumn,
   type DataTableRow,
 } from "@/components/common/data-table";
-import {
-  DataTableToolbar,
-  type DataTableFilter,
-} from "@/components/common/data-table-toolbar";
+import { CollectionsToolbar } from "./collections-toolbar";
 import { buttonVariants } from "@/components/ui/button";
 import { UnsavedChangesLink } from "@/components/common/unsaved-changes-guard";
 import { requireUser } from "@/lib/auth-guards";
@@ -70,14 +68,14 @@ const timestamp = new Intl.DateTimeFormat("en-LK", {
   timeStyle: "short",
 });
 const money = (value: { toString(): string } | number | null) =>
-  value === null ? "—" : `LKR ${currency.format(Number(value))}`;
+  value === null ? "â€”" : `LKR ${currency.format(Number(value))}`;
 const text = (params: Params, key: string) =>
   typeof params[key] === "string" ? params[key].slice(0, 100).trim() : "";
 
 export function CollectionsLoading() {
   return (
     <div role="status" className="space-y-3">
-      <span className="sr-only">Loading collections…</span>
+      <span className="sr-only">Loading collectionsâ€¦</span>
       <Skeleton className="h-10" />
       <Skeleton className="h-48" />
     </div>
@@ -97,7 +95,8 @@ export default function CollectionsPage({
 }
 
 const paymentColumns: DataTableColumn[] = [
-  { key: "bill", header: "Bill / customer", sortable: true },
+  { key: "bill", header: "Bill", sortable: true },
+  { key: "customer", header: "Customer" },
   { key: "date", header: "Collection date", sortable: true },
   {
     key: "amount",
@@ -106,9 +105,10 @@ const paymentColumns: DataTableColumn[] = [
     align: "right",
     className: "tabular-nums",
   },
-  { key: "spacer", header: "", className: "w-5 min-w-5 px-0" },
-  { key: "method", header: "Method / type" },
+  { key: "method", header: "Method" },
+  { key: "type", header: "Type" },
   { key: "collector", header: "Collected by" },
+  { key: "status", header: "Status" },
 ];
 
 const methodLabel = (method: string | null) =>
@@ -117,6 +117,51 @@ const methodLabel = (method: string | null) =>
     : method === "BANK_TRANSFER"
       ? "Bank transfer"
       : "Not recorded";
+
+function PaymentMethodBadge({ method }: { method: string | null }) {
+  const tone =
+    method === "CASH"
+      ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300"
+      : method === "BANK_TRANSFER"
+        ? "border-sky-500/25 bg-sky-500/10 text-sky-800 dark:text-sky-300"
+        : "border-border bg-muted/40 text-muted-foreground";
+  return (
+    <span
+      className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold ${tone}`}
+    >
+      {methodLabel(method)}
+    </span>
+  );
+}
+
+function PaymentTypeBadge({ type }: { type: string }) {
+  const tone =
+    type === "Individual"
+      ? "border-violet-500/25 bg-violet-500/10 text-violet-800 dark:text-violet-300"
+      : type === "Multiple payment"
+        ? "border-indigo-500/25 bg-indigo-500/10 text-indigo-800 dark:text-indigo-300"
+        : type === "Batch"
+          ? "border-blue-500/25 bg-blue-500/10 text-blue-800 dark:text-blue-300"
+          : "border-border bg-muted/40 text-muted-foreground";
+  return (
+    <span
+      className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold ${tone}`}
+    >
+      {type}
+    </span>
+  );
+}
+
+function PaymentStatusBadge({ status }: { status: string }) {
+  const posted = status === "POSTED";
+  return (
+    <span
+      className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold ${posted ? "border-emerald-500/20 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : "border-destructive/20 bg-destructive/10 text-destructive"}`}
+    >
+      {posted ? "Posted" : "Voided"}
+    </span>
+  );
+}
 function collectionHref(
   params: Record<string, string>,
   changes: Record<string, string>,
@@ -132,59 +177,72 @@ function paymentRows(
   rows: PaymentHistoryRow[],
   params: Record<string, string>,
 ): DataTableRow[] {
-  return rows.flatMap((row) => {
-    if (!row.sale) return [];
-    const href = collectionHref(params, { view: "payments", payment: row.id });
-    return [{
+  return rows.map((row) => {
+    const href = row.sale
+      ? collectionHref(params, { view: "payments", payment: row.id })
+      : undefined;
+    return {
       id: row.id,
       href,
       cells: {
-        bill: (
-          <>
-            <Link
-              href={href}
-              className="font-semibold underline-offset-2 hover:text-primary hover:underline"
-            >
-              {row.sale.billNumber}
-            </Link>
-            <span className="block max-w-56 whitespace-normal wrap-anywhere text-muted-foreground">
-              {(row.sale.customerSnapshot ?? row.sale.customer).fullName}
+        bill: row.sale ? (
+          <Link
+            href={href!}
+            className="font-semibold underline-offset-2 hover:text-primary hover:underline"
+          >
+            {row.sale.billNumber}
+          </Link>
+        ) : (
+          <span className="block text-muted-foreground" title={row.id}>
+            Archived sale
+            <span className="block max-w-36 wrap-anywhere text-[11px]">
+              Payment {row.id}
             </span>
-          </>
+          </span>
         ),
-        date: collectionDay(row.paymentDate),
+        date: (
+          <span className="whitespace-nowrap font-medium tabular-nums">
+            {collectionDay(row.paymentDate)}
+          </span>
+        ),
         amount: (
-          <span className="font-medium tabular-nums">{money(row.amount)}</span>
+          <span
+            className={`font-semibold tabular-nums ${row.status === "VOIDED" ? "text-muted-foreground line-through decoration-destructive/60" : "text-foreground"}`}
+          >
+            {money(row.amount)}
+          </span>
         ),
-        spacer: "",
-        method: (
-          <>
-            {methodLabel(row.method)}
-            <span className="block text-muted-foreground">
-              {row.collectionBatch.submissionId
+        customer: row.sale
+          ? (row.sale.customerSnapshot ?? row.sale.customer).fullName
+          : "Historical payment",
+        method: <PaymentMethodBadge method={row.method} />,
+        type: (
+          <PaymentTypeBadge
+            type={
+              row.collectionBatch.submissionId
                 ? "Multiple payment"
                 : row.collectionBatch.kind === "INDIVIDUAL"
                   ? "Individual"
-                : row.collectionBatch.kind === "BATCH"
-                  ? "Batch"
-                  : "Historical group"}
-              {row.status === "VOIDED" && " / Voided"}
-            </span>
-          </>
+                  : row.collectionBatch.kind === "BATCH"
+                    ? "Batch"
+                    : "Historical group"
+            }
+          />
         ),
         collector: row.collectedBy.fullName,
+        status: <PaymentStatusBadge status={row.status} />,
       },
-    }];
+    };
   });
 }
 
 function SummaryFields({ fields }: { fields: [string, ReactNode][] }) {
   return (
-    <dl className="grid grid-cols-2 gap-x-4 gap-y-3 border-t bg-muted/20 p-3 text-xs lg:grid-cols-4">
+    <dl className="grid grid-cols-2 gap-x-4 gap-y-3 border-t bg-muted/20 p-4 text-xs sm:grid-cols-3 xl:grid-cols-4">
       {fields.map(([label, value]) => (
         <div key={label} className="min-w-0">
           <dt className="text-muted-foreground">{label}</dt>
-          <dd className="mt-0.5 wrap-anywhere font-semibold tabular-nums">
+          <dd className="mt-1 wrap-anywhere text-sm font-semibold tabular-nums">
             {value}
           </dd>
         </div>
@@ -257,7 +315,7 @@ async function PaymentDetail({
     <>
       <CollectionIdentity
         title="Collection details"
-        description={customer.fullName + " · Bill " + payment.sale.billNumber}
+        description={customer.fullName + ", Bill " + payment.sale.billNumber}
         actions={
           <>
             <Link
@@ -268,7 +326,8 @@ async function PaymentDetail({
             >
               View sale
             </Link>
-            {(payment.collectionBatch.kind !== "INDIVIDUAL" || payment.collectionBatch.submissionId) &&
+            {(payment.collectionBatch.kind !== "INDIVIDUAL" ||
+              payment.collectionBatch.submissionId) &&
               !params.receipt && (
                 <Link
                   className={buttonVariants({ size: "sm", variant: "outline" })}
@@ -276,7 +335,9 @@ async function PaymentDetail({
                     {},
                     {
                       view: "payments",
-                      receipt: payment.collectionBatch.submissionId ?? payment.collectionBatch.id,
+                      receipt:
+                        payment.collectionBatch.submissionId ??
+                        payment.collectionBatch.id,
                       returnTo: back,
                     },
                   )}
@@ -288,16 +349,45 @@ async function PaymentDetail({
           </>
         }
       >
-        {payment.status === "POSTED" && payment.collectionExpense?.gt(0) && <div className="flex flex-wrap items-center gap-2 border-t p-3">
-          <span className="text-xs text-muted-foreground">Classification: {payment.collectionExpenseType ?? "Unclassified"} · Vehicle: {payment.collectionExpenseVehicle ? `${payment.collectionExpenseVehicle.name} · ${payment.collectionExpenseVehicle.registrationNumber}` : "Not attributed"}</span>
-          <ExpenseAttributionDialog source="PAYMENT" id={payment.id} day={collectionDay(payment.paymentDate)} amount={money(payment.collectionExpense)} description={payment.expenseDescription ?? ""}
-            type={payment.collectionExpenseType} vehicleId={payment.collectionExpenseVehicleId} vehicleLabel={payment.collectionExpenseVehicle ? `${payment.collectionExpenseVehicle.name} · ${payment.collectionExpenseVehicle.registrationNumber}` : null} version={payment.expenseAttributionVersion} />
-        </div>}
+        {payment.status === "POSTED" && payment.collectionExpense?.gt(0) && (
+          <div className="flex flex-wrap items-center gap-2 border-t p-3">
+            <span className="text-xs text-muted-foreground">
+              Classification: {payment.collectionExpenseType ?? "Unclassified"}{" "}
+              Â· Vehicle:{" "}
+              {payment.collectionExpenseVehicle
+                ? `${payment.collectionExpenseVehicle.name} Â· ${payment.collectionExpenseVehicle.registrationNumber}`
+                : "Not attributed"}
+            </span>
+            <ExpenseAttributionDialog
+              source="PAYMENT"
+              id={payment.id}
+              day={collectionDay(payment.paymentDate)}
+              amount={money(payment.collectionExpense)}
+              description={payment.expenseDescription ?? ""}
+              type={payment.collectionExpenseType}
+              vehicleId={payment.collectionExpenseVehicleId}
+              vehicleLabel={
+                payment.collectionExpenseVehicle
+                  ? `${payment.collectionExpenseVehicle.name} Â· ${payment.collectionExpenseVehicle.registrationNumber}`
+                  : null
+              }
+              version={payment.expenseAttributionVersion}
+            />
+          </div>
+        )}
         <SummaryFields
           fields={[
             ["Amount", money(payment.amount)],
             ["Method", methodLabel(payment.method)],
-            ["Status", payment.status === "POSTED" ? "Posted" : "Voided"],
+            [
+              "Status",
+              <span
+                key="status"
+                className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold ${payment.status === "POSTED" ? "border-emerald-500/20 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : "border-destructive/20 bg-destructive/10 text-destructive"}`}
+              >
+                {payment.status === "POSTED" ? "Posted" : "Voided"}
+              </span>,
+            ],
             ["Collection date", collectionDay(payment.paymentDate)],
             ["Collected by", payment.collectedBy.fullName],
             ["Recorded by", payment.collectionBatch.enteredBy.username],
@@ -346,7 +436,8 @@ async function PaymentDetail({
         columns={[
           { key: "installment", header: "Installment" },
           { key: "due", header: "Due date" },
-          { key: "amount", header: "Allocated amount / status", align: "right" },
+          { key: "amount", header: "Allocated amount", align: "right" },
+          { key: "status", header: "Status" },
         ]}
         rows={payment.allocations.map((item) => ({
           id: item.id,
@@ -354,13 +445,32 @@ async function PaymentDetail({
             installment: "Installment " + item.installment.installmentNumber,
             due: collectionDay(item.installment.dueDate),
             amount: (
-              <span className="inline-flex flex-wrap items-center justify-end gap-2 tabular-nums">
-                <span>{money(item.amount)}</span>
-                <span className="rounded-full border px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
-                  {compareAllocationToInstallmentDue(item.amount.toString(), item.installment.scheduledAmount.toString()) ?? "Amount unavailable"}
-                </span>
+              <span className="font-semibold tabular-nums">
+                {money(item.amount)}
               </span>
             ),
+            status: (() => {
+              const status =
+                compareAllocationToInstallmentDue(
+                  item.amount.toString(),
+                  item.installment.scheduledAmount.toString(),
+                ) ?? "Amount unavailable";
+              const tone =
+                status === "Exact Payment"
+                  ? "border-emerald-500/20 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                  : status === "Overpaid"
+                    ? "border-sky-500/20 bg-sky-500/10 text-sky-700 dark:text-sky-300"
+                    : status === "Underpaid"
+                      ? "border-amber-500/20 bg-amber-500/10 text-amber-800 dark:text-amber-300"
+                      : "border-border bg-muted/40 text-muted-foreground";
+              return (
+                <span
+                  className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold ${tone}`}
+                >
+                  {status}
+                </span>
+              );
+            })(),
           },
         }))}
         emptyTitle="No allocation recorded"
@@ -379,52 +489,108 @@ async function CollectionGroup({ id, back }: { id: string; back?: string }) {
         orderBy: [{ collectionDate: "asc" }, { id: "asc" }],
         select: {
           collectionDate: true,
-          commissionSource: { select: { gross: true, entryExpenses: true, net: true, rate: true, amount: true } },
-          payments: { select: { amount: true, method: true, status: true, paymentDate: true, sale: { select: { billNumber: true } }, collectedBy: { select: { fullName: true } } } },
+          commissionSource: {
+            select: {
+              gross: true,
+              entryExpenses: true,
+              net: true,
+              rate: true,
+              amount: true,
+            },
+          },
+          payments: {
+            select: {
+              id: true,
+              amount: true,
+              method: true,
+              status: true,
+              paymentDate: true,
+              sale: { select: { billNumber: true } },
+              collectedBy: { select: { fullName: true } },
+            },
+          },
         },
       },
     },
   });
   if (submission) {
-    const payments = submission.batches.flatMap(row => row.payments.flatMap(payment =>
-      payment.sale ? [{ ...payment, date: row.collectionDate, commission: row.commissionSource }] : []));
-    const posted = payments.filter(row => row.status === "POSTED");
-    const sumAmount = (rows: typeof posted) => rows.reduce((sum, row) => sum.plus(row.amount), new Prisma.Decimal(0));
-    const sumCommission = (field: "gross" | "entryExpenses" | "net" | "amount") => submission.batches.reduce(
-      (sum, row) => sum.plus(row.commissionSource?.[field] ?? 0), new Prisma.Decimal(0));
-    const collectors = [...new Set(payments.map(row => row.collectedBy.fullName))];
-    const dates = [...new Set(payments.map(row => collectionDay(row.date)))];
-    const knownMethods = posted.every(row => row.method !== null);
-    const methodTotal = (method: "CASH" | "BANK_TRANSFER") => knownMethods
-      ? money(sumAmount(posted.filter(row => row.method === method))) : "Not recorded";
-    const rate = submission.batches.find(row => row.commissionSource)?.commissionSource?.rate;
-    return <CollectionIdentity title="Multiple payments for one bill" description={`Reference ${id}`} actions={
-      <HeaderBackLink href={back ?? "/collections?view=payments"}>{back ? "Back to Collections" : "Back to Payment History"}</HeaderBackLink>
-    }>
-      <SummaryFields fields={[
-        ["Payment dates", dates.join(", ") || "Not recorded"], ["Collectors", collectors.join(", ") || "Not recorded"],
-        ["Payments", payments.length], ["Total posted", money(sumAmount(posted))], ["Cash", methodTotal("CASH")],
-        ["Bank transfer", methodTotal("BANK_TRANSFER")], ["Recorded by", submission.enteredBy.username],
-        ["Recorded at", timestamp.format(submission.createdAt)], ["Gross", money(sumCommission("gross"))],
-        ["Expenses", money(sumCommission("entryExpenses"))], ["Net", money(sumCommission("net"))],
-        ...(rate ? [[`Collection commission (${rate.toFixed(2)}%)`, money(sumCommission("amount"))] as [string, ReactNode]] : []),
-      ]} />
-      <div className="divide-y border-t">
-        {payments.map((row, index) => <div key={index} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs">
-          <span>{collectionDay(row.date)} · Bill {row.sale?.billNumber ?? "Archived sale"} · {row.collectedBy.fullName} · {row.method === "CASH" ? "Cash" : row.method === "BANK_TRANSFER" ? "Bank transfer" : "Not recorded"}</span>
-          <strong className="tabular-nums">{row.status === "POSTED" ? money(row.amount) : `${money(row.amount)} · Voided`}</strong>
-        </div>)}
-      </div>
-    </CollectionIdentity>;
+    const payments = submission.batches.flatMap((row) =>
+      row.payments.map((payment) => ({
+        ...payment,
+        date: row.collectionDate,
+        commission: row.commissionSource,
+      })),
+    );
+    const posted = payments.filter((row) => row.status === "POSTED");
+    const sumAmount = (rows: typeof posted) =>
+      rows.reduce((sum, row) => sum.plus(row.amount), new Prisma.Decimal(0));
+    const sumCommission = (
+      field: "gross" | "entryExpenses" | "net" | "amount",
+    ) =>
+      submission.batches.reduce(
+        (sum, row) => sum.plus(row.commissionSource?.[field] ?? 0),
+        new Prisma.Decimal(0),
+      );
+    const collectors = [
+      ...new Set(payments.map((row) => row.collectedBy.fullName)),
+    ];
+    const dates = [...new Set(payments.map((row) => collectionDay(row.date)))];
+    const knownMethods = posted.every((row) => row.method !== null);
+    const methodTotal = (method: "CASH" | "BANK_TRANSFER") =>
+      knownMethods
+        ? money(sumAmount(posted.filter((row) => row.method === method)))
+        : "Not recorded";
+    const rate = submission.batches.find((row) => row.commissionSource)
+      ?.commissionSource?.rate;
+    return (
+      <CollectionIdentity
+        title="Multiple payments for one bill"
+        description={`Reference ${id}`}
+        actions={
+          <HeaderBackLink href={back ?? "/collections?view=payments"}>
+            {back ? "Back to Collections" : "Back to Payment History"}
+          </HeaderBackLink>
+        }
+      >
+        <SummaryFields
+          fields={[
+            ["Payment dates", dates.join(", ") || "Not recorded"],
+            ["Collectors", collectors.join(", ") || "Not recorded"],
+            ["Payments", payments.length],
+            ["Total posted", money(sumAmount(posted))],
+            ["Cash", methodTotal("CASH")],
+            ["Bank transfer", methodTotal("BANK_TRANSFER")],
+            ["Recorded by", submission.enteredBy.username],
+            ["Recorded at", timestamp.format(submission.createdAt)],
+            ["Gross", money(sumCommission("gross"))],
+            ["Expenses", money(sumCommission("entryExpenses"))],
+            ["Net", money(sumCommission("net"))],
+            ...(rate
+              ? [
+                  [
+                    `Collection commission (${rate.toFixed(2)}%)`,
+                    money(sumCommission("amount")),
+                  ] as [string, ReactNode],
+                ]
+              : []),
+          ]}
+        />
+      </CollectionIdentity>
+    );
   }
   const group = await prisma.collectionBatch.findUnique({
     where: { id },
     select: {
-      sharedExpenseType: true, sharedExpenseVehicleId: true, expenseAttributionVersion: true,
-      sharedExpenseVehicle: { select: { name: true, registrationNumber: true } },
+      sharedExpenseType: true,
+      sharedExpenseVehicleId: true,
+      expenseAttributionVersion: true,
+      sharedExpenseVehicle: {
+        select: { name: true, registrationNumber: true },
+      },
       collectionDate: true,
       createdAt: true,
       kind: true,
+      submissionId: true,
       enteredBy: { select: { username: true } },
       commissionSource: {
         select: {
@@ -439,9 +605,11 @@ async function CollectionGroup({ id, back }: { id: string; back?: string }) {
       },
       payments: {
         select: {
+          id: true,
           amount: true,
           method: true,
           status: true,
+          sale: { select: { billNumber: true } },
           collectedBy: { select: { fullName: true } },
         },
       },
@@ -471,7 +639,7 @@ async function CollectionGroup({ id, back }: { id: string; back?: string }) {
         group.kind === "INDIVIDUAL" ? "Collection details" : "Batch details"
       }
       description={
-        (group.kind === null ? "Historical group · " : "") + "Reference " + id
+        (group.kind === null ? "Historical group Â· " : "") + "Reference " + id
       }
       actions={
         <HeaderBackLink
@@ -519,11 +687,32 @@ async function CollectionGroup({ id, back }: { id: string; back?: string }) {
           {commission.sharedDescription}
         </p>
       )}
-      {commission?.sharedExpense.gt(0) && <div className="flex flex-wrap items-center gap-2 border-t p-3">
-        <span className="text-xs text-muted-foreground">Shared expense classification: {group.sharedExpenseType ?? "Unclassified"} · Vehicle: {group.sharedExpenseVehicle ? `${group.sharedExpenseVehicle.name} · ${group.sharedExpenseVehicle.registrationNumber}` : "Not attributed"}</span>
-        <ExpenseAttributionDialog source="BATCH" id={id} day={collectionDay(group.collectionDate)} amount={money(commission.sharedExpense)} description={commission.sharedDescription ?? ""}
-          type={group.sharedExpenseType} vehicleId={group.sharedExpenseVehicleId} vehicleLabel={group.sharedExpenseVehicle ? `${group.sharedExpenseVehicle.name} · ${group.sharedExpenseVehicle.registrationNumber}` : null} version={group.expenseAttributionVersion} />
-      </div>}
+      {commission?.sharedExpense.gt(0) && (
+        <div className="flex flex-wrap items-center gap-2 border-t p-3">
+          <span className="text-xs text-muted-foreground">
+            Shared expense classification:{" "}
+            {group.sharedExpenseType ?? "Unclassified"} Â· Vehicle:{" "}
+            {group.sharedExpenseVehicle
+              ? `${group.sharedExpenseVehicle.name} Â· ${group.sharedExpenseVehicle.registrationNumber}`
+              : "Not attributed"}
+          </span>
+          <ExpenseAttributionDialog
+            source="BATCH"
+            id={id}
+            day={collectionDay(group.collectionDate)}
+            amount={money(commission.sharedExpense)}
+            description={commission.sharedDescription ?? ""}
+            type={group.sharedExpenseType}
+            vehicleId={group.sharedExpenseVehicleId}
+            vehicleLabel={
+              group.sharedExpenseVehicle
+                ? `${group.sharedExpenseVehicle.name} Â· ${group.sharedExpenseVehicle.registrationNumber}`
+                : null
+            }
+            version={group.expenseAttributionVersion}
+          />
+        </div>
+      )}
     </CollectionIdentity>
   );
 }
@@ -552,11 +741,13 @@ async function CollectionsContent({
       (entry): entry is [string, string] => typeof entry[1] === "string",
     ),
   );
-  const collectors = await prisma.employee.findMany({
-    where: { isActive: true },
-    orderBy: [{ fullName: "asc" }, { id: "asc" }],
-    select: { id: true, fullName: true, resignationDate: true },
-  });
+  const collectorsPromise = payment
+    ? Promise.resolve([])
+    : prisma.employee.findMany({
+        where: { isActive: true },
+        orderBy: [{ fullName: "asc" }, { id: "asc" }],
+        select: { id: true, fullName: true, resignationDate: true },
+      });
   const direction = text(params, "direction") === "asc" ? "asc" : "desc";
   const sort = text(params, "sort") || "date";
   const links = directoryLinks("/collections", filter);
@@ -569,8 +760,7 @@ async function CollectionsContent({
     values.delete("page");
     return "/collections?" + values;
   };
-  const fullDirectory =
-    !showForm && !receipt && !payment && view !== "overview";
+  const fullDirectory = !showForm && !receipt && !payment;
   const tableProps = { ...links, nowrap: true, fillHeight: fullDirectory };
   const back = collectionReturnTo(params.returnTo);
   const backView = new URL(back, "http://localhost").searchParams.get("view");
@@ -599,13 +789,81 @@ async function CollectionsContent({
     direction,
     sort,
   };
+  const overviewPromise =
+    !showForm && view === "overview" && !payment
+      ? collectionOverview(today)
+      : Promise.resolve(null);
+  const overviewPaymentsPromise =
+    !showForm && view === "overview" && !payment
+      ? paymentHistory(
+          { ...paymentFilters, status: "POSTED" },
+          { size: "10" },
+        )
+      : Promise.resolve(null);
+  const duePromise =
+    !showForm && view === "due" && !payment
+      ? collectionDue(query, employee, text(params, "period"), params)
+      : Promise.resolve(null);
+  const batchesPromise =
+    !showForm && view === "batches" && !payment
+      ? batchHistory(query, employee, params)
+      : Promise.resolve(null);
+  const paymentsPromise =
+    !showForm && view === "payments" && !payment
+      ? paymentHistory(paymentFilters, params)
+      : Promise.resolve(null);
+  const initialSalePromise =
+    showForm && record ? readCollectionSale(record, today) : Promise.resolve(null);
+  const formSettingsPromise = showForm
+    ? prisma.employeeCommissionSettings.findUniqueOrThrow({
+        where: { id: 1 },
+        select: { collectionRate: true, driverDailyAmount: true, version: true },
+      })
+    : Promise.resolve(null);
+  const [collectors, overviewValues, overviewPayments, dueData, batchesData, paymentsData, initialSale, formSettings] =
+    await Promise.all([
+      collectorsPromise,
+      overviewPromise,
+      overviewPaymentsPromise,
+      duePromise,
+      batchesPromise,
+      paymentsPromise,
+      initialSalePromise,
+      formSettingsPromise,
+    ]);
+  const overviewMetrics = overviewValues
+    ? [
+        {
+          label: "Today's collections",
+          value: money(overviewValues.today ?? 0),
+          Icon: Banknote,
+          tone: "bg-sky-500/10 text-sky-700 dark:text-sky-300",
+        },
+        {
+          label: "Payments recorded today",
+          value: String(overviewValues.count),
+          Icon: History,
+          tone: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+        },
+        {
+          label: "This month",
+          value: money(overviewValues.month ?? 0),
+          Icon: CalendarClock,
+          tone: "bg-violet-500/10 text-violet-700 dark:text-violet-300",
+        },
+        {
+          label: "Collectible outstanding",
+          value: money(overviewValues.outstanding),
+          Icon: Wallet,
+          tone: "bg-amber-500/10 text-amber-700 dark:text-amber-300",
+        },
+      ]
+    : [];
   let content: ReactNode;
+  let recordCount = 0;
   if (showForm) {
-    const initial = record ? await readCollectionSale(record, today) : null;
-    const settings = await prisma.employeeCommissionSettings.findUniqueOrThrow({
-      where: { id: 1 },
-      select: { collectionRate: true, driverDailyAmount: true, version: true },
-    });
+    const initial = initialSale;
+    const settings = formSettings!;
     content = (
       <CollectionForm
         key={record || "individual"}
@@ -621,67 +879,17 @@ async function CollectionsContent({
   } else if (view === "payments" && payment) {
     content = <PaymentDetail id={payment} params={filter} />;
   } else if (view === "overview") {
-    const values = await collectionOverview(today);
-    const { rows: recent } = await paymentHistory(
-      { ...paymentFilters, status: "POSTED" },
-      { size: "10" },
-    );
-    const metrics = [
-      {
-        label: "Today’s collections",
-        value: money(values.today ?? 0),
-        Icon: Banknote,
-        tone: "bg-emerald-500/10 text-emerald-800 dark:text-emerald-300",
-      },
-      {
-        label: "Payments recorded for today",
-        value: String(values.count),
-        Icon: History,
-        tone: "bg-primary/10 text-primary",
-      },
-      {
-        label: "This month",
-        value: money(values.month ?? 0),
-        Icon: CalendarClock,
-        tone: "bg-sky-500/10 text-sky-800 dark:text-sky-300",
-      },
-      {
-        label: "Collectible outstanding",
-        value: money(values.outstanding),
-        Icon: Wallet,
-        tone: "bg-amber-500/10 text-amber-800 dark:text-amber-300",
-      },
-    ];
+    const values = overviewValues!;
+    const { rows: recent, window } = overviewPayments!;
+    recordCount = window.totalRows;
     content = (
       <>
-        <CollectionStats>
-          {metrics.map(({ label, value, Icon, tone }) => (
-            <div
-              key={label}
-              className="flex min-w-0 items-center gap-3 rounded-xl border bg-card px-3 py-2.5"
-            >
-              <span
-                className={
-                  "grid size-9 shrink-0 place-items-center rounded-lg " + tone
-                }
-              >
-                <Icon className="size-4" aria-hidden="true" />
-              </span>
-              <div className="min-w-0">
-                <p className="wrap-anywhere text-xl leading-6 font-semibold tracking-tight tabular-nums">
-                  {value}
-                </p>
-                <p className="text-xs text-muted-foreground">{label}</p>
-              </div>
-            </div>
-          ))}
-        </CollectionStats>
         {Number(values.suspended) > 0 && (
           <Link
             href="/collections?view=due&period=suspended"
             className="inline-flex text-xs text-amber-800 underline dark:text-amber-300"
           >
-            Suspended outstanding debt · {money(values.suspended)}
+            Suspended outstanding debt Â· {money(values.suspended)}
           </Link>
         )}
         <DataTable
@@ -693,7 +901,7 @@ async function CollectionsContent({
           sort={sort}
           direction={direction}
           sortHref={sortHref}
-          rows={paymentRows(recent.slice(0, 6), {
+          rows={paymentRows(recent.slice(0, 10), {
             returnTo: collectionHref(filter, {}),
           })}
           emptyTitle={
@@ -706,19 +914,17 @@ async function CollectionsContent({
       </>
     );
   } else if (view === "due") {
-    const { rows, window } = await collectionDue(
-      query,
-      employee,
-      text(params, "period"),
-      params,
-    );
+    const { rows, window } = dueData!;
+    recordCount = window.totalRows;
     const columns: DataTableColumn[] = [
-      { key: "bill", header: "Bill / customer" },
+      { key: "bill", header: "Bill" },
+      { key: "customer", header: "Customer" },
       { key: "outstanding", header: "Outstanding", align: "right" },
       { key: "overdue", header: "Overdue", align: "right" },
       { key: "today", header: "Due today", align: "right" },
       { key: "next", header: "Next unpaid due" },
       { key: "regular", header: "Regular installment", align: "right" },
+      { key: "status", header: "Status" },
       { key: "action", header: "Action" },
     ];
     content = (
@@ -731,11 +937,13 @@ async function CollectionsContent({
           cells: {
             bill: (
               <>
-                <strong>{row.bill}</strong>
-                <span className="block max-w-56 whitespace-normal wrap-anywhere text-muted-foreground">
-                  {row.customer}
-                </span>
+                <strong className="font-semibold">{row.bill}</strong>
               </>
+            ),
+            customer: (
+              <span className="block max-w-56 whitespace-normal wrap-anywhere">
+                {row.customer}
+              </span>
             ),
             outstanding: (
               <strong className="tabular-nums">{money(row.outstanding)}</strong>
@@ -744,16 +952,43 @@ async function CollectionsContent({
               <span
                 className={
                   Number(row.overdue) > 0
-                    ? "font-medium text-amber-700 tabular-nums dark:text-amber-300"
-                    : "tabular-nums"
+                    ? "inline-flex rounded-md bg-amber-500/10 px-2 py-1 font-semibold text-amber-800 tabular-nums dark:text-amber-300"
+                    : "tabular-nums text-muted-foreground"
                 }
               >
                 {money(row.overdue)}
               </span>
             ),
-            today: <span className="tabular-nums">{money(row.dueToday)}</span>,
-            next: collectionDay(row.nextDue),
-            regular: <span className="tabular-nums">{money(row.regular)}</span>,
+            today: (
+              <span
+                className={`tabular-nums ${Number(row.dueToday) > 0 ? "font-semibold text-sky-700 dark:text-sky-300" : "text-muted-foreground"}`}
+              >
+                {money(row.dueToday)}
+              </span>
+            ),
+            next: (
+              <span className="whitespace-nowrap font-medium tabular-nums">
+                {collectionDay(row.nextDue)}
+              </span>
+            ),
+            regular: (
+              <span className="font-medium tabular-nums">
+                {money(row.regular)}
+              </span>
+            ),
+            status: (
+              <span
+                className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold ${row.suspended ? "border-amber-500/20 bg-amber-500/10 text-amber-800 dark:text-amber-300" : Number(row.overdue) > 0 ? "border-orange-500/20 bg-orange-500/10 text-orange-800 dark:text-orange-300" : Number(row.dueToday) > 0 ? "border-sky-500/20 bg-sky-500/10 text-sky-800 dark:text-sky-300" : "border-emerald-500/20 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"}`}
+              >
+                {row.suspended
+                  ? "Suspended"
+                  : Number(row.overdue) > 0
+                    ? "Overdue"
+                    : Number(row.dueToday) > 0
+                      ? "Due today"
+                      : "Upcoming"}
+              </span>
+            ),
             action: (
               <Link
                 className={buttonVariants({ size: "sm", variant: "outline" })}
@@ -776,7 +1011,8 @@ async function CollectionsContent({
       />
     );
   } else if (view === "batches") {
-    const { rows, window } = await batchHistory(query, employee, params);
+    const { rows, window } = batchesData!;
+    recordCount = window.totalRows;
     const columns: DataTableColumn[] = [
       { key: "reference", header: "Batch reference" },
       { key: "date", header: "Collection date" },
@@ -827,14 +1063,20 @@ async function CollectionsContent({
                   {row.id}
                 </Link>
               ),
-              date: collectionDay(row.collectionDate),
+              date: (
+                <span className="whitespace-nowrap font-medium tabular-nums">
+                  {collectionDay(row.collectionDate)}
+                </span>
+              ),
               collector: (
                 <span className="block max-w-52 whitespace-normal wrap-anywhere">
-                  {people.join(", ") || "—"}
+                  {people.join(", ") || "â€”"}
                 </span>
               ),
               count: (
-                <span className="tabular-nums">{row.payments.length}</span>
+                <span className="inline-flex min-w-8 justify-center rounded-full border bg-muted/40 px-2 py-0.5 text-xs font-semibold tabular-nums">
+                  {row.payments.length}
+                </span>
               ),
               total: <strong className="tabular-nums">{money(sum())}</strong>,
               recorded: (
@@ -852,7 +1094,8 @@ async function CollectionsContent({
       />
     );
   } else {
-    const { rows, window } = await paymentHistory(paymentFilters, params);
+    const { rows, window } = paymentsData!;
+    recordCount = window.totalRows;
     content = (
       <DataTable
         {...tableProps}
@@ -874,7 +1117,7 @@ async function CollectionsContent({
             {},
             { mode: "record", returnTo: collectionHref(filter, {}) },
           )}
-          className={buttonVariants({ size: "sm" })}
+          className={`${buttonVariants({ size: "sm" })} h-9`}
         >
           <Plus />
           Record Collection
@@ -885,57 +1128,104 @@ async function CollectionsContent({
           "/collections/batch?returnTo=" +
           encodeURIComponent(showForm ? back : collectionHref(filter, {}))
         }
-        className={buttonVariants({ variant: "outline", size: "sm" })}
+        className={`${buttonVariants({ variant: "outline", size: "sm" })} h-9`}
       >
         <Layers />
         Batch Collection
       </UnsavedChangesLink>
       {showForm && (
-        <HeaderBackLink href={back}>Back to Collections</HeaderBackLink>
+        <HeaderBackLink className="h-9" href={back}>Back to Collections</HeaderBackLink>
       )}
     </>
   );
-  const hasStats = !showForm && view === "overview";
+  const hasStats = !showForm && view === "overview" && !payment && !receipt;
   const workspace = (
-    <PageWorkspace
-      scrollMode="shell"
-      header={<CollectionTabs view={activeView} />}
-    >
-      <DirectoryContent enabled={fullDirectory}>
-        {showForm && (
-          <PageHeader compact title="Record Collection" actions={actions} />
-        )}
-        {receipt && !payment && !showForm && view === "payments" && (
-          <CollectionGroup
-            id={receipt}
-            back={collectionReturnTo(params.returnTo, "") || undefined}
-          />
-        )}
-        {!showForm && !payment && (
-          <CollectionFilters
-            key={view}
-            view={view}
-            collectors={collectors}
-            actions={
-              <>
-                {!receipt && actions}
-                {hasStats && (
-                  <div className="ml-auto flex shrink-0 items-center">
-                    <CollectionStatsToggle />
-                  </div>
-                )}
-              </>
-            }
-          />
-        )}
-        {receipt && !payment && !showForm && view === "payments" && (
-          <h3 className="text-sm font-semibold">Associated payments</h3>
-        )}
-        {content}
-      </DirectoryContent>
-    </PageWorkspace>
+    <>
+      <AppHeaderDetails
+        title={showForm ? "Record Collection" : undefined}
+        count={showForm || receipt || payment ? undefined : recordCount}
+        countLabel={
+          showForm || receipt || payment
+            ? undefined
+            : view === "due"
+              ? "bills"
+              : view === "batches"
+                ? "batches"
+                : "payments"
+        }
+      />
+      <PageWorkspace
+        scrollMode={fullDirectory ? "table" : "content"}
+        header={
+          <>
+            {hasStats && (
+              <CollectionStats>
+                {overviewMetrics.map(({ label, value, Icon, tone }) => {
+                  const currencyValue = value.startsWith("LKR ");
+                  return (
+                    <div
+                      key={label}
+                      className="flex min-h-[68px] min-w-0 items-center gap-3 rounded-xl border bg-card px-3 py-2.5"
+                    >
+                      <span
+                        className={`grid size-9 shrink-0 place-items-center rounded-lg ${tone}`}
+                      >
+                        <Icon className="size-4" aria-hidden="true" />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-xs leading-5 font-semibold tracking-tight tabular-nums sm:text-lg">
+                          {currencyValue ? (
+                            <>
+                              <span className="mr-1 sm:mr-1.5">LKR</span>
+                              <span className="whitespace-nowrap">
+                                {value.slice(4)}
+                              </span>
+                            </>
+                          ) : (
+                            value
+                          )}
+                        </p>
+                        <p className="text-xs text-muted-foreground">{label}</p>
+                      </div>
+                    </div>
+                  );
+                })}
+              </CollectionStats>
+            )}
+            <CollectionTabs view={activeView} />
+          </>
+        }
+      >
+        <DirectoryContent enabled={fullDirectory}>
+          {receipt && !payment && !showForm && view === "payments" && (
+            <CollectionGroup
+              id={receipt}
+              back={collectionReturnTo(params.returnTo, "") || undefined}
+            />
+          )}
+          {!showForm && !payment && (
+            <CollectionFilters
+              key={`${view}:${employee}:${text(params, "period")}:${text(params, "method")}:${text(params, "kind")}:${text(params, "status")}:${text(params, "from")}:${text(params, "to")}`}
+              view={view}
+              collectors={collectors}
+              actions={
+                <>
+                  {!receipt && actions}
+                  {hasStats && (
+                    <div className="ml-auto flex shrink-0 items-center">
+                      <CollectionStatsToggle />
+                    </div>
+                  )}
+                </>
+              }
+            />
+          )}
+          {content}
+        </DirectoryContent>
+      </PageWorkspace>
+    </>
   );
-  return hasStats ? (
+  return !showForm ? (
     <CollectionStatsProvider>{workspace}</CollectionStatsProvider>
   ) : (
     workspace
@@ -951,111 +1241,7 @@ function CollectionFilters({
   collectors: { id: string; fullName: string }[];
   actions: ReactNode;
 }) {
-  const hasPaymentFilters = view === "payments" || view === "overview";
-  function field(
-    name: string,
-    label: string,
-    options: [string, string][],
-    advanced = false,
-  ): DataTableFilter {
-    return {
-      name,
-      label,
-      advanced,
-      placeholder: options[0][1],
-      className: "min-w-32 flex-1 sm:flex-none",
-      options: options
-        .slice(1)
-        .map(([value, title]) => ({ label: title, value })),
-    };
-  }
-  const filters = [
-    {
-      ...field(
-        "employee",
-        view === "due" ? "Original salesperson" : "Collector",
-        [
-          ["", "All"],
-          ...collectors.map(
-            (row) => [row.id, row.fullName] as [string, string],
-          ),
-        ],
-      ),
-      searchable: true,
-    },
-    ...(view === "due"
-      ? [
-          field("period", "Due", [
-            ["", "All collectible"],
-            ["today", "Due today"],
-            ["overdue", "Overdue"],
-            ["upcoming", "Upcoming"],
-            ["suspended", "Collections Suspended"],
-          ]),
-        ]
-      : []),
-    ...(hasPaymentFilters
-      ? [
-          field("period", "Date", [
-            ["", "Any date"],
-            ["today", "Today"],
-          ]),
-          field(
-            "method",
-            "Method",
-            [
-              ["", "All methods"],
-              ["CASH", "Cash"],
-              ["BANK_TRANSFER", "Bank transfer"],
-            ],
-            true,
-          ),
-          field(
-            "kind",
-            "Type",
-            [
-              ["", "All entries"],
-              ["INDIVIDUAL", "Individual"],
-              ["BATCH", "Batch"],
-            ],
-            true,
-          ),
-          ...(view === "payments"
-            ? [
-                field(
-                  "status",
-                  "Status",
-                  [
-                    ["", "All statuses"],
-                    ["POSTED", "Posted"],
-                    ["VOIDED", "Voided"],
-                  ],
-                  true,
-                ),
-              ]
-            : []),
-        ]
-      : []),
-  ];
   return (
-    <div role="group" aria-label="Collections toolbar">
-      <DataTableToolbar
-        standalone
-        fullWidthMobileSearch
-        searchPlaceholder="Bill, customer or reference"
-        filters={filters}
-        actions={actions}
-        clearFilterKeys={["sort", "direction"]}
-        dateRangeFilter={
-          hasPaymentFilters
-            ? {
-                label: "Collection date range",
-                startName: "from",
-                endName: "to",
-              }
-            : undefined
-        }
-      />
-    </div>
+    <CollectionsToolbar view={view} collectors={collectors} actions={actions} />
   );
 }

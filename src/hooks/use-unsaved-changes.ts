@@ -64,6 +64,8 @@ export function useFormDirtyState<T extends ComparableValue>(
 
 type UseUnsavedChangesOptions = {
   onDiscard?: () => void | Promise<void>;
+  discardLabel?: string;
+  continueLabel?: string;
 };
 
 export function useUnsavedChanges(
@@ -74,7 +76,17 @@ export function useUnsavedChanges(
   const { registerGuard } = useUnsavedChangesGuard();
 
   useEffect(
-    () => registerGuard(guardId.current, isDirty, options.onDiscard),
-    [isDirty, options.onDiscard, registerGuard],
+    () =>
+      registerGuard(guardId.current, isDirty, options.onDiscard, {
+        discardLabel: options.discardLabel,
+        continueLabel: options.continueLabel,
+      }),
+    [
+      isDirty,
+      options.continueLabel,
+      options.discardLabel,
+      options.onDiscard,
+      registerGuard,
+    ],
   );
 }

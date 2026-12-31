@@ -2,7 +2,7 @@
 import { prisma } from "@/lib/prisma";
 import { collectionDate, collectionDay, collectionDayMs } from "./collection-money";
 import { collectionSearch } from "./collections";
-import { directoryWindow } from "./directory-pagination";
+import { directoryPageSize, directoryWindow } from "./directory-pagination";
 
 type DueRow = { id: string; bill: string; customer: string; suspended: boolean; outstanding: Prisma.Decimal; overdue: Prisma.Decimal;
   dueToday: Prisma.Decimal; upcoming: Prisma.Decimal; nextDue: Date; regular: Prisma.Decimal };
@@ -88,6 +88,33 @@ export async function customerFinancialSummaries(customerIds: string[]) {
 
 type PageInput = Parameters<typeof directoryWindow>[0];
 
+async function pagedDirectoryQuery<T>(
+  params: PageInput,
+  countRows: () => Promise<number | bigint>,
+  fetchRows: (window: Pick<ReturnType<typeof directoryWindow>, "skip" | "take">) => Promise<T[]>,
+) {
+  const pageSize = directoryPageSize(params.size);
+  const rawPage = typeof params.page === "string" && /^\d+$/.test(params.page)
+    ? Number(params.page)
+    : 1;
+  const requestedPage = Math.max(1, rawPage);
+  if (!Number.isSafeInteger(rawPage) || requestedPage > Math.floor(Number.MAX_SAFE_INTEGER / pageSize)) {
+    const totalRows = Number(await countRows());
+    const window = directoryWindow(params, totalRows);
+    return { rows: await fetchRows(window), window };
+  }
+
+  const requestedWindow = {
+    skip: (requestedPage - 1) * pageSize,
+    take: pageSize,
+  };
+  const [count, requestedRows] = await Promise.all([countRows(), fetchRows(requestedWindow)]);
+  const window = directoryWindow(params, Number(count));
+  if (window.totalRows === 0) return { rows: [], window };
+  if (window.page === requestedPage) return { rows: requestedRows, window };
+  return { rows: await fetchRows(window), window };
+}
+
 export async function collectionDue(query: string, employee: string, period: string, params: PageInput) {
   const filter = period === "overdue" ? Prisma.sql`AND e.overdue>0` :
     period === "today" ? Prisma.sql`AND e."dueToday">0` : period === "upcoming" ? Prisma.sql`AND e.upcoming>0` : Prisma.empty;
@@ -104,12 +131,16 @@ export async function collectionDue(query: string, employee: string, period: str
         OR cs."fullName" ILIKE ${pattern} OR cs.nic ILIKE ${pattern} OR cs.mobile ILIKE ${pattern}
         OR cs."additionalMobile" ILIKE ${pattern} OR cs.address ILIKE ${pattern})` : Prisma.empty}
       ${filter}`;
-  const [total] = await prisma.$queryRaw<{ count: bigint }[]>`${eligible} SELECT count(*) AS count ${where}`;
-  const window = directoryWindow(params, Number(total.count));
-  const rows = await prisma.$queryRaw<DueRow[]>`
-    ${eligible} SELECT e.*, c."fullName" AS customer ${where}
-    ORDER BY e."nextDue", e.bill, e.id LIMIT ${window.take} OFFSET ${window.skip}`;
-  return { rows, window };
+  return pagedDirectoryQuery(
+    params,
+    async () => {
+      const [total] = await prisma.$queryRaw<{ count: bigint }[]>`${eligible} SELECT count(*) AS count ${where}`;
+      return total.count;
+    },
+    window => prisma.$queryRaw<DueRow[]>`
+      ${eligible} SELECT e.*, c."fullName" AS customer ${where}
+      ORDER BY e."nextDue", e.bill, e.id LIMIT ${window.take} OFFSET ${window.skip}`,
+  );
 }
 
 const historyFields = {
@@ -136,9 +167,9 @@ export async function paymentHistory(filters: { query: string; employee: string;
   const order: Prisma.PaymentOrderByWithRelationInput = filters.sort === "amount" ? { amount: filters.direction } :
     filters.sort === "bill" ? { sale: { billNumber: filters.direction } } : { paymentDate: filters.direction };
   const where: Prisma.PaymentWhereInput = {
-      // This directory represents currently live sales. Archived receipt
-      // evidence remains available through settlement/history views.
-      saleId: { not: null },
+      // The regular directory represents live sales; a collection-group
+      // view also retains linked historical payments without a live Sale row.
+      ...(filters.receipt ? {} : { saleId: { not: null } }),
       AND: [
         ...(filters.query ? [{ OR: [{ id: { contains: filters.query } }, { sale: collectionSearch(filters.query) }] }] : []),
         ...(filters.bill ? [{ saleId: filters.bill }] : []),
@@ -153,11 +184,13 @@ export async function paymentHistory(filters: { query: string; employee: string;
       ...(filters.status === "POSTED" || filters.status === "VOIDED" ? { status: filters.status } : {}),
       ...(filters.kind === "INDIVIDUAL" || filters.kind === "BATCH" ? { collectionBatch: { kind: filters.kind } } : {}),
   };
-  const window = directoryWindow(params, await prisma.payment.count({ where }));
-  const rows = await prisma.payment.findMany({
-    where, select: historyFields, orderBy: [order, { id: "asc" }], skip: window.skip, take: window.take,
-  });
-  return { rows, window };
+  return pagedDirectoryQuery(
+    params,
+    () => prisma.payment.count({ where }),
+    window => prisma.payment.findMany({
+      where, select: historyFields, orderBy: [order, { id: "asc" }], skip: window.skip, take: window.take,
+    }),
+  );
 }
 
 export async function batchHistory(query: string, employee: string, params: PageInput) {
@@ -168,13 +201,15 @@ export async function batchHistory(query: string, employee: string, params: Page
       ],
       ...(employee ? { payments: { some: { collectedById: employee } } } : {}),
   };
-  const window = directoryWindow(params, await prisma.collectionBatch.count({ where }));
-  const rows = await prisma.collectionBatch.findMany({
-    where, orderBy: [{ collectionDate: "desc" }, { id: "asc" }], skip: window.skip, take: window.take,
-    select: {
-      id: true, collectionDate: true, createdAt: true, kind: true, enteredBy: { select: { username: true } },
-      payments: { select: { amount: true, method: true, status: true, collectedBy: { select: { fullName: true } } } },
-    },
-  });
-  return { rows, window };
+  return pagedDirectoryQuery(
+    params,
+    () => prisma.collectionBatch.count({ where }),
+    window => prisma.collectionBatch.findMany({
+      where, orderBy: [{ collectionDate: "desc" }, { id: "asc" }], skip: window.skip, take: window.take,
+      select: {
+        id: true, collectionDate: true, createdAt: true, kind: true, enteredBy: { select: { username: true } },
+        payments: { select: { amount: true, method: true, status: true, collectedBy: { select: { fullName: true } } } },
+      },
+    }),
+  );
 }

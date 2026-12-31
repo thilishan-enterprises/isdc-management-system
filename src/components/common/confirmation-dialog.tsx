@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 type ConfirmationDialogProps = {
   open: boolean;
   title: string;
-  description: string;
+  description?: string;
   confirmLabel: string;
   cancelLabel?: string;
   pending?: boolean;
@@ -20,6 +20,7 @@ type ConfirmationDialogProps = {
   compact?: boolean;
   dismissible?: boolean;
   hideCancel?: boolean;
+  confirmClassName?: string;
   tone?: "destructive" | "neutral";
   onConfirm: () => void;
   onCancel: () => void;
@@ -40,6 +41,7 @@ export function ConfirmationDialog({
   compact = false,
   dismissible = true,
   hideCancel = false,
+  confirmClassName,
   tone = "destructive",
   onConfirm,
   onCancel,
@@ -90,9 +92,11 @@ export function ConfirmationDialog({
             </div>
 
             <div className={cn(compact ? "min-h-0 space-y-3 overflow-y-auto overscroll-contain p-3 sm:p-4" : "space-y-4 p-5")}>
-              <AlertDialog.Description className="text-xs leading-5 text-muted-foreground">
-                {description}
-              </AlertDialog.Description>
+              {description && (
+                <AlertDialog.Description className="text-xs leading-5 text-muted-foreground">
+                  {description}
+                </AlertDialog.Description>
+              )}
               {children}
             </div>
 
@@ -112,6 +116,7 @@ export function ConfirmationDialog({
                 type="button"
                 variant={tone === "neutral" ? "default" : "destructive"}
                 size={compact ? "default" : "lg"}
+                className={confirmClassName}
                 onClick={onConfirm}
                 disabled={pending || confirmDisabled}
               >

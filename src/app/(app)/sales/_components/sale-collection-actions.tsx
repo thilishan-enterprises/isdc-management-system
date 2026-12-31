@@ -125,9 +125,9 @@ export function SaleCollectionActions({ saleId, onChanged }: { saleId: string; o
     </details>}
     {action && <ConfirmationDialog compact open title={discard ? "Discard this review?" : labels[action]}
       description={discard ? "The reason and explanation entered for this operation will be cleared." :
-        action === "SUSPEND" ? "New collections will be blocked temporarily. The debt and installment schedule stay unchanged." :
+        action === "SUSPEND" ? "This temporarily pauses new collections. The debt and installment schedule remain unchanged, and an authorized user can resume collections later." :
         action === "RESUME" ? "This bill will be available for normal collections again if it remains eligible." :
-        "This permanently closes the sale to normal collections. It does not record a payment."}
+        "This permanently closes the sale to normal collections and records the outstanding amount as written off. The current workflow has no supported reversal. This does not record a payment."}
       confirmLabel={discard ? "Discard review" : frozen ? "Retry same operation" : action === "WRITE_OFF" ? "Confirm Write Off" : labels[action]}
       cancelLabel={discard ? "Keep reviewing" : "Cancel"} pending={pending}
       confirmDisabled={!discard && !frozen && (!sale.manageable || !reason || explanation.trim().length < 5)}
@@ -147,6 +147,7 @@ export function SaleCollectionActions({ saleId, onChanged }: { saleId: string; o
             <p>Original sale {money(sale.total)} · Actual total received {money(sale.advance + sale.posted)}</p>
             <p className="text-base font-semibold">Write off {money(sale.outstanding)}</p>
             <p>Collectible after write-off {money(0)} · Written Off</p>
+            <p className="mt-2 rounded-md border border-destructive/20 bg-destructive/5 p-2 font-medium text-destructive">Write-off cannot currently be reversed.</p>
           </>}
         </div>
         <FormField label="Reason" htmlFor={`${id}-reason`} required>
