@@ -70,7 +70,7 @@ test("imports optional inventory, sells it and initializes physical stock", asyn
   await expect(page.getByRole("dialog", { name: "Check Customer Records" })).toBeVisible();
   const create = page.getByRole("radio", { name: /This is a genuinely new customer/ });
   if (await create.isVisible()) await create.check();
-  await page.getByRole("button", { name: "Confirm & Continue" }).click();
+  await page.getByRole("button", { name: /Use (new )?customer and continue/ }).click();
   await page.locator("#draftProductId").click();
   await page.getByRole("option", { name: "Browser Deferred Rice Cooker", exact: true }).click();
   await expect(page.getByText("Stock not recorded", { exact: true })).toBeVisible();

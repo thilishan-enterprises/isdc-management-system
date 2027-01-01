@@ -3,9 +3,9 @@ import { changeCost, averageCost, isBelowAverage, purchaseCost } from "@/lib/inv
 import { Prisma } from "@/generated/prisma/client";
 import { parseProductCommission } from "@/lib/employee-commission-money";
 import { inventoryBuyingPrice, inventoryName, inventoryQuantity, inventoryPrice, inventoryDate, InventoryError, rejectInventory, stockItems, stockProductSelect } from "@/lib/product-inventory";
+import { productHeaders, receiptHeaders } from "@/lib/product-import-headers";
 
-export const productHeaders = ["Product Name", "Brand", "Category", "Buying Price", "Selling Price", "Opening Stock", "Low Stock Threshold", "Sales Commission per Unit"];
-export const receiptHeaders = ["Product Name", "Brand", "Received Quantity", "Buying Price per Unit", "New Selling Price", "Reference or Notes"];
+export { productHeaders, receiptHeaders } from "@/lib/product-import-headers";
 export type InventoryImportKind = "PRODUCT_IMPORT" | "STOCK_IMPORT";
 export type InventoryImportRow = { row: number; values: string[]; formula: boolean };
 export type InventoryImport = { kind: InventoryImportKind; filename: string; day: string; rows: InventoryImportRow[] };
@@ -75,9 +75,21 @@ export async function reviewInventoryImport(tx: Tx, input: InventoryImport) {
   });
   const valid = parsed.filter((row): row is ParsedRow => !("error" in row));
   const distinct = (values: string[]) => [...new Set(values.filter(Boolean).map(key))].sort();
-  const products = await lookup(tx, "Product", distinct(valid.map(row => row.name)));
-  const brands = await lookup(tx, "Brand", distinct(valid.map(row => row.brand)));
-  const categories = await lookup(tx, "ProductCategory", distinct(valid.map(row => row.category ?? "")));
+  const productLookup = lookup(tx, "Product", distinct(valid.map(row => row.name)));
+  let products: Awaited<typeof productLookup>;
+  let brands: Awaited<typeof productLookup>;
+  let categories: Awaited<typeof productLookup>;
+  if (input.kind === "PRODUCT_IMPORT") {
+    [products, brands, categories] = await Promise.all([
+      productLookup,
+      lookup(tx, "Brand", distinct(valid.map(row => row.brand))),
+      lookup(tx, "ProductCategory", distinct(valid.map(row => row.category ?? ""))),
+    ]);
+  } else {
+    products = await productLookup;
+    brands = new Map();
+    categories = new Map();
+  }
   const receipts = input.kind === "STOCK_IMPORT" ? await tx.product.findMany({
     where: { id: { in: [...products.values()].flat().map(row => row.id) } }, select: stockProductSelect,
   }) : [];

@@ -68,14 +68,14 @@ const timestamp = new Intl.DateTimeFormat("en-LK", {
   timeStyle: "short",
 });
 const money = (value: { toString(): string } | number | null) =>
-  value === null ? "â€”" : `LKR ${currency.format(Number(value))}`;
+  value === null ? "—" : `LKR ${currency.format(Number(value))}`;
 const text = (params: Params, key: string) =>
   typeof params[key] === "string" ? params[key].slice(0, 100).trim() : "";
 
 export function CollectionsLoading() {
   return (
     <div role="status" className="space-y-3">
-      <span className="sr-only">Loading collectionsâ€¦</span>
+      <span className="sr-only">Loading collections…</span>
       <Skeleton className="h-10" />
       <Skeleton className="h-48" />
     </div>
@@ -353,9 +353,9 @@ async function PaymentDetail({
           <div className="flex flex-wrap items-center gap-2 border-t p-3">
             <span className="text-xs text-muted-foreground">
               Classification: {payment.collectionExpenseType ?? "Unclassified"}{" "}
-              Â· Vehicle:{" "}
+              · Vehicle:{" "}
               {payment.collectionExpenseVehicle
-                ? `${payment.collectionExpenseVehicle.name} Â· ${payment.collectionExpenseVehicle.registrationNumber}`
+                ? `${payment.collectionExpenseVehicle.name} · ${payment.collectionExpenseVehicle.registrationNumber}`
                 : "Not attributed"}
             </span>
             <ExpenseAttributionDialog
@@ -368,7 +368,7 @@ async function PaymentDetail({
               vehicleId={payment.collectionExpenseVehicleId}
               vehicleLabel={
                 payment.collectionExpenseVehicle
-                  ? `${payment.collectionExpenseVehicle.name} Â· ${payment.collectionExpenseVehicle.registrationNumber}`
+                  ? `${payment.collectionExpenseVehicle.name} · ${payment.collectionExpenseVehicle.registrationNumber}`
                   : null
               }
               version={payment.expenseAttributionVersion}
@@ -639,7 +639,7 @@ async function CollectionGroup({ id, back }: { id: string; back?: string }) {
         group.kind === "INDIVIDUAL" ? "Collection details" : "Batch details"
       }
       description={
-        (group.kind === null ? "Historical group Â· " : "") + "Reference " + id
+        (group.kind === null ? "Historical group · " : "") + "Reference " + id
       }
       actions={
         <HeaderBackLink
@@ -691,9 +691,9 @@ async function CollectionGroup({ id, back }: { id: string; back?: string }) {
         <div className="flex flex-wrap items-center gap-2 border-t p-3">
           <span className="text-xs text-muted-foreground">
             Shared expense classification:{" "}
-            {group.sharedExpenseType ?? "Unclassified"} Â· Vehicle:{" "}
+            {group.sharedExpenseType ?? "Unclassified"} · Vehicle:{" "}
             {group.sharedExpenseVehicle
-              ? `${group.sharedExpenseVehicle.name} Â· ${group.sharedExpenseVehicle.registrationNumber}`
+              ? `${group.sharedExpenseVehicle.name} · ${group.sharedExpenseVehicle.registrationNumber}`
               : "Not attributed"}
           </span>
           <ExpenseAttributionDialog
@@ -706,7 +706,7 @@ async function CollectionGroup({ id, back }: { id: string; back?: string }) {
             vehicleId={group.sharedExpenseVehicleId}
             vehicleLabel={
               group.sharedExpenseVehicle
-                ? `${group.sharedExpenseVehicle.name} Â· ${group.sharedExpenseVehicle.registrationNumber}`
+                ? `${group.sharedExpenseVehicle.name} · ${group.sharedExpenseVehicle.registrationNumber}`
                 : null
             }
             version={group.expenseAttributionVersion}
@@ -889,7 +889,7 @@ async function CollectionsContent({
             href="/collections?view=due&period=suspended"
             className="inline-flex text-xs text-amber-800 underline dark:text-amber-300"
           >
-            Suspended outstanding debt Â· {money(values.suspended)}
+            Suspended outstanding debt · {money(values.suspended)}
           </Link>
         )}
         <DataTable
@@ -1070,7 +1070,7 @@ async function CollectionsContent({
               ),
               collector: (
                 <span className="block max-w-52 whitespace-normal wrap-anywhere">
-                  {people.join(", ") || "â€”"}
+                  {people.join(", ") || "—"}
                 </span>
               ),
               count: (

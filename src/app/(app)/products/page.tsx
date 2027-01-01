@@ -2,7 +2,6 @@ import { DirectoryContent } from "@/components/layout/page-workspace";
 import { Suspense } from "react";
 import Link from "next/link";
 import {
-  ArrowDownToLine,
   Boxes,
   CircleAlert,
   Package,
@@ -33,7 +32,6 @@ import {
   inventoryMoney,
   InventoryState,
   InventoryTable,
-  inventoryFilter,
 } from "./inventory-table";
 import { InventoryAdvancedFilters, InventoryMenu } from "./inventory-controls";
 
@@ -45,7 +43,7 @@ export default function ProductsPage({
   return (
     <Suspense
       fallback={
-        <div role="status" aria-label="Loading products" className="space-y-3">
+        <div role="status" aria-label="Loading products" aria-busy="true" className="space-y-3">
           <Skeleton className="h-12" />
           <Skeleton className="h-20" />
           <Skeleton className="h-64" />
@@ -65,7 +63,7 @@ async function ProductsContent({
   const params = await searchParams;
   const [{ products, window }, stats] = await Promise.all([
     inventoryDirectoryPage(params),
-    inventoryStats(),
+    inventoryStats(params),
   ]);
   const filterValues = Object.fromEntries(
     Object.entries(params).flatMap(([name, value]) =>
@@ -78,6 +76,7 @@ async function ProductsContent({
     inventoryParam(params, "buying"),
   );
   const returnTo = inventoryHref("/products", params, {});
+  const encodedReturnTo = encodeURIComponent(returnTo);
   const rows = products.map((product) => {
     const items = stockItems(product);
     const matching = matchingStock(product, params);
@@ -116,7 +115,8 @@ async function ProductsContent({
               render={
                 <Button
                   size="xs"
-                  variant="outline"
+                  variant="ghost"
+                  className="h-auto px-1 py-0.5 text-blue-800 underline underline-offset-2 hover:bg-blue-500/5 hover:text-blue-900 dark:text-blue-300 dark:hover:text-blue-200"
                   aria-label={`Inspect brands for ${product.name}`}
                 >
                   {filterVariants ? `${matching.length} of ` : ""}
@@ -126,54 +126,25 @@ async function ProductsContent({
             />
             <PopoverContent
               align="start"
-              className="w-80 max-w-[calc(100vw-2rem)]"
+              className="w-[28rem] max-w-[calc(100vw-2rem)]"
             >
               <PopoverTitle>{product.name}</PopoverTitle>
-              <div className="max-h-60 overflow-auto">
-                <table className="w-full text-left">
-                  <thead>
-                    <tr>
-                      <th>Brand</th>
-                      <th>Buying</th>
-                      <th>Selling</th>
-                      <th>Commission</th>
-                      <th>Available</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(filterVariants ? matching : items).map((item) => (
-                      <tr key={item.id ?? product.id} className="border-t">
-                        <td>
-                          {item.brandName}
-                          {!item.active && (
-                            <span className="block text-muted-foreground">
-                              Inactive
-                            </span>
-                          )}
-                        </td>
-                        <td className="tabular-nums">
-                          {item.buyingPrice
-                            ? inventoryMoney(item.buyingPrice)
-                            : item.buyingReference
-                              ? inventoryMoney(item.buyingReference) +
-                                " (reference)"
-                              : "Not recorded"}
-                        </td>
-                        <td className="tabular-nums">
-                          {inventoryMoney(item.price)}
-                        </td>
-                        <td className="tabular-nums">{item.salesCommission === null ? "Not configured" : inventoryMoney(item.salesCommission)}</td>
-                        <td className="tabular-nums">
-                          {!item.stockInitialized
-                            ? "Not recorded"
-                            : item.active
-                              ? item.stock
-                              : "—"}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+              <div className="max-h-80 space-y-2 overflow-y-auto overflow-x-hidden">
+                {(filterVariants ? matching : items).map((item) => (
+                  <section key={item.id ?? product.id} className="rounded-lg border bg-card p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="wrap-anywhere text-sm font-semibold">{item.brandName}</h3>
+                      <InventoryState tone={item.active ? "good" : "neutral"}>{item.active ? "Active" : "Inactive"}</InventoryState>
+                    </div>
+                    <dl className="mt-2 grid min-w-0 gap-x-3 gap-y-2 text-xs sm:grid-cols-2">
+                      <div className="min-w-0"><dt className="text-muted-foreground">Buying</dt><dd className="wrap-anywhere font-medium tabular-nums">{item.buyingPrice ? inventoryMoney(item.buyingPrice) : item.buyingReference ? inventoryMoney(item.buyingReference) + " (reference)" : "Not recorded"}</dd></div>
+                      <div className="min-w-0"><dt className="text-muted-foreground">Selling</dt><dd className="wrap-anywhere font-medium tabular-nums">{inventoryMoney(item.price)}</dd></div>
+                      <div className="min-w-0"><dt className="text-muted-foreground">Commission / unit</dt><dd className="wrap-anywhere font-medium tabular-nums">{item.salesCommission === null ? "Not configured" : inventoryMoney(item.salesCommission)}</dd></div>
+                      <div className="min-w-0"><dt className="text-muted-foreground">Available stock</dt><dd className="wrap-anywhere font-medium tabular-nums">{!item.stockInitialized ? "Not recorded" : item.active ? item.stock.toLocaleString("en-LK") : "Unavailable while inactive"}</dd></div>
+                      <div className="min-w-0"><dt className="text-muted-foreground">Low-stock threshold</dt><dd className="font-medium tabular-nums">{item.threshold.toLocaleString("en-LK")}</dd></div>
+                    </dl>
+                  </section>
+                ))}
               </div>
             </PopoverContent>
           </Popover>
@@ -232,30 +203,19 @@ async function ProductsContent({
       },
     };
   });
-  const filters = [
-    inventoryFilter("status", "Product status", [
-      ["active", "Active"],
-      ["inactive", "Inactive"],
-    ]),
-    inventoryFilter("stock", "Stock status", [
-      ["unknown", "Stock not initialized"],
-      ["recorded", "Recorded stock"],
-      ["in", "In stock"],
-      ["low", "Low stock"],
-      ["out", "Out of stock"],
-    ]),
-  ];
   return (
     <DirectoryContent>
       <InventoryStatistics
-        filters={filters}
         trailing={
           <InventoryMenu
             label="Import"
             links={[
-              { href: "/products/import", label: "Import products" },
               {
-                href: "/products/import?kind=stock",
+                href: `/products/import?returnTo=${encodedReturnTo}`,
+                label: "Import products",
+              },
+              {
+                href: `/products/import?kind=stock&returnTo=${encodedReturnTo}`,
                 label: "Import stock receipts",
               },
             ]}
@@ -270,6 +230,27 @@ async function ProductsContent({
               fields={[
                 { name: "brand", label: "Brand", type: "brand" },
                 { name: "category", label: "Category", type: "category" },
+                {
+                  name: "status",
+                  label: "Product Status",
+                  options: [
+                    { value: "", label: "Any status" },
+                    { value: "active", label: "Active" },
+                    { value: "inactive", label: "Inactive" },
+                  ],
+                },
+                {
+                  name: "stock",
+                  label: "Stock Status",
+                  options: [
+                    { value: "", label: "Any stock status" },
+                    { value: "unknown", label: "Stock not initialized" },
+                    { value: "recorded", label: "Recorded stock" },
+                    { value: "in", label: "In stock" },
+                    { value: "low", label: "Low stock" },
+                    { value: "out", label: "Out of stock" },
+                  ],
+                },
                 {
                   name: "shape",
                   label: "Product Structure",
@@ -293,7 +274,7 @@ async function ProductsContent({
             />
             <Link
               href="/products/new"
-              className={buttonVariants({ size: "sm" })}
+              className={buttonVariants({ size: "lg" })}
             >
               <Plus aria-hidden="true" />
               Add Product
@@ -388,13 +369,6 @@ async function ProductsContent({
           );
         })}
       </InventoryStatistics>
-      {stats.inactive > BigInt(0) && (
-        <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <ArrowDownToLine className="size-3.5" aria-hidden="true" />
-          {stats.inactive.toLocaleString()} physical units unavailable or held
-          at a legacy branded parent.
-        </p>
-      )}
       <InventoryTable
         window={window}
         fillHeight

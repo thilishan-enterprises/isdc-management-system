@@ -295,10 +295,35 @@ export async function registerInventoryProduct(tx: Tx, commandId: string, actor:
     new Set(input.variants.map(row => row.brandId)).size !== input.variants.length) rejectInventory("Enter distinct brands or a single unbranded item.");
   await validateCategory(tx, input.categoryId);
   const first = input.variants[0];
+  const terms = input.variants.map(openingTerms);
+  const brandIds = [...new Set(input.variants.flatMap(row => row.brandId ? [row.brandId] : []))].sort();
+  const brands = brandIds.length ? await tx.$queryRaw<{ id: string; name: string }[]>`
+    SELECT id, name FROM "Brand" WHERE id IN (${Prisma.join(brandIds)}) AND "isActive" ORDER BY id FOR SHARE
+  ` : [];
+  const brandById = new Map(brands.map(brand => [brand.id, brand]));
+  if (brandById.size !== brandIds.length) rejectInventory("Select an active brand.");
   const product = await tx.product.create({ data: { name, categoryId: input.categoryId || null, price: inventoryPrice(first.price),
     stockInitialized: Boolean(first.brandId || first.quantity?.trim()) } });
+  const variants: Prisma.ProductBrandCreateManyInput[] = [];
+  const prices: Prisma.ProductPriceChangeCreateManyInput[] = [];
+  const movements: Prisma.InventoryMovementCreateManyInput[] = [];
+  const day = inventoryDate(collectionDay());
   let units = 0;
-  for (const [variantIndex, value] of input.variants.entries()) units += await addInventoryVariant(tx, commandId, actor, product, value, `p${index}v${variantIndex}`);
+  for (const [variantIndex, value] of input.variants.entries()) {
+    const variantTerms = terms[variantIndex];
+    const brand = value.brandId ? brandById.get(value.brandId) ?? rejectInventory("Select an active brand.") : null;
+    const variant = brand ? { id: randomUUID(), brand } : null;
+    if (variant) variants.push({ id: variant.id, productId: product.id, brandId: variant.brand.id, ...variantTerms.data });
+    else await tx.product.update({ where: { id: product.id }, data: variantTerms.data });
+    prices.push(...openingPrices(product.id, variant?.id ?? null, commandId, variantTerms.data));
+    if (variantTerms.data.stockQuantity) {
+      movements.push(openingMovement(product, variant, commandId, actor, `p${index}v${variantIndex}`, variantTerms, day));
+    }
+    units += variantTerms.data.stockQuantity;
+  }
+  if (variants.length) await tx.productBrand.createMany({ data: variants });
+  if (prices.length) await tx.productPriceChange.createMany({ data: prices });
+  if (movements.length) await tx.inventoryMovement.createMany({ data: movements });
   return { productId: product.id, units, variants: input.variants.filter(row => row.brandId).length,
     deferred: input.variants.filter(row => !row.quantity?.trim()).length };
 }

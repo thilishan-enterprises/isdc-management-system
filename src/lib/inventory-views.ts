@@ -1,17 +1,18 @@
+import { cache } from "react";
 import { connection } from "next/server";
 import { requireAdmin } from "@/lib/auth-guards";
 import { prisma } from "@/lib/prisma";
 import { stockItems, stockProductSelect } from "@/lib/product-inventory";
 import { Prisma } from "@/generated/prisma/client";
-import { directoryWindow } from "./directory-pagination";
+import { directoryReadPage } from "./directory-pagination";
 
 export type InventoryParams = Record<string, string | string[] | undefined>;
 export const inventoryParam = (params: InventoryParams, name: string) =>
   typeof params[name] === "string" ? params[name].trim().slice(0, 150) : "";
-export async function inventoryAccess() {
+export const inventoryAccess = cache(async () => {
   await connection();
   return requireAdmin();
-}
+});
 export const pageLength = 20;
 export function inventoryDirectoryReturn(params: InventoryParams) {
   const href = params.returnTo;
@@ -31,6 +32,7 @@ export function inventoryStatus(stock: number, threshold: number, initialized = 
 }
 function directoryWhere(params: InventoryParams): Prisma.ProductWhereInput {
   const q = inventoryParam(params, "q"), brand = inventoryParam(params, "brand"), category = inventoryParam(params, "category");
+  const brandExact = inventoryParam(params, "brandExact") === "1", categoryExact = inventoryParam(params, "categoryExact") === "1";
   const stock = inventoryParam(params, "stock"), shape = inventoryParam(params, "shape"), status = inventoryParam(params, "status");
   const name = { contains: q, mode: "insensitive" } as const;
   const active = stock ? { isActive: true } : {};
@@ -42,10 +44,10 @@ function directoryWhere(params: InventoryParams): Prisma.ProductWhereInput {
   const variantQuantity = stock === "out" ? { equals: 0 } : stock === "low" ? { gt: 0, lte: prisma.productBrand.fields.lowStockThreshold }
     : stock === "in" ? { gt: prisma.productBrand.fields.lowStockThreshold } : {};
   const variant: Prisma.ProductBrandWhereInput = { ...active, ...initialized, ...buying, stockQuantity: variantQuantity,
-    brand: { ...active, ...(brand ? { name: { contains: brand, mode: "insensitive" } } : {}) } };
+    brand: { ...active, ...(brand ? { name: brandExact ? { equals: brand, mode: "insensitive" } : { contains: brand, mode: "insensitive" } } : {}) } };
   return { AND: [
     ...(q ? [{ OR: [{ id: q }, { name }, { category: { name } }, { productBrands: { some: { brand: { name } } } }] }] : []),
-    ...(category ? [{ category: { name: { contains: category, mode: "insensitive" as const } } }] : []),
+    ...(category ? [{ category: { name: categoryExact ? { equals: category, mode: "insensitive" as const } : { contains: category, mode: "insensitive" as const } } }] : []),
     ...(status === "active" || status === "inactive" ? [{ isActive: status === "active" }] : []),
     ...(shape === "branded" ? [{ productBrands: { some: {} } }] : shape === "unbranded" ? [{ productBrands: { none: {} } }] : []),
     ...(brand || stock || Object.keys(buying).length ? [{
@@ -67,35 +69,56 @@ export async function inventoryDirectory(params: InventoryParams, max = pageLeng
     orderBy, skip: offset, take: max });
 }
 export async function inventoryDirectoryPage(params: InventoryParams) {
-  const window = directoryWindow(params, await prisma.product.count({ where: directoryWhere(params) }));
-  return { window, products: await inventoryDirectory(params, window.take, window.skip) };
+  const where = directoryWhere(params);
+  const { window, rows: products } = await directoryReadPage(
+    params,
+    prisma.product.count({ where }),
+    (skip, take) => inventoryDirectory(params, take, skip),
+  );
+  return { window, products };
 }
-export async function inventoryStats() {
+export async function inventoryStats(params: InventoryParams = {}) {
+  const brand = inventoryParam(params, "brand");
+  const category = inventoryParam(params, "category");
+  const brandExact = inventoryParam(params, "brandExact") === "1", categoryExact = inventoryParam(params, "categoryExact") === "1";
   const [metrics] = await prisma.$queryRaw<{ products: bigint; available: bigint; low: bigint; out: bigint; inactive: bigint; uninitialized: bigint; recorded: bigint }[]>`
-    WITH balances AS (
-      SELECT p."stockQuantity" quantity,p."lowStockThreshold" threshold,p."isActive" active,p."stockInitialized" initialized
-      FROM "Product" p WHERE NOT EXISTS(SELECT 1 FROM "ProductBrand" v WHERE v."productId"=p.id)
+    WITH scoped_products AS (
+      SELECT p.id,p."isActive",p."stockQuantity"
+      FROM "Product" p
+      WHERE (${category}='' OR EXISTS (SELECT 1 FROM "ProductCategory" c
+        WHERE c.id=p."categoryId" AND c.name ${categoryExact ? Prisma.sql`=` : Prisma.sql`ILIKE`} ${categoryExact ? category : `%${category}%`}))
+        AND (${brand}='' OR EXISTS (SELECT 1 FROM "ProductBrand" v JOIN "Brand" b ON b.id=v."brandId"
+          WHERE v."productId"=p.id AND b.name ${brandExact ? Prisma.sql`=` : Prisma.sql`ILIKE`} ${brandExact ? brand : `%${brand}%`}))
+    ), balances AS (
+      SELECT p.id AS product_id,p."stockQuantity" quantity,p."lowStockThreshold" threshold,
+        p."isActive" active,p."stockInitialized" initialized
+      FROM "Product" p JOIN scoped_products s ON s.id=p.id
+      WHERE ${brand}='' AND NOT EXISTS(SELECT 1 FROM "ProductBrand" v WHERE v."productId"=p.id)
       UNION ALL
-      SELECT v."stockQuantity",v."lowStockThreshold",p."isActive" AND v."isActive" AND b."isActive",v."stockInitialized"
-      FROM "ProductBrand" v JOIN "Product" p ON p.id=v."productId" JOIN "Brand" b ON b.id=v."brandId"
+      SELECT p.id AS product_id,v."stockQuantity",v."lowStockThreshold",
+        p."isActive" AND v."isActive" AND b."isActive",v."stockInitialized"
+      FROM "ProductBrand" v JOIN "Product" p ON p.id=v."productId"
+        JOIN "Brand" b ON b.id=v."brandId" JOIN scoped_products s ON s.id=p.id
+      WHERE (${brand}='' OR b.name ${brandExact ? Prisma.sql`=` : Prisma.sql`ILIKE`} ${brandExact ? brand : `%${brand}%`})
     )
-    SELECT (SELECT count(*) FROM "Product" WHERE "isActive") products,
+    SELECT (SELECT count(*) FROM scoped_products WHERE "isActive") products,
       coalesce(sum(quantity) FILTER (WHERE active AND quantity > 0),0) available,
       count(*) FILTER (WHERE active AND quantity > 0 AND quantity <= threshold) low,
       count(*) FILTER (WHERE active AND initialized AND quantity = 0) out,
       count(*) FILTER (WHERE active AND NOT initialized) uninitialized,
       count(*) FILTER (WHERE active AND initialized) recorded,
       coalesce(sum(quantity) FILTER (WHERE NOT active AND quantity > 0),0)
-        + (SELECT coalesce(sum(p."stockQuantity"),0) FROM "Product" p WHERE p."stockQuantity">0
+        + (SELECT coalesce(sum(p."stockQuantity"),0) FROM scoped_products p WHERE ${brand}='' AND p."stockQuantity">0
             AND EXISTS(SELECT 1 FROM "ProductBrand" v WHERE v."productId"=p.id)) inactive
     FROM balances`;
   return metrics;
 }
 export function matchingStock(product: Parameters<typeof stockItems>[0], params: InventoryParams) {
   const brand = inventoryParam(params, "brand").toLowerCase();
+  const brandExact = inventoryParam(params, "brandExact") === "1";
   const stock = inventoryParam(params, "stock");
   const buying = inventoryParam(params, "buying");
-  return stockItems(product).filter(item => (!brand || item.brandName?.toLowerCase().includes(brand)) &&
+  return stockItems(product).filter(item => (!brand || (brandExact ? item.brandName?.toLowerCase() === brand : item.brandName?.toLowerCase().includes(brand))) &&
     (buying !== "unknown" || (!item.buyingPrice && !item.buyingReference)) &&
     (!stock || item.active && (stock === "recorded" ? item.stockInitialized :
       inventoryStatus(item.stock, item.threshold, item.stockInitialized) === ({ in: "In stock", low: "Low stock", out: "Out of stock", unknown: "Not recorded" } as Record<string, string>)[stock])));

@@ -32,6 +32,9 @@ export type DataTableRow = {
   id: string;
   href?: string;
   cells: Record<string, ReactNode>;
+  details?: ReactNode;
+  detailsColumn?: string;
+  detailsLabel?: string;
 };
 
 export type DataTableExportRow = Record<string, string | number | null>;

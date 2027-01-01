@@ -15,7 +15,7 @@ import { ToolbarFilterPopover } from "@/components/common/toolbar-filter-popover
 
 export function InventoryMenu({ label, links, iconOnly }: { label: string; links: { href: string; label: string }[]; iconOnly?: boolean }) {
   return <DropdownMenu>
-    <DropdownMenuTrigger render={<Button type="button" size={iconOnly ? "icon-sm" : "sm"} variant={iconOnly ? "ghost" : "outline"} aria-label={label}>
+    <DropdownMenuTrigger render={<Button type="button" size={iconOnly ? "icon-sm" : "lg"} variant={iconOnly ? "ghost" : "outline"} aria-label={label}>
       {iconOnly ? <Ellipsis aria-hidden="true" /> : <>{label}<ChevronDown className="size-3" aria-hidden="true" /></>}
     </Button>} />
     <DropdownMenuContent align="end" className="w-max min-w-40">
@@ -33,35 +33,39 @@ export function InventoryAdvancedFilters({ action, values, fields, resetHref }: 
   const [seenQuery, setSeenQuery] = useState(currentQuery);
   const [cleared, setCleared] = useState(false);
   const [revision, setRevision] = useState(0);
+  const [open, setOpen] = useState(false);
   if (seenQuery !== currentQuery) {
     setSeenQuery(currentQuery);
     setCleared(false);
   }
   const active = cleared ? 0 : fields.filter(field =>
     values[field.name] && values[field.name] !== field.options?.[0]?.value).length;
-  return <ToolbarFilterPopover active={active}>
-      <form action={action} className="mt-2 space-y-2" onSubmit={event => {
+  return <ToolbarFilterPopover active={active} buttonClassName="h-9" open={open} onOpenChange={setOpen}>
+      <form action={action} className="mt-3 space-y-3" onSubmit={event => {
         event.preventDefault();
         const form = new FormData(event.currentTarget);
         const query = new URLSearchParams(currentQuery);
         query.delete("page");
+        if (String(form.get("brand") ?? "").trim() !== searchParams.get("brand")) query.delete("brandExact");
+        if (String(form.get("category") ?? "").trim() !== searchParams.get("category")) query.delete("categoryExact");
         for (const {name, options} of fields) {
           const value = String(form.get(name) ?? "").trim();
           if (value && value !== options?.[0]?.value) query.set(name,value); else query.delete(name);
         }
+        setOpen(false);
         router.push(query.size ? `${action}?${query}` : action,{scroll:false});
       }}>
         {fields.map(({ name, label, type, options }) => {
           const initial = cleared ? "" : values[name] ?? "";
-          return <label htmlFor={`inventory-filter-${name}`} className="block space-y-1 text-xs font-medium" key={JSON.stringify([name,initial,revision])}>{label}
+          return <label htmlFor={`inventory-filter-${name}`} className="block min-w-0 space-y-1.5 text-xs font-medium" key={JSON.stringify([name,initial,revision])}><span className="block">{label}</span>
             {type === "date" ? <InventoryFilterDate name={name} initial={initial} /> :
               type === "brand" || type === "category" ? <EntityFilter name={name} label={label} kind={type} initial={initial} /> :
               options ? <EnumFilter name={name} options={options} initial={initial} /> :
               <AppInput id={`inventory-filter-${name}`} name={name} type={type || "text"} defaultValue={initial} maxLength={150} />}
           </label>;
         })}
-        <div className="flex items-center justify-between gap-2 pt-1">
-          <Button type="button" variant="ghost" size="sm" onClick={() => {
+        <div className="flex items-center justify-between gap-2 border-t pt-3">
+          <Button type="button" variant="ghost" size="sm" className="text-destructive hover:bg-destructive/10 hover:text-destructive" onClick={() => {
             setCleared(true);
             setRevision(current => current + 1);
             const [path, defaults] = resetHref.split("?");

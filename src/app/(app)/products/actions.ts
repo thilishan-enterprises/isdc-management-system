@@ -4,10 +4,11 @@ import { getActiveSession } from "@/lib/auth-guards";
 import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
 import { Prisma } from "@/generated/prisma/client";
-import { addInventoryVariant, changeInventory, editInventoryItem, editInventoryProduct, initializeInventoryCost, initializeStock, inventoryName, InventoryError,
+import { addInventoryVariant, changeInventory, editInventoryItem, editInventoryProduct, initializeInventoryCost, initializeStock, inventoryName, InventoryError, unusedInventoryVariantIds,
   registerInventoryProduct, registerInventoryProducts, rejectInventory, runInventoryCommand, stockItems, stockProductSelect, type ProductInput, type StockEntry, type VariantInput } from "@/lib/product-inventory";
 import { lockInventoryProducts } from "@/lib/inventory-lock";
 import { reviewInventoryImport, signInventoryPreview, validateInventoryPreview, type InventoryImport } from "@/lib/product-import";
+import { deleteCatalogRecordInTransaction, reviewCatalogDeletionInTransaction, type CatalogDeletionKind } from "@/lib/catalog-deletion";
 
 type StockCommand = { kind: "RECEIPT" | "ADJUSTMENT"; entries: StockEntry[]; day: string; direction?: "IN" | "OUT"; reason?: string; notes?: string; reference?: string };
 type Command = { key: string } & (StockCommand |
@@ -40,23 +41,44 @@ function safeFailure(error: unknown, operation = "inventory command") {
   }
   return { success: false as const, error: "Could not confirm the operation. Review your data or retry the same request." };
 }
-function refreshInventory(productId?: string) {
+function refreshInventory() {
   revalidatePath("/products", "layout");
-  if (productId) revalidatePath("/products/" + productId);
   revalidatePath("/sales/new");
   revalidatePath("/dashboard");
 }
 
-export async function searchInventory(query: string, includeInactive = false) {
-  if (!await adminId() || typeof query !== "string" || query.trim().length < 2 || query.length > 150) return [];
+export async function searchInventoryPage(query: string, includeInactive = false, cursor?: string) {
+  if (!await adminId() || typeof query !== "string" || query.length > 150 ||
+    (cursor !== undefined && (typeof cursor !== "string" || !/^[\w-]{1,150}$/.test(cursor))))
+    return { items: [] as ReturnType<typeof stockItems>[number][], nextCursor: null };
   const term = query.trim();
   const products = await prisma.product.findMany({
-    where: { OR: [{ id: term }, { name: { contains: term, mode: "insensitive" } },
-      { productBrands: { some: { brand: { name: { contains: term, mode: "insensitive" } } } } }] },
-    select: stockProductSelect, take: 24, orderBy: [{ name: "asc" }, { id: "asc" }],
+    where: {
+      ...(!includeInactive ? {
+        isActive: true,
+        OR: [
+          { productBrands: { none: {} } },
+          { productBrands: { some: { isActive: true, brand: { isActive: true } } } },
+        ],
+      } : {}),
+      ...(term ? { AND: [{ OR: [
+        { id: term },
+        { name: { contains: term, mode: "insensitive" as const } },
+        { productBrands: { some: { id: { contains: term }, ...(includeInactive ? {} : { isActive: true, brand: { isActive: true } }) } } },
+        { productBrands: { some: { brand: { name: { contains: term, mode: "insensitive" as const }, ...(includeInactive ? {} : { isActive: true }) }, ...(includeInactive ? {} : { isActive: true }) } } },
+      ] }] } : {}),
+    },
+    select: stockProductSelect,
+    ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+    take: 25,
+    orderBy: [{ name: "asc" }, { id: "asc" }],
   });
-  return products.flatMap(product => [...stockItems(product)] as ReturnType<typeof stockItems>[number][]).filter(item => (includeInactive || item.active) &&
-    [item.productId, item.productName, item.brandName].some(value => value?.toLowerCase().includes(term.toLowerCase()))).slice(0, 24);
+  const page = products.slice(0, 24);
+  const normalized = term.toLocaleLowerCase();
+  const items = page.flatMap(product => [...stockItems(product)]).filter(item =>
+    (includeInactive || item.active) && (!normalized ||
+      [item.productId, item.id, item.productName, item.brandName].some(value => value?.toLocaleLowerCase().includes(normalized))));
+  return { items, nextCursor: products.length > 24 ? page.at(-1)?.id ?? null : null };
 }
 export async function searchProductOptions(type: "brand" | "category", query: string, includeInactive = false) {
   if (!await adminId() || typeof query !== "string" || query.length > 150) return [];
@@ -65,30 +87,46 @@ export async function searchProductOptions(type: "brand" | "category", query: st
   return type === "brand" ? prisma.brand.findMany(args) : type === "category" ? prisma.productCategory.findMany(args) : [];
 }
 
-export async function searchProductsForBrandVariant(brandId: string, query: string) {
+export async function searchProductsForBrandVariant(brandId: string, query: string, cursor?: string) {
   if (!await adminId() || typeof brandId !== "string" || !/^[\w-]{1,150}$/.test(brandId) ||
-    typeof query !== "string" || query.trim().length < 2 || query.length > 150) return [];
-  const brand = await prisma.brand.findFirst({ where: { id: brandId, isActive: true }, select: { id: true } });
-  if (!brand) return [];
-  return prisma.product.findMany({
+    typeof query !== "string" || query.length > 150 || (cursor !== undefined && (typeof cursor !== "string" || !/^[\w-]{1,150}$/.test(cursor))))
+    return { options: [], nextCursor: null };
+  const [brand, products] = await Promise.all([
+    prisma.brand.findFirst({ where: { id: brandId, isActive: true }, select: { id: true } }),
+    prisma.product.findMany({
     where: {
       isActive: true,
-      name: { contains: query.trim(), mode: "insensitive" },
+      ...(query.trim() ? { name: { contains: query.trim(), mode: "insensitive" as const } } : {}),
       AND: [
         { productBrands: { some: { isActive: true, brand: { isActive: true } } } },
         { productBrands: { none: { brandId } } },
       ],
     },
     select: { id: true, name: true },
-    take: 24,
+    ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+    take: 25,
     orderBy: [{ name: "asc" }, { id: "asc" }],
-  });
+    }),
+  ]);
+  if (!brand) return { options: [], nextCursor: null };
+  const hasMore = products.length > 24;
+  const options = products.slice(0, 24).map(({ id, name }) => ({ value: id, label: name }));
+  return { options, nextCursor: hasMore ? options.at(-1)?.value ?? null : null };
 }
 
 export async function readCatalogLifecycle(scope: string, id: string) {
   if (!await adminId() || typeof id !== "string" || !/^[\w-]{1,150}$/.test(id)) return null;
   if (scope === "products") {
-    const product = await prisma.product.findUnique({ where:{id}, include:{ productBrands:{select:{stockQuantity:true}} } });
+    const product = await prisma.product.findUnique({
+      where: { id },
+      select: {
+        name: true,
+        isActive: true,
+        updatedAt: true,
+        stockQuantity: true,
+        productBrands: { select: { stockQuantity: true } },
+      },
+    });
     if (!product) return null;
     return { id, name:product.name, active:product.isActive, version:product.updatedAt.toISOString(),
       physical:product.stockQuantity + product.productBrands.reduce((sum, row) => sum + row.stockQuantity, 0), impact:"" };
@@ -97,6 +135,46 @@ export async function readCatalogLifecycle(scope: string, id: string) {
   const row = scope === "brands" ? await prisma.brand.findUnique(args) : scope === "categories" ? await prisma.productCategory.findUnique(args) : null;
   return row && { id, name:row.name, active:row.isActive, version:row.updatedAt.toISOString(), physical:0,
     impact:scope === "brands" ? "Brand status affects availability for new sales. Stock and historical associations are preserved." : "Existing category assignments and sale availability are preserved." };
+}
+
+export async function readProductForEdit(id: string) {
+  if (!await adminId() || typeof id !== "string" || !/^[\w-]{1,150}$/.test(id)) return null;
+  const [product, eligible] = await Promise.all([
+    prisma.product.findUnique({
+    where: { id },
+    select: {
+      id: true,
+      name: true,
+      updatedAt: true,
+      category: { select: { id: true, name: true } },
+      productBrands: {
+        select: {
+          id: true,
+          brandId: true,
+          updatedAt: true,
+          brand: { select: { id: true, name: true } },
+        },
+      },
+    },
+    }),
+    unusedInventoryVariantIds(prisma, id),
+  ]);
+  if (!product) return null;
+  return {
+    initial: {
+      id: product.id,
+      name: product.name,
+      version: product.updatedAt.toISOString(),
+      category: product.category ?? undefined,
+    },
+    initialVariants: product.productBrands.map((variant) => ({
+      id: variant.id,
+      version: variant.updatedAt.toISOString(),
+      brandId: variant.brandId,
+      brand: variant.brand,
+      canReassign: eligible.has(variant.id),
+    })),
+  };
 }
 
 export async function refreshStockReview(ids: string[]) {
@@ -174,7 +252,7 @@ export async function saveInventory(command: Command) {
         default: return rejectInventory("Unsupported inventory operation.");
       }
     });
-    refreshInventory(saved.result.productId);
+    refreshInventory();
     return { success: true as const, ...saved };
   } catch (error) { return safeFailure(error); }
 }
@@ -233,5 +311,50 @@ export async function confirmProductImport(input: InventoryImport, token: string
     refreshInventory();
     return { success: true as const, ...saved };
   } catch (error) { return safeFailure(error, "workbook confirmation"); }
+}
+
+function validCatalogDeletionKind(value: unknown): value is CatalogDeletionKind {
+  return value === "PRODUCT" || value === "BRAND" || value === "CATEGORY";
+}
+
+export async function reviewCatalogDeletion(rawKind: unknown, rawId: unknown) {
+  const actor = await adminId();
+  if (!actor) return { success: false as const, error: "Administrator access is required." };
+  if (!validCatalogDeletionKind(rawKind) || typeof rawId !== "string" || !rawId.trim() || rawId.length > 150) {
+    return { success: false as const, error: "The catalogue record is invalid." };
+  }
+  try {
+    const review = await reviewCatalogDeletionInTransaction(prisma, rawKind, rawId);
+    if (!review) return { success: false as const, error: "This record no longer exists. Refresh and try again." };
+    return {
+      success: true as const,
+      review: { id: review.id, kind: review.kind, name: review.name, restrictions: review.restrictions },
+    };
+  } catch (error) {
+    return safeFailure(error, "catalogue deletion review");
+  }
+}
+
+export async function deleteCatalogPermanently(rawKind: unknown, rawId: unknown, rawKey: unknown) {
+  const actor = await adminId();
+  if (!actor) return { success: false as const, error: "Administrator access is required." };
+  if (!validCatalogDeletionKind(rawKind) || typeof rawId !== "string" || !rawId.trim() || rawId.length > 150 ||
+      typeof rawKey !== "string" || !/^[\da-f]{8}-[\da-f]{4}-[1-8][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(rawKey)) {
+    return { success: false as const, error: "The catalogue deletion request is invalid." };
+  }
+  try {
+    const saved = await runInventoryCommand(
+      actor,
+      { key: rawKey, kind: rawKind + "_DELETE", reference: rawId },
+      (tx, commandId) => deleteCatalogRecordInTransaction(tx, rawKind, rawId, actor, commandId),
+    );
+    refreshInventory();
+    return { success: true as const, replayed: saved.replayed };
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2003") {
+      return { success: false as const, error: "A protected record was linked while deletion was being processed. Deletion was rolled back. Refresh the review or deactivate the record instead." };
+    }
+    return safeFailure(error, "catalogue deletion");
+  }
 }
 

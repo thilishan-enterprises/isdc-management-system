@@ -13,6 +13,23 @@ export function directoryWindow(params: { page?: unknown; size?: unknown }, tota
   return { page, pageSize, totalRows, skip: (page - 1) * pageSize, take: pageSize };
 }
 
+export async function directoryReadPage<T>(
+  params: { page?: unknown; size?: unknown },
+  count: Promise<number>,
+  read: (skip: number, take: number) => Promise<T[]>,
+) {
+  const requested = directoryWindow(params, Number.MAX_SAFE_INTEGER);
+  const [totalRows, requestedRows] = await Promise.all([
+    count,
+    read(requested.skip, requested.take),
+  ]);
+  const window = directoryWindow(params, totalRows);
+  const rows = requested.skip === window.skip
+    ? requestedRows
+    : await read(window.skip, window.take);
+  return { window, rows };
+}
+
 export function directoryLinks(path: string, params: Record<string, unknown>, pageParam = "page") {
   function href(page: number, size?: number) {
     const query = new URLSearchParams(Object.entries(params).filter((entry): entry is [string, string] => typeof entry[1] === "string"));

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { directoryLinks, directoryPageSize, directoryWindow } from "./directory-pagination";
+import { directoryLinks, directoryPageSize, directoryReadPage, directoryWindow } from "./directory-pagination";
 
 test("directory pagination supports standard sizes and clamps to exact filtered bounds", () => {
   for (const size of [10, 25, 50, 100]) assert.equal(directoryPageSize(String(size)), size);
@@ -24,4 +24,28 @@ test("pagination and resizing keep search, sort and filters", () => {
     assert.equal(url.searchParams.get("page"), page);
     assert.equal(url.searchParams.get("size"), size);
   }
+});
+
+test("directory count and page reads start together and retain exact page clamping", async () => {
+  let countStarted = false;
+  let readStarted = false;
+  let correctedRead: [number, number] | undefined;
+  const result = await directoryReadPage(
+    { page: "8", size: "10" },
+    Promise.resolve().then(() => {
+      countStarted = true;
+      return 15;
+    }),
+    async (skip, take) => {
+      readStarted = true;
+      if (skip === 70) return ["stale-page"];
+      correctedRead = [skip, take];
+      return ["last-page"];
+    },
+  );
+  assert.equal(countStarted, true);
+  assert.equal(readStarted, true);
+  assert.deepEqual(correctedRead, [10, 10]);
+  assert.deepEqual(result.window, { page: 2, pageSize: 10, totalRows: 15, skip: 10, take: 10 });
+  assert.deepEqual(result.rows, ["last-page"]);
 });

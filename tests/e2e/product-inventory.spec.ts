@@ -254,31 +254,31 @@ test("ADMIN manages inventory and posts receipts and Excel imports", async ({ pa
   if (await page.locator("#stock-buying-price").count()) await page.locator("#stock-buying-price").fill("1150");
   await expect(page.getByText("Purchase total: LKR 3,450.00")).toBeVisible();
   await shot(page,info,"12-individual-stock-in");
-  await page.getByRole("button",{name:"Review stock change"}).click();
+  await page.getByRole("button",{name:"Review Stock In"}).click();
   await shot(page,info,"12b-receipt-confirmation");
   await page.getByRole("alertdialog").getByRole("button",{name:"Cancel",exact:true}).click();
   await expect(page.locator("#stock-quantity")).toHaveValue("3");
-  await page.getByRole("button",{name:"Review stock change"}).click();
+  await page.getByRole("button",{name:"Review Stock In"}).click();
   await page.getByRole("alertdialog").getByRole("button",{name:"Post stock"}).click();
   await expect(page.getByRole("alertdialog")).toHaveCount(0);
   const receiptUrl = page.url();
   await page.goto(receiptUrl);
   await page.locator("#stock-quantity").fill("2");
   if (await page.locator("#stock-buying-price").count()) await page.locator("#stock-buying-price").fill("1150");
-  await page.getByRole("button",{name:"Review stock change"}).click();
+  await page.getByRole("button",{name:"Review Stock In"}).click();
   if (process.env.INVENTORY_COST_REVIEW) {
     await page.getByRole("alertdialog").getByRole("button",{name:"Cancel",exact:true}).click();
     await page.locator("#stock-selling-price").fill("1900");
     await expect(page.getByText("Purchase total: LKR 2,300.00")).toBeVisible();
     await shot(page,info,"12c-selling-price-update-receipt");
-    await page.getByRole("button",{name:"Review stock change"}).click();
+    await page.getByRole("button",{name:"Review Stock In"}).click();
   }
   const concurrentReceipt = await page.context().newPage();
   try {
     await concurrentReceipt.goto(receiptUrl);
     await concurrentReceipt.locator("#stock-quantity").fill("1");
   if (await concurrentReceipt.locator("#stock-buying-price").count()) await concurrentReceipt.locator("#stock-buying-price").fill("1150");
-    await concurrentReceipt.getByRole("button",{name:"Review stock change"}).click();
+    await concurrentReceipt.getByRole("button",{name:"Review Stock In"}).click();
     await concurrentReceipt.getByRole("alertdialog").getByRole("button",{name:"Post stock"}).click();
     await expect(concurrentReceipt.getByRole("alertdialog")).toHaveCount(0);
   } finally { await concurrentReceipt.close(); }
@@ -286,7 +286,7 @@ test("ADMIN manages inventory and posts receipts and Excel imports", async ({ pa
   await expect(page.getByRole("alertdialog").getByText(/Stock changed since review/)).toBeVisible();
   await page.getByRole("button",{name:"Refresh reviewed balances"}).click();
   await expect(page.locator("#stock-quantity")).toHaveValue("2");
-  await page.getByRole("button",{name:"Review stock change"}).click();
+  await page.getByRole("button",{name:"Review Stock In"}).click();
   await page.getByRole("alertdialog").getByRole("button",{name:"Post stock"}).click();
   await expect(page.getByRole("alertdialog")).toHaveCount(0);
   await page.goto(chairUrl);
@@ -304,12 +304,13 @@ test("ADMIN manages inventory and posts receipts and Excel imports", async ({ pa
   await page.getByRole("menuitem",{name:"Adjust stock",exact:true}).click();
   await page.locator("#stock-quantity").fill("3");
   if (await page.locator("#stock-buying-price").count()) await page.locator("#stock-buying-price").fill("1150");
-  await page.getByLabel("Cost basis").selectOption("AVERAGE");
+  await page.getByLabel("Cost basis").click();
+  await page.getByRole("option",{name:"Current average"}).click();
   await shot(page,info,"15-increasing-adjustment");
   await page.locator("#inventory-reason").click();
   await page.getByRole("option",{name:"Physical count correction"}).click();
   await page.getByLabel(/Notes/).fill("Synthetic increase after stock count");
-  await page.getByRole("button",{name:"Review stock change"}).click();
+  await page.getByRole("button",{name:"Review adjustment"}).click();
   await page.getByRole("alertdialog").getByRole("button",{name:"Post stock"}).click();
   await expect(page.getByRole("alertdialog")).toHaveCount(0);
   await page.reload();
@@ -322,12 +323,12 @@ test("ADMIN manages inventory and posts receipts and Excel imports", async ({ pa
   await page.getByRole("option",{name:"Physical count correction"}).click();
   await page.getByLabel(/Notes/).fill("Synthetic stock count");
   await page.locator("#stock-quantity").fill("100");
-  await page.getByRole("button",{name:"Review stock change"}).click();
+  await page.getByRole("button",{name:"Review adjustment"}).click();
   await expect(page.getByRole("alert").filter({ hasText: "keeps the resulting stock" })).toBeVisible();
   await shot(page,info,"17-insufficient-stock");
   await page.locator("#stock-quantity").fill("1");
   if (await page.locator("#stock-buying-price").count()) await page.locator("#stock-buying-price").fill("1150");
-  await page.getByRole("button",{name:"Review stock change"}).click();
+  await page.getByRole("button",{name:"Review adjustment"}).click();
   await page.getByRole("alertdialog").getByRole("button",{name:"Post stock"}).click();
   await expect(page.getByRole("alertdialog")).toHaveCount(0);
   await page.goto("/products/stock?mode=batch");
@@ -343,15 +344,17 @@ test("ADMIN manages inventory and posts receipts and Excel imports", async ({ pa
     await page.locator("#stock-quantity").press("Enter");
     if(i===3) await shot(page,info,"13-batch-stock-in");
   }
-  await expect(page.getByText("20 stock items · 20 units",{exact:true})).toBeVisible();
+  await expect(page.getByText("Stock items",{exact:true}).locator("..")).toContainText("20");
+  await expect(page.getByText("Incoming units",{exact:true}).locator("..")).toContainText("20");
   await search.hover();
   await page.mouse.wheel(0, 620);
   await expect.poll(() => page.locator("[data-slot=sidebar-inset]").evaluate(element => element.scrollTop)).toBeGreaterThan(100);
-  await expect(page.getByRole("button",{name:"Review batch"})).toBeInViewport();
+  await expect(page.getByRole("button",{name:"Review Batch"})).toBeInViewport();
   await shot(page,info,"14-twenty-entry-receipt");
-  await page.getByRole("button",{name:"Review batch"}).click();
+  await page.getByRole("button",{name:"Review Batch"}).click();
   await page.getByRole("alertdialog").getByRole("button",{name:"Post stock"}).click();
-  await expect(page.getByText("20 stock items · 20 units",{exact:true})).toHaveCount(0);
+  await expect(page.getByText("Stock items",{exact:true}).locator("..")).toContainText("0");
+  await expect(page.getByText("Incoming units",{exact:true}).locator("..")).toContainText("0");
   await page.goto("/products/movements");
   await expect(page.getByRole("cell",{name:"Stock In",exact:true}).first()).toBeVisible();
   await shot(page,info,"18-stock-movements");
@@ -466,7 +469,7 @@ test("inventory access, responsive views and theme", async ({ page }, info) => {
       await shot(page,info,`${theme==="dark"?"30":"29"}-${theme}-${width}`);
       if (width === 390 || width === 768) {
         await page.goto("/products/stock?mode=batch");
-        await expect(page.getByRole("heading",{name:"Batch preview"})).toBeVisible();
+        await expect(page.getByRole("heading",{name:"Unsaved stock entries"})).toBeVisible();
         await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
         await shot(page,info,`31-batch-${theme}-${width}`);
         await page.goto("/products");

@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Download } from "lucide-react";
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { ChevronDown, ChevronUp, Download } from "lucide-react";
 import {
   DataTableSelectionToolbar,
   type DataTableSelectionAction,
@@ -28,6 +28,9 @@ type Row = {
   id: string;
   href?: string;
   cells: Record<string, ReactNode>;
+  details?: ReactNode;
+  detailsColumn?: string;
+  detailsLabel?: string;
 };
 
 type ExportRow = Record<string, string | number | null>;
@@ -159,6 +162,10 @@ export function DataTableRows({
   const selectedIds = providerSelection?.selectedIds ?? localSelectedIds;
 
   const [isExporting, setIsExporting] = useState(false);
+
+  const [expandedRows, setExpandedRows] = useState<string[]>([]);
+
+  const detailsIdPrefix = useId();
 
   const [exportError, setExportError] = useState<string | null>(null);
 
@@ -604,9 +611,11 @@ export function DataTableRows({
                 </td>
               </tr>
             ) : (
-              rows.map((row, rowIndex) => (
+              rows.map((row, rowIndex) => {
+                const expanded = expandedRows.includes(row.id);
+                const detailsId = `${detailsIdPrefix}-details-${rowIndex}`;
+                return <Fragment key={row.id}>
                 <tr
-                  key={row.id}
                   tabIndex={onRowActivate || row.href ? 0 : undefined}
                   aria-label={onRowActivate ? `View record ${row.id}` : undefined}
                   onClick={
@@ -686,11 +695,31 @@ export function DataTableRows({
                       ].join(" ")}
                       style={column.sticky === "left" ? { left: selectable ? "2.5rem" : "0" } : undefined}
                     >
-                      {row.cells[column.key] ?? "—"}
+                      {row.details && row.detailsColumn === column.key ? (
+                        <button
+                          type="button"
+                          aria-expanded={expanded}
+                          aria-controls={detailsId}
+                          aria-label={`${expanded ? "Hide" : "Show"} details for ${row.detailsLabel ?? row.id}`}
+                          onClick={() => setExpandedRows((previous) => expanded
+                            ? previous.filter((id) => id !== row.id)
+                            : previous.includes(row.id) ? previous : [...previous, row.id])}
+                          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-input bg-background px-2.5 text-xs font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          {expanded ? <ChevronUp className="size-3.5" aria-hidden="true" /> : <ChevronDown className="size-3.5" aria-hidden="true" />}
+                          Details
+                        </button>
+                      ) : row.cells[column.key] ?? "—"}
                     </td>
                   ))}
                 </tr>
-              ))
+                {row.details && expanded && <tr className="bg-muted/15">
+                  <td id={detailsId} colSpan={columns.length + (selectable ? 1 : 0)} className="border-t border-border/60 px-4 py-3 sm:px-5">
+                    {row.details}
+                  </td>
+                </tr>}
+                </Fragment>;
+              })
             )}
           </tbody>
         </table>

@@ -4,9 +4,10 @@ import { prisma } from "@/lib/prisma";
 import { inventoryAccess, inventoryDirectoryReturn, inventoryHref, type InventoryParams } from "@/lib/inventory-views";
 import { ProductEditor } from "../../product-forms";
 import { stockItems, stockProductSelect, unusedInventoryVariantIds } from "@/lib/product-inventory";
+import { InventoryLoadingState } from "../../inventory-loading-state";
 type Props = { params: Promise<{ id: string }>; searchParams: Promise<InventoryParams> };
 export default function EditProduct(props: Props) {
-  return <Suspense fallback={<p role="status">Loading product…</p>}><Content {...props} /></Suspense>;
+  return <Suspense fallback={<InventoryLoadingState label="product editor" form />}><Content {...props} /></Suspense>;
 }
 async function Content({ params, searchParams }: Props) {
   await inventoryAccess();

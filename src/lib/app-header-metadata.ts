@@ -80,6 +80,31 @@ const appHeaderRoutes: ReadonlyArray<AppHeaderMetadata & { path: string }> = [
     subtitle: "Manage sales, installment schedules and payment balances.",
   },
   {
+    path: "/products/stock",
+    title: "Stock Management",
+    subtitle: "Receive inventory stock and record reviewed adjustments.",
+  },
+  {
+    path: "/products/import/history",
+    title: "Import History",
+    subtitle: "Review committed product and stock receipt imports.",
+  },
+  {
+    path: "/products/movements",
+    title: "Stock Movements",
+    subtitle: "Review inventory receipts, adjustments and sale movements.",
+  },
+  {
+    path: "/products/categories",
+    title: "Categories",
+    subtitle: "Manage product categories and their associated inventory.",
+  },
+  {
+    path: "/products/brands",
+    title: "Brands",
+    subtitle: "Manage brands and their associated inventory variants.",
+  },
+  {
     path: "/products",
     title: "Products",
     subtitle: "Manage product inventory, pricing and availability.",

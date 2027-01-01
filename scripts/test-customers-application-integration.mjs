@@ -357,6 +357,7 @@ async function verifiedSaleForm(
   form.set("saleDate", saleDate);
   form.set("firstInstallmentDate", firstInstallmentDate);
   form.set("verificationToken", confirmation.value.token);
+  form.set("registrationRequestKey", randomUUID());
   form.set("selectedCustomerId", "");
   form.set("updateCustomerProfile", "0");
 

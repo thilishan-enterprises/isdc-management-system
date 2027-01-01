@@ -1,11 +1,23 @@
 import { DirectoryContent } from "@/components/layout/page-workspace";
-import { directoryWindow } from "@/lib/directory-pagination";
+import { directoryReadPage, directoryWindow } from "@/lib/directory-pagination";
 import { Suspense } from "react";
 import { notFound } from "next/navigation";
 import Link from "next/link";
-import { Boxes, CircleAlert, Layers3, Package, Tags } from "lucide-react";
+import {
+  ArrowLeft,
+  BadgeDollarSign,
+  Boxes,
+  CircleAlert,
+  History,
+  Layers3,
+  Package,
+  PackageCheck,
+  PackageX,
+  ReceiptText,
+  Tags,
+} from "lucide-react";
 import { Prisma } from "@/generated/prisma/client";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Popover,
   PopoverContent,
@@ -13,9 +25,12 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { UnsavedChangesLink } from "@/components/common/unsaved-changes-guard";
+import {
+  ModuleNavigation,
+  type ModuleDestination,
+} from "@/components/common/module-navigation";
 import { prisma } from "@/lib/prisma";
 import {
-  inventoryAccess,
   inventoryParam,
   inventoryMovementWhere,
   inventoryHref,
@@ -32,9 +47,7 @@ import {
 import { estimateGrossProfit, increaseCost } from "@/lib/inventory-cost";
 import { collectionDay } from "@/lib/collection-money";
 import {
-  inventoryLink,
   inventoryMoney,
-  InventoryBackLink,
   InventoryTable,
   InventoryToolbar,
   InventoryExport,
@@ -46,10 +59,15 @@ import {
   AddProductForBrand,
   InventoryItemActions,
   ProductLifecycle,
+  CatalogDeleteDialog,
+  ProductEditDialog,
+  type ProductEditorData,
+  CatalogEditDialog,
   CatalogEditor,
   CatalogRegistration,
 } from "../product-forms";
 import { InventoryAdvancedFilters } from "../inventory-controls";
+import { InventoryLoadingState } from "../inventory-loading-state";
 import { CommissionEditor } from "../../sales/product-commissions/commission-editor";
 
 type Props = {
@@ -65,13 +83,12 @@ const timestamp = (value: Date) =>
   });
 export default function InventoryDetails(props: Props) {
   return (
-    <Suspense fallback={<p role="status">Loading inventory records…</p>}>
+    <Suspense fallback={<InventoryLoadingState label="inventory records" />}>
       <Content {...props} />
     </Suspense>
   );
 }
 async function Content(props: Props) {
-  await inventoryAccess();
   const [{ id }, params] = await Promise.all([
     props.params,
     props.searchParams,
@@ -79,19 +96,27 @@ async function Content(props: Props) {
   if (id === "brands" || id === "categories")
     return <Taxonomy brand={id === "brands"} params={params} />;
   if (id === "movements") return <MovementHistory params={params} />;
-  const product = await prisma.product.findUnique({
-    where: { id },
-    select: {
-      ...stockProductSelect,
-      openingBaseline: true,
-      category: { select: { name: true } },
-    },
-  });
+  const tab = inventoryParam(params, "tab");
+  const [product, evidence] = await Promise.all([
+    prisma.product.findUnique({
+      where: { id },
+      select: {
+        ...stockProductSelect,
+        openingBaseline: true,
+        category: { select: { id: true, name: true } },
+      },
+    }),
+    prisma.inventoryMovement.groupBy({
+      by: ["type"],
+      where: { productId: id, type: { in: ["SALE_ISSUE", "RETURN_RESTOCK"] } },
+      _sum: { quantity: true },
+    }),
+  ]);
   if (!product) notFound();
-  const items = stockItems(product);
-  const correctable = items.some((item) => item.id)
+  const correctable = product.productBrands.length
     ? await unusedInventoryVariantIds(prisma, id)
     : new Set<string>();
+  const items = stockItems(product);
   const total = items.reduce((sum, item) => sum + item.stock, 0);
   const available = items
     .filter((item) => item.active)
@@ -108,12 +133,6 @@ async function Content(props: Props) {
         ? count.toLocaleString() + " recorded"
         : "Not recorded"
       : count;
-  const evidence = await prisma.inventoryMovement.groupBy({
-    by: ["type"],
-    where: { productId: id, type: { in: ["SALE_ISSUE", "RETURN_RESTOCK"] } },
-    _sum: { quantity: true },
-  });
-  const tab = inventoryParam(params, "tab");
   const path = "/products/" + id;
   const returnTo = inventoryDirectoryReturn(params);
   const detailParams = returnTo === "/products" ? {} : { returnTo };
@@ -126,8 +145,38 @@ async function Content(props: Props) {
         "&variant=" +
         encodeURIComponent(eligibleItems[0].id ?? "")
       : "/products/stock?product=" + encodeURIComponent(id);
+  const editData: ProductEditorData = {
+    initial: {
+      id,
+      name: product.name,
+      version: product.updatedAt.toISOString(),
+      category: product.category ?? undefined,
+    },
+    initialVariants: product.productBrands.map((variant) => ({
+      id: variant.id,
+      version: variant.updatedAt.toISOString(),
+      brandId: variant.brand.id,
+      brand: { id: variant.brand.id, name: variant.brand.name },
+      canReassign: correctable.has(variant.id),
+    })),
+  };
+  const detailTabs = [
+    ["", "Inventory", Package],
+    ["movements", "Stock Movements", Boxes],
+    ["prices", "Price History", BadgeDollarSign],
+    ["sales", "Historical Sales", ReceiptText],
+    ["lifecycle", "Lifecycle History", History],
+  ] as const;
+  const detailDestinations: ModuleDestination[] = detailTabs.map(
+    ([value, label, Icon]) => [
+      inventoryHref(path, detailParams, { tab: value }),
+      label,
+      Icon,
+    ],
+  );
+  const activeDetailTab = inventoryHref(path, detailParams, { tab });
   return (
-    <>
+    <DirectoryContent>
       <section className="overflow-hidden rounded-xl border bg-card">
         <div className="flex flex-wrap items-center justify-between gap-3 p-4">
           <div className="flex min-w-0 items-center gap-3">
@@ -148,12 +197,19 @@ async function Content(props: Props) {
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {inventoryLink(
-              inventoryHref(path + "/edit", detailParams, {}),
-              "Edit Product",
-            )}
+            <ProductEditDialog
+              productId={id}
+              productName={product.name}
+              initial={editData}
+            />
+            <CatalogDeleteDialog
+              kind="PRODUCT"
+              id={id}
+              initialName={product.name}
+              returnHref={returnTo}
+            />
             <ProductLifecycle
-              key={product.updatedAt.toISOString()}
+              key={`product-lifecycle-${id}-${product.updatedAt.toISOString()}`}
               product={{
                 id,
                 name: product.name,
@@ -162,18 +218,31 @@ async function Content(props: Props) {
                 physical: total + (variants ? product.stockQuantity : 0),
               }}
             />
-            {product.isActive &&
-              eligibleItems.length > 0 &&
-              inventoryLink(stockHref, "Add Stock", true)}
-            <InventoryBackLink href={returnTo} />
+            {product.isActive && eligibleItems.length > 0 && (
+              <UnsavedChangesLink
+                href={stockHref}
+                className={buttonVariants({ size: "default" })}
+              >
+                <Boxes aria-hidden="true" />
+                Add Stock
+              </UnsavedChangesLink>
+            )}
+            <UnsavedChangesLink
+              href={returnTo}
+              className={buttonVariants({ size: "default", variant: "outline" })}
+            >
+              <ArrowLeft aria-hidden="true" />
+              Back to Products
+            </UnsavedChangesLink>
           </div>
         </div>
-        <dl className="grid grid-cols-3 border-t bg-muted/20">
+        <dl className="grid gap-2 border-t bg-muted/10 p-3 sm:grid-cols-3">
           {[
             {
               label: "Available units",
               value: stockSummary(available),
               Icon: Boxes,
+              tone: "bg-emerald-500/10 text-emerald-800 dark:text-emerald-300",
             },
             {
               label: "Unavailable units",
@@ -181,6 +250,7 @@ async function Content(props: Props) {
                 total - available + (variants ? product.stockQuantity : 0),
               ),
               Icon: Package,
+              tone: "bg-muted text-muted-foreground",
             },
             {
               label: "Stock alerts",
@@ -191,19 +261,24 @@ async function Content(props: Props) {
                   item.stock <= item.threshold,
               ).length,
               Icon: CircleAlert,
+              tone: "bg-amber-500/10 text-amber-800 dark:text-amber-300",
             },
-          ].map(({ label, value, Icon }) => (
-            <div key={label} className="space-y-1 border-r p-3 last:border-r-0">
-              <dt className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                <Icon
-                  className="hidden size-3.5 shrink-0 sm:block"
-                  aria-hidden="true"
-                />
-                {label}
-              </dt>
-              <dd className="text-lg leading-5 font-semibold tabular-nums">
-                {value.toLocaleString()}
-              </dd>
+          ].map(({ label, value, Icon, tone }) => (
+            <div
+              key={label}
+              className="flex min-w-0 items-center gap-2 rounded-lg border bg-card p-3"
+            >
+              <span
+                className={`grid size-8 shrink-0 place-items-center rounded-lg ${tone}`}
+              >
+                <Icon className="size-4" aria-hidden="true" />
+              </span>
+              <div className="min-w-0">
+                <dt className="text-xs text-muted-foreground">{label}</dt>
+                <dd className="text-lg leading-5 font-semibold tabular-nums">
+                  {value.toLocaleString()}
+                </dd>
+              </div>
             </div>
           ))}
         </dl>
@@ -250,27 +325,11 @@ async function Content(props: Props) {
           {product.openingBaseline} units
         </p>
       )}
-      <nav
-        aria-label="Product details"
-        className="flex flex-wrap items-center gap-2 border-b pb-2"
-      >
-        {[
-          ["", "Inventory"],
-          ["movements", "Stock Movements"],
-          ["prices", "Price History"],
-          ["sales", "Historical Sales"],
-          ["lifecycle", "Lifecycle history"],
-        ].map(([value, label]) => (
-          <UnsavedChangesLink
-            key={label}
-            href={inventoryHref(path, detailParams, { tab: value })}
-            aria-current={tab === value ? "page" : undefined}
-            className={`rounded-md px-2.5 py-1.5 text-xs font-medium ${tab === value ? "bg-primary/10 text-primary" : "text-muted-foreground hover:text-primary"}`}
-          >
-            {label}
-          </UnsavedChangesLink>
-        ))}
-      </nav>
+      <ModuleNavigation
+        label="Product details"
+        destinations={detailDestinations}
+        active={activeDetailTab}
+      />
       {tab === "movements" ? (
         <MovementHistory params={params} product={id} />
       ) : tab === "prices" ? (
@@ -285,12 +344,18 @@ async function Content(props: Props) {
             <h3 className="text-sm font-semibold">
               {variants ? "Brand inventory" : "Stock on hand"}
             </h3>
-            <InventoryExport params={params} scope="products" product={id} />
+            <div className="flex flex-wrap items-center gap-2">
+              {variants && product.isActive && (
+                <AddInventoryBrand productId={id} productName={product.name} />
+              )}
+              <InventoryExport params={params} scope="products" product={id} />
+            </div>
           </div>
           <InventoryTable
             path={path}
             params={params}
             paginate={false}
+            fillHeight
             columns={[
               { key: "item", header: "Stock item" },
               { key: "price", header: "Selling price", align: "right" },
@@ -382,7 +447,7 @@ async function Content(props: Props) {
                       )}
                     </InventoryState>
                   ) : (
-                    <InventoryState>Inactive / unavailable</InventoryState>
+                    <InventoryState>Inactive</InventoryState>
                   ),
                   actions: (
                     <InventoryItemActions
@@ -400,12 +465,9 @@ async function Content(props: Props) {
               };
             })}
           />
-          {variants && product.isActive && (
-            <AddInventoryBrand productId={id} productName={product.name} />
-          )}
         </>
       )}
-    </>
+    </DirectoryContent>
   );
 }
 
@@ -429,44 +491,46 @@ async function Taxonomy({
     name: { contains: q, mode: "insensitive" as const },
     ...(status ? { isActive: status === "active" } : {}),
   };
-  const window = directoryWindow(
-    params,
-    brand
-      ? await prisma.brand.count({ where })
-      : await prisma.productCategory.count({ where }),
-  );
-  const args = {
-    where,
-    orderBy: [{ name: "asc" as const }, { id: "asc" as const }],
-    skip: window.skip,
-    take: window.take,
-  };
-  const entries = brand
-    ? (
-        await prisma.brand.findMany({
-          ...args,
-          include: {
-            productBrands: {
-              select: { stockQuantity: true, stockInitialized: true },
-            },
-          },
-        })
-      ).map((row) => ({
+  let window: ReturnType<typeof directoryWindow>;
+  let entries: { id: string; name: string; isActive: boolean; products: number; units: string | null }[];
+  if (brand) {
+    const page = await directoryReadPage(
+      params,
+      prisma.brand.count({ where }),
+      async (skip, take) => (await prisma.brand.findMany({
+        where,
+        orderBy: [{ name: "asc" }, { id: "asc" }],
+        skip,
+        take,
+        include: { productBrands: { select: { stockQuantity: true, stockInitialized: true } } },
+      })).map((row) => ({
         ...row,
         products: row.productBrands.length,
-        units: formatRecordedUnits(
+        units: String(formatRecordedUnits(
           row.productBrands.map((v) => ({
             stock: v.stockQuantity,
             stockInitialized: v.stockInitialized,
           })),
-        ),
-      }))
-    : (
-        await prisma.productCategory.findMany({
-          ...args,
-          include: { _count: { select: { products: true } } },
-        })
-      ).map((row) => ({ ...row, products: row._count.products, units: null }));
+        )),
+      })),
+    );
+    window = page.window;
+    entries = page.rows;
+  } else {
+    const page = await directoryReadPage(
+      params,
+      prisma.productCategory.count({ where }),
+      async (skip, take) => (await prisma.productCategory.findMany({
+        where,
+        orderBy: [{ name: "asc" }, { id: "asc" }],
+        skip,
+        take,
+        include: { _count: { select: { products: true } } },
+      })).map((row) => ({ ...row, products: row._count.products, units: null })),
+    );
+    window = page.window;
+    entries = page.rows;
+  }
   const kind = brand ? "BRAND" : "CATEGORY";
   return (
     <DirectoryContent>
@@ -512,7 +576,10 @@ async function Taxonomy({
                 href={inventoryHref(
                   "/products",
                   {},
-                  { [brand ? "brand" : "category"]: row.name },
+                  {
+                    [brand ? "brand" : "category"]: row.name,
+                    [brand ? "brandExact" : "categoryExact"]: "1",
+                  },
                 )}
               >
                 {row.products} products
@@ -545,21 +612,21 @@ async function TaxonomyDetails({
   const where = brand
     ? { productBrands: { some: { brandId: id } } }
     : { categoryId: id };
-  const window = directoryWindow(
-    { page: params.productsPage, size: params.size },
-    await prisma.product.count({ where }),
-  );
-  const [record, products, [totals]] = await Promise.all([
+  const [record, productPage, [totals]] = await Promise.all([
     brand
       ? prisma.brand.findUnique({ where: { id } })
       : prisma.productCategory.findUnique({ where: { id } }),
-    prisma.product.findMany({
-      where,
-      select: stockProductSelect,
-      orderBy: [{ name: "asc" }, { id: "asc" }],
-      skip: window.skip,
-      take: window.take,
-    }),
+    directoryReadPage(
+      { page: params.productsPage, size: params.size },
+      prisma.product.count({ where }),
+      (skip, take) => prisma.product.findMany({
+        where,
+        select: stockProductSelect,
+        orderBy: [{ name: "asc" }, { id: "asc" }],
+        skip,
+        take,
+      }),
+    ),
     prisma.$queryRaw<
       {
         items: bigint;
@@ -595,6 +662,7 @@ async function TaxonomyDetails({
         count(*) FILTER (WHERE NOT initialized OR (stock<>0 AND NOT cost_known)) AS uncosted,
         count(*) FILTER (WHERE NOT initialized) AS uninitialized FROM inventory`,
   ]);
+  const { window, rows: products } = productPage;
   if (!record) notFound();
   const edit = inventoryParam(params, "edit") === "1";
   const Icon = brand ? Tags : Layers3;
@@ -610,12 +678,38 @@ async function TaxonomyDetails({
   const kind = brand ? "BRAND" : "CATEGORY";
   const units = (value: bigint) =>
     totals.uninitialized === BigInt(0)
-      ? value
+      ? value.toLocaleString()
       : totals.items === totals.uninitialized
         ? "Not recorded"
         : value.toLocaleString() + " recorded";
+  const statistics = [
+    {
+      label: "Associated products",
+      value: window.totalRows,
+      Icon: Boxes,
+      tone: "bg-blue-500/10 text-blue-800 dark:text-blue-200",
+    },
+    {
+      label: brand ? "Low-stock items" : "Inventory items",
+      value: brand ? totals.low : totals.items,
+      Icon: CircleAlert,
+      tone: "bg-amber-500/10 text-amber-800 dark:text-amber-200",
+    },
+    {
+      label: "Available units",
+      value: units(totals.available),
+      Icon: PackageCheck,
+      tone: "bg-emerald-500/10 text-emerald-800 dark:text-emerald-200",
+    },
+    {
+      label: "Inactive units",
+      value: units(totals.inactive),
+      Icon: PackageX,
+      tone: "bg-muted text-muted-foreground",
+    },
+  ];
   return (
-    <>
+    <DirectoryContent>
       <section className="overflow-hidden rounded-xl border bg-card">
         <header className="flex flex-wrap items-center justify-between gap-3 p-4">
           <div className="flex min-w-0 items-center gap-3">
@@ -626,12 +720,14 @@ async function TaxonomyDetails({
               <p className="text-xs text-muted-foreground">
                 {brand ? "Brand details" : "Category details"}
               </p>
-              <h2 className="wrap-anywhere text-lg font-semibold tracking-tight">
-                {record.name}
-              </h2>
-              <InventoryState tone={record.isActive ? "good" : "neutral"}>
-                {record.isActive ? "Active" : "Inactive"}
-              </InventoryState>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <h2 className="wrap-anywhere text-lg font-semibold tracking-tight">
+                  {record.name}
+                </h2>
+                <InventoryState tone={record.isActive ? "good" : "neutral"}>
+                  {record.isActive ? "Active" : "Inactive"}
+                </InventoryState>
+              </div>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -641,47 +737,66 @@ async function TaxonomyDetails({
                 returnTo={inventoryHref(path, params, { record: id })}
               />
             )}
-            {!edit && (
-              <>
-                {inventoryLink(
-                  inventoryHref(path, params, { edit: "1" }),
-                  "Edit",
-                  true,
-                )}
-                <CatalogEditor
-                  key={editor.version}
-                  kind={kind}
-                  initial={editor}
-                  lifecycleOnly
-                />
-              </>
-            )}
-            <InventoryBackLink
+            <CatalogEditDialog
+              key={`catalog-edit-${kind}-${id}`}
+              id={id}
+              kind={kind}
+              initial={editor}
+              initialOpen={edit}
+              dismissHref={
+                edit ? inventoryHref(path, params, { edit: "" }) : undefined
+              }
+            />
+            <CatalogDeleteDialog
+              kind={kind}
+              id={id}
+              initialName={record.name}
+              returnHref={inventoryHref(path, params, {
+                record: "",
+                edit: "",
+                productsPage: "",
+              })}
+            />
+            <CatalogEditor
+              key={`catalog-lifecycle-${kind}-${id}-${editor.version}`}
+              kind={kind}
+              initial={editor}
+              lifecycleOnly
+            />
+            <UnsavedChangesLink
               href={inventoryHref(path, params, {
                 record: "",
                 edit: "",
                 productsPage: "",
               })}
+              className={buttonVariants({ size: "default", variant: "outline" })}
             >
+              <ArrowLeft aria-hidden="true" />
               {brand ? "Brands" : "Categories"}
-            </InventoryBackLink>
+            </UnsavedChangesLink>
           </div>
         </header>
-        <dl className="grid grid-cols-2 gap-px border-y bg-border sm:grid-cols-4">
-          {[
-            ["Associated products", window.totalRows],
-            [
-              brand ? "Low-stock items" : "Stock-bearing items",
-              brand ? totals.low : totals.items,
-            ],
-            ["w units", units(totals.available)],
-            ["Inactive units", units(totals.inactive)],
-          ].map(([label, value]) => (
-            <div key={String(label)} className="space-y-1 bg-muted p-3">
-              <dt className="text-xs text-muted-foreground">{label}</dt>
-              <dd className="text-lg font-semibold tabular-nums">
-                {value.toLocaleString()}
-              </dd>
+        <dl className="grid gap-2 border-y bg-muted/10 p-3 sm:grid-cols-2 xl:grid-cols-4">
+          {statistics.map(({ label, value, Icon: StatIcon, tone }) => (
+            <div
+              key={label}
+              className="flex min-w-0 items-center gap-2 rounded-lg border bg-card p-3"
+            >
+              <span
+                className={`grid size-8 shrink-0 place-items-center rounded-lg ${tone}`}
+              >
+                <StatIcon className="size-4" aria-hidden="true" />
+              </span>
+              <div className="min-w-0">
+                <dt className="text-xs text-muted-foreground">{label}</dt>
+                <dd className="text-lg leading-5 font-semibold tabular-nums">
+                  {typeof value === "bigint"
+                    ? value.toLocaleString()
+                    : typeof value === "number"
+                      ? value.toLocaleString()
+                      : value}
+                </dd>
+              </div>
             </div>
           ))}
         </dl>
@@ -711,18 +826,17 @@ async function TaxonomyDetails({
           </div>
         </dl>
       </section>
-      {edit && (
-        <section className="rounded-xl border bg-card p-4">
-          <CatalogEditor key={editor.version} kind={kind} initial={editor} />
-        </section>
-      )}
-      <div className="space-y-2">
+      <div
+        data-directory-table
+        className="flex min-h-0 min-w-0 flex-1 flex-col gap-2"
+      >
         <h3 className="text-sm font-semibold">Associated products</h3>
         <InventoryTable
           path={path}
           params={params}
           pageParam="productsPage"
           window={window}
+          fillHeight
           emptyTitle="No associated products"
           columns={[
             { key: "name", header: "Product" },
@@ -778,7 +892,7 @@ async function TaxonomyDetails({
           })}
         />
       </div>
-    </>
+    </DirectoryContent>
   );
 }
 
@@ -800,37 +914,28 @@ async function MovementHistory({
 }) {
   const path = product ? "/products/" + product : "/products/movements";
   const where = inventoryMovementWhere(params, product);
-  const window = directoryWindow(
+  const { window, rows: records } = await directoryReadPage(
     params,
-    await prisma.inventoryMovement.count({ where }),
+    prisma.inventoryMovement.count({ where }),
+    (skip, take) => prisma.inventoryMovement.findMany({
+      where,
+      orderBy: [
+        { postingOrder: { sort: "desc", nulls: "last" } },
+        { createdAt: "desc" },
+        { id: "desc" },
+      ],
+      skip,
+      take,
+      include: {
+        actor: { select: { username: true } },
+        inventoryCommand: { select: { reference: true, kind: true } },
+        sale: { select: { billNumber: true } },
+      },
+    }),
   );
-  const records = await prisma.inventoryMovement.findMany({
-    where,
-    orderBy: [
-      { postingOrder: { sort: "desc", nulls: "last" } },
-      { createdAt: "desc" },
-      { id: "desc" },
-    ],
-    skip: window.skip,
-    take: window.take,
-    include: {
-      actor: { select: { username: true } },
-      inventoryCommand: { select: { reference: true, kind: true } },
-      sale: { select: { billNumber: true } },
-    },
-  });
-  return (
-    <DirectoryContent enabled={!product}>
-      <InventoryToolbar
-        placeholder="Product, brand, bill or reference"
-        filters={[
-          inventoryFilter(
-            "type",
-            "Movement type",
-            Object.entries(movementNames),
-          ),
-        ]}
-      >
+  const content = (
+    <>
+      <InventoryToolbar placeholder="Product, brand, bill or reference">
         <InventoryAdvancedFilters
           action={path}
           resetHref={product ? path + "?tab=movements" : path}
@@ -840,6 +945,17 @@ async function MovementHistory({
             ),
           )}
           fields={[
+            {
+              name: "type",
+              label: "Movement type",
+              options: [
+                { value: "", label: "Any movement" },
+                ...Object.entries(movementNames).map(([value, label]) => ({
+                  value,
+                  label,
+                })),
+              ],
+            },
             { name: "actor", label: "Recorded by" },
             { name: "brand", label: "Brand" },
             { name: "from", label: "From", type: "date" },
@@ -847,13 +963,12 @@ async function MovementHistory({
           ]}
         />
         <InventoryExport params={params} product={product} scope="movements" />
-        {!product && <InventoryBackLink />}
       </InventoryToolbar>
       <InventoryTable
         path={path}
         params={params}
         window={window}
-        fillHeight={!product}
+        fillHeight
         columns={[
           { key: "item", header: "Product / brand" },
           { key: "type", header: "Movement" },
@@ -870,17 +985,37 @@ async function MovementHistory({
             item: [row.productNameSnapshot, row.brandNameSnapshot]
               .filter(Boolean)
               .join(" · "),
-            type:
-              row.inventoryCommand?.kind === "STOCK_INITIALIZATION"
-                ? "Stock initialized"
-                : row.type === "MANUAL_ADJUSTMENT"
-                  ? row.direction === "IN"
-                    ? "Adjustment Increase"
-                    : "Adjustment Decrease"
-                  : movementNames[row.type],
+            type: (() => {
+              const label =
+                row.inventoryCommand?.kind === "STOCK_INITIALIZATION"
+                  ? "Stock initialized"
+                  : row.type === "MANUAL_ADJUSTMENT"
+                    ? row.direction === "IN"
+                      ? "Adjustment Increase"
+                      : "Adjustment Decrease"
+                    : movementNames[row.type];
+              const tone =
+                row.type === "MANUAL_ADJUSTMENT"
+                  ? "border-violet-500/25 bg-violet-500/10 text-violet-800 dark:text-violet-200"
+                  : row.type === "REVERSAL"
+                    ? "border-amber-500/25 bg-amber-500/10 text-amber-800 dark:text-amber-200"
+                    : row.type === "OPENING_STOCK" ||
+                        row.inventoryCommand?.kind === "STOCK_INITIALIZATION"
+                      ? "border-blue-500/25 bg-blue-500/10 text-blue-800 dark:text-blue-200"
+                      : row.direction === "IN"
+                        ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200"
+                        : "border-destructive/25 bg-destructive/10 text-destructive";
+              return (
+                <span
+                  className={`inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium ${tone}`}
+                >
+                  {label}
+                </span>
+              );
+            })(),
             quantity: (
               <span
-                className={`font-semibold tabular-nums ${row.direction === "IN" ? "text-emerald-800 dark:text-emerald-300" : "text-foreground"}`}
+                className={`font-semibold tabular-nums ${row.type === "MANUAL_ADJUSTMENT" ? "text-violet-800 dark:text-violet-200" : row.direction === "IN" ? "text-emerald-800 dark:text-emerald-300" : "text-destructive"}`}
               >
                 {row.direction === "IN" ? "+" : "−"}
                 {row.quantity}
@@ -904,8 +1039,13 @@ async function MovementHistory({
               <Popover>
                 <PopoverTrigger
                   render={
-                    <Button type="button" size="xs" variant="outline">
-                      View movement
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      className="h-auto px-1 py-0.5 text-blue-800 underline underline-offset-2 hover:bg-blue-500/5 hover:text-blue-900 dark:text-blue-300 dark:hover:text-blue-200"
+                    >
+                      View Movement
                     </Button>
                   }
                 />
@@ -963,8 +1103,9 @@ async function MovementHistory({
           },
         }))}
       />
-    </DirectoryContent>
+    </>
   );
+  return product ? content : <DirectoryContent>{content}</DirectoryContent>;
 }
 
 async function Prices({
@@ -987,20 +1128,20 @@ async function Prices({
         }
       : {}),
   };
-  const window = directoryWindow(
+  const { window, rows: records } = await directoryReadPage(
     params,
-    await prisma.productPriceChange.count({ where }),
+    prisma.productPriceChange.count({ where }),
+    (skip, take) => prisma.productPriceChange.findMany({
+      where,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      skip,
+      take,
+      include: {
+        productBrand: { include: { brand: true } },
+        command: { include: { actor: { select: { username: true } } } },
+      },
+    }),
   );
-  const records = await prisma.productPriceChange.findMany({
-    where,
-    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-    skip: window.skip,
-    take: window.take,
-    include: {
-      productBrand: { include: { brand: true } },
-      command: { include: { actor: { select: { username: true } } } },
-    },
-  });
   return (
     <>
       <InventoryToolbar placeholder="Find a brand">
@@ -1010,6 +1151,7 @@ async function Prices({
         path={"/products/" + productId}
         params={params}
         window={window}
+        fillHeight
         columns={[
           { key: "brand", header: "Brand" },
           { key: "priceType", header: "Price type" },
@@ -1023,12 +1165,27 @@ async function Prices({
           id: row.id,
           cells: {
             brand: row.productBrand?.brand.name ?? "Unbranded",
-            priceType:
-              row.priceType === "BUYING"
-                ? "Actual buying"
-                : row.priceType === "BUYING_REFERENCE"
-                  ? "Buying reference"
-                  : "Selling",
+            priceType: (() => {
+              const reference = row.priceType === "BUYING_REFERENCE";
+              const buying = row.priceType === "BUYING";
+              return (
+                <span
+                  className={`inline-flex rounded-md border px-2 py-0.5 text-xs font-medium ${
+                    reference
+                      ? "border-amber-500/25 bg-amber-500/10 text-amber-900 dark:text-amber-200"
+                      : buying
+                        ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200"
+                        : "border-blue-500/25 bg-blue-500/10 text-blue-800 dark:text-blue-200"
+                  }`}
+                >
+                  {buying
+                    ? "Actual buying"
+                    : reference
+                      ? "Buying reference"
+                      : "Selling"}
+                </span>
+              );
+            })(),
             from: row.previousPrice
               ? inventoryMoney(row.previousPrice.toFixed(2))
               : "Not recorded",
@@ -1050,24 +1207,25 @@ async function HistoricalSales({
   params: InventoryParams;
 }) {
   const where = { productId, effective: true, saleId: { not: null } };
-  const window = directoryWindow(
+  const { window, rows: records } = await directoryReadPage(
     params,
-    await prisma.saleItem.count({ where }),
+    prisma.saleItem.count({ where }),
+    (skip, take) => prisma.saleItem.findMany({
+      where,
+      orderBy: [{ sale: { saleDate: "desc" } }, { id: "desc" }],
+      skip,
+      take,
+      include: {
+        sale: { select: { billNumber: true, saleDate: true, status: true } },
+      },
+    }),
   );
-  const records = await prisma.saleItem.findMany({
-    where,
-    orderBy: [{ sale: { saleDate: "desc" } }, { id: "desc" }],
-    skip: window.skip,
-    take: window.take,
-    include: {
-      sale: { select: { billNumber: true, saleDate: true, status: true } },
-    },
-  });
   return (
     <InventoryTable
       path={"/products/" + productId}
       params={params}
       window={window}
+      fillHeight
       columns={[
         { key: "bill", header: "Bill" },
         { key: "product", header: "Product at sale" },
@@ -1076,24 +1234,43 @@ async function HistoricalSales({
         { key: "date", header: "Sale date" },
         { key: "status", header: "Sale status" },
       ]}
-      rows={records.filter((row) => row.sale !== null).map((row) => ({
-        id: row.id,
-        cells: {
-          bill: (
-            <Link
-              className="text-primary underline"
-              href={"/sales?q=" + encodeURIComponent(row.sale!.billNumber)}
-            >
-              {row.sale!.billNumber}
-            </Link>
-          ),
-          product: row.productName,
-          quantity: row.quantity,
-          price: inventoryMoney(row.unitPrice.toFixed(2)),
-          date: date(row.sale!.saleDate),
-          status: row.sale!.status,
-        },
-      }))}
+      rows={records
+        .filter((row) => row.sale !== null)
+        .map((row) => ({
+          id: row.id,
+          cells: {
+            bill: (
+              <Link
+                className="text-primary underline"
+                href={"/sales?q=" + encodeURIComponent(row.sale!.billNumber)}
+              >
+                {row.sale!.billNumber}
+              </Link>
+            ),
+            product: row.productName,
+            quantity: row.quantity,
+            price: inventoryMoney(row.unitPrice.toFixed(2)),
+            date: date(row.sale!.saleDate),
+            status: (() => {
+              const status = row.sale!.status;
+              const tone =
+                status === "ACTIVE"
+                  ? "border-blue-500/25 bg-blue-500/10 text-blue-800 dark:text-blue-200"
+                  : status === "PAID"
+                    ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200"
+                    : status === "WRITTEN_OFF"
+                      ? "border-amber-500/25 bg-amber-500/10 text-amber-900 dark:text-amber-200"
+                      : "border-destructive/25 bg-destructive/10 text-destructive";
+              return (
+                <span
+                  className={`inline-flex rounded-md border px-2 py-0.5 text-xs font-medium ${tone}`}
+                >
+                  {status.replaceAll("_", " ")}
+                </span>
+              );
+            })(),
+          },
+        }))}
     />
   );
 }
@@ -1115,29 +1292,30 @@ async function LifecycleHistory({
       ],
     },
   };
-  const window = directoryWindow(
+  const { window, rows: records } = await directoryReadPage(
     params,
-    await prisma.auditLog.count({ where }),
+    prisma.auditLog.count({ where }),
+    (skip, take) => prisma.auditLog.findMany({
+      where,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      skip,
+      take,
+      select: {
+        id: true,
+        action: true,
+        reason: true,
+        afterData: true,
+        createdAt: true,
+        user: { select: { username: true } },
+      },
+    }),
   );
-  const records = await prisma.auditLog.findMany({
-    where,
-    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-    skip: window.skip,
-    take: window.take,
-    select: {
-      id: true,
-      action: true,
-      reason: true,
-      afterData: true,
-      createdAt: true,
-      user: { select: { username: true } },
-    },
-  });
   return (
     <InventoryTable
       path={"/products/" + productId}
       params={params}
       window={window}
+      fillHeight
       columns={[
         { key: "event", header: "Event" },
         { key: "reason", header: "Reason" },
@@ -1158,13 +1336,29 @@ async function LifecycleHistory({
         return {
           id: row.id,
           cells: {
-            event: initialized
-              ? "Stock initialized"
-              : row.action === "PRODUCT_BRAND_CORRECTED"
-                ? "Assigned brand corrected"
-                : data?.active
-                  ? "Reactivated"
-                  : "Deactivated",
+            event: (() => {
+              const label = initialized
+                ? "Stock initialized"
+                : row.action === "PRODUCT_BRAND_CORRECTED"
+                  ? "Assigned brand corrected"
+                  : data?.active
+                    ? "Reactivated"
+                    : "Deactivated";
+              const tone = initialized
+                ? "border-blue-500/25 bg-blue-500/10 text-blue-800 dark:text-blue-200"
+                : row.action === "PRODUCT_BRAND_CORRECTED"
+                  ? "border-violet-500/25 bg-violet-500/10 text-violet-800 dark:text-violet-200"
+                  : data?.active
+                    ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200"
+                    : "border-amber-500/25 bg-amber-500/10 text-amber-900 dark:text-amber-200";
+              return (
+                <span
+                  className={`inline-flex rounded-md border px-2 py-0.5 text-xs font-medium ${tone}`}
+                >
+                  {label}
+                </span>
+              );
+            })(),
             reason: initialized ? (
               <>
                 {row.reason}

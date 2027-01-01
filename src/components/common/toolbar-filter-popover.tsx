@@ -5,8 +5,14 @@ import { SlidersHorizontal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 
-export function ToolbarFilterPopover({ active, children, buttonClassName }: { active: number; children: ReactNode; buttonClassName?: string }) {
-  return <Popover>
+export function ToolbarFilterPopover({ active, children, buttonClassName, open, onOpenChange }: {
+  active: number;
+  children: ReactNode;
+  buttonClassName?: string;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+}) {
+  return <Popover open={open} onOpenChange={onOpenChange}>
     <PopoverTrigger render={<Button type="button" variant="outline" size="sm" className={buttonClassName}>
       <SlidersHorizontal aria-hidden="true" /> Filters{active ? ` (${active})` : ""}
     </Button>} />

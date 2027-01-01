@@ -24,6 +24,20 @@ export async function verifyProductInventory({ db, admin, staff, actions, fetchE
   const original = await post(register("Test Inventory Chair"));
   assert.equal(original.value.success,true, JSON.stringify(original.value));
   const productId=original.value.result.productId;
+  const brandIds = [randomUUID(), randomUUID()];
+  await db.query(`INSERT INTO "Brand" (id,name,"updatedAt") VALUES ($1,'Batch registration brand A',now()),($2,'Batch registration brand B',now())`, brandIds);
+  const brandedRegistration = await post(register("Batched branded registration", { variants: [
+    field({ brandId: brandIds[0], quantity: "2" }),
+    field({ brandId: brandIds[1], quantity: "0" }),
+  ] }));
+  assert.equal(brandedRegistration.value.success, true, JSON.stringify(brandedRegistration.value));
+  const brandedProductId = brandedRegistration.value.result.productId;
+  assert.deepEqual(await one('SELECT "stockQuantity","stockInitialized" FROM "Product" WHERE id=$1', [brandedProductId]),
+    { stockQuantity: 0, stockInitialized: true });
+  assert.deepEqual((await db.query('SELECT "stockQuantity","stockInitialized" FROM "ProductBrand" WHERE "productId"=$1 ORDER BY "stockQuantity" DESC', [brandedProductId])).rows,
+    [{ stockQuantity: 2, stockInitialized: true }, { stockQuantity: 0, stockInitialized: true }]);
+  assert.equal((await one('SELECT count(*)::int AS n FROM "ProductPriceChange" WHERE "productId"=$1', [brandedProductId])).n, 4);
+  assert.equal((await one('SELECT count(*)::int AS n FROM "InventoryMovement" WHERE "productId"=$1 AND type=$2', [brandedProductId, "OPENING_STOCK"])).n, 1);
   assert.equal((await post(register(" test   inventory CHAIR "))).value.success,false);
   await assert.rejects(db.query('UPDATE "Product" SET "knownInventoryCost"=3 WHERE id=$1',[productId]),{code:"23514"});
   const opening=await one('SELECT type,"previousStock","resultingStock",quantity FROM "InventoryMovement" WHERE "productId"=$1',[productId]);
@@ -89,10 +103,11 @@ export async function verifyProductInventory({ db, admin, staff, actions, fetchE
   assert.equal((await post(batch)).value.success,false);
   assert.equal((await one('SELECT "stockQuantity" FROM "Product" WHERE id=$1',[productId])).stockQuantity,9);
   const raceSale = await prepareSale(productId, null, 2);
-  const [received] = await Promise.all([
+  const [received, saleResult] = await Promise.all([
     post({kind:"RECEIPT",day,entries:[{productId,variantId:null,stock:9,quantity:"1"}]}),
     raceSale.post(),
   ]);
+  assert.equal(saleResult.response.ok, true, `Concurrent synthetic sale request failed: ${JSON.stringify(saleResult.value)}`);
   assert.ok(await one('SELECT id FROM "Sale" WHERE "billNumber"=$1',[raceSale.bill]));
   const expectedStock = 7 + Number(received.value.success);
   assert.equal((await one('SELECT "stockQuantity" FROM "Product" WHERE id=$1',[productId])).stockQuantity,expectedStock);

@@ -26,7 +26,12 @@ test("directory selection uses the Sales table header and preserves the workspac
   await row(page,"Visual Item 01").getByRole("checkbox").check();
   await expect(region(page).getByText("1 selected")).toBeVisible();
   await expect(region(page).getByRole("link",{name:"View"}).locator("svg")).toBeVisible();
-  await expect(region(page).getByRole("link",{name:"Edit"}).locator("svg")).toBeVisible();
+  await expect(region(page).getByRole("button",{name:"Edit"}).locator("svg")).toBeVisible();
+  await region(page).getByRole("button",{name:"Edit"}).click();
+  await expect(page.getByRole("dialog",{name:"Edit Product"})).toBeVisible();
+  await expect(page.getByLabel("Product name")).toHaveValue("Visual Item 01");
+  await page.getByRole("dialog",{name:"Edit Product"}).getByRole("button",{name:"Cancel"}).click();
+  await expect(page.getByRole("dialog",{name:"Edit Product"})).toHaveCount(0);
   await expect(region(page).getByRole("button",{name:"Deactivate"}).locator("svg")).toBeVisible();
   await expect(region(page).locator("..").getByRole("table")).toBeVisible();
   await expect(page.getByText("Available stock units",{exact:true})).toBeVisible();
@@ -39,7 +44,7 @@ test("directory selection uses the Sales table header and preserves the workspac
   await expect(page).toHaveURL(/page=3/);
   await row(page,"Visual Item 22").getByRole("checkbox").check();
   await expect(region(page).getByText("2 selected")).toBeVisible();
-  await expect(region(page).getByRole("link",{name:"Edit"})).toHaveCount(0);
+  await expect(region(page).getByRole("button",{name:"Edit"})).toHaveCount(0);
   await shot(page,info,"03-products-multiple");
   await page.getByRole("textbox",{name:"Search records"}).fill("Visual Item 21");
   await expect(page).toHaveURL(/q=Visual\+Item\+21/);
@@ -66,8 +71,30 @@ test("directory selection uses the Sales table header and preserves the workspac
   for (const [scope,name,number] of [["brands","Visual Brand A","05"],["categories","Visual Category","06"]]) {
     await page.goto("/products/" + scope);
     await row(page,name).getByRole("checkbox").check();
-    await expect(region(page).getByRole("link",{name:"Edit"})).toBeVisible();
+    const edit = region(page).getByRole("button",{name:"Edit",exact:true});
+    await expect(edit).toBeVisible();
+    await edit.click();
+    const label = scope === "brands" ? "Brand" : "Category";
+    const dialog = page.getByRole("dialog",{name:`Edit ${label}`});
+    await expect(dialog.getByLabel(`${label} name`)).toHaveValue(name);
+    await dialog.getByRole("button",{name:"Cancel"}).click();
+    await expect(dialog).toHaveCount(0);
     await shot(page,info,number + "-" + scope + "-selection");
+    const detailsHref = await row(page,name).getByRole("link",{name,exact:true}).getAttribute("href");
+    expect(detailsHref).toBeTruthy();
+    await page.goto(detailsHref!);
+    await expect(page.getByRole("heading",{name,level:2})).toBeVisible();
+    await page.getByRole("button",{name:`Edit ${scope === "brands" ? "brand" : "category"}: ${name}`,exact:true}).click();
+    const detailDialog = page.getByRole("dialog",{name:`Edit ${label}`});
+    await expect(detailDialog.getByLabel(`${label} name`)).toHaveValue(name);
+    await detailDialog.getByRole("button",{name:"Cancel"}).click();
+    const legacyEditUrl = new URL(page.url());
+    legacyEditUrl.searchParams.set("edit","1");
+    await page.goto(legacyEditUrl.toString());
+    const legacyDialog = page.getByRole("dialog",{name:`Edit ${label}`});
+    await expect(legacyDialog.getByLabel(`${label} name`)).toHaveValue(name);
+    await legacyDialog.getByRole("button",{name:"Cancel"}).click();
+    await expect(page).not.toHaveURL(/(?:\?|&)edit=1(?:&|$)/);
   }
   const bill = process.env.INVENTORY_COST_REVIEW_BILL;
   if (bill) {
@@ -166,7 +193,7 @@ test("variant pricing and inventory cost use compact reviewed dialogs", async ({
   await page.locator("#inventory-reason").click();
   await page.getByRole("option",{name:"Physical count correction"}).click();
   await page.getByLabel(/Notes/).fill("Synthetic additional unit with incomplete cost");
-  await page.getByRole("button",{name:"Review stock change"}).click();
+  await page.getByRole("button",{name:"Review Stock In"}).click();
   await page.getByRole("button",{name:"Post stock"}).click();
   await expect(page.getByRole("alertdialog")).toHaveCount(0);
   await page.goto("/products/polish-washer");

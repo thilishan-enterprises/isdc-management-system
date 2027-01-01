@@ -11,24 +11,29 @@ import {
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
+  ArrowLeft,
   Archive,
+  BadgeDollarSign,
+  CircleCheck,
   Ellipsis,
   Pencil,
   RotateCcw,
   X,
   ArrowDownToLine,
-  ArrowRight,
   Boxes,
   Check,
   CircleAlert,
   CloudUpload,
+  ExternalLink,
   FileSpreadsheet,
   Package,
+  PackagePlus,
   Plus,
   Trash2,
   Layers3,
 } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 import { AppInput } from "@/components/common/app-input";
 import { AppSearchSelect } from "@/components/common/app-search-select";
 import {
@@ -62,10 +67,7 @@ import {
   PageStats,
   PageStatsToolbarToggle,
 } from "@/components/common/page-stats";
-import {
-  DataTableToolbar,
-  type DataTableFilter,
-} from "@/components/common/data-table-toolbar";
+import { DataTableToolbar } from "@/components/common/data-table-toolbar";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Popover,
@@ -75,26 +77,34 @@ import {
 } from "@/components/ui/popover";
 import {
   saveInventory,
-  searchInventory,
+  readProductForEdit,
+  readCatalogLifecycle,
+  searchInventoryPage,
   searchProductOptions,
   searchProductsForBrandVariant,
   previewProductImport,
   confirmProductImport,
   refreshStockReview,
+  reviewCatalogDeletion,
+  deleteCatalogPermanently,
 } from "./actions";
+import type { CatalogDeletionKind } from "@/lib/catalog-deletion";
 import type { StockItem, VariantInput } from "@/lib/product-inventory";
 import type {
   InventoryImport,
   InventoryImportKind,
 } from "@/lib/product-import";
-import { checkInventoryPreviewSize, parseInventoryWorkbook } from "@/lib/inventory-workbook";
+import type { InventoryResult } from "@/lib/product-inventory";
+import {
+  checkInventoryPreviewSize,
+  parseInventoryWorkbook,
+} from "@/lib/inventory-workbook";
 
 type Command = Parameters<typeof saveInventory>[0];
 type CommandBody<T = Command> = T extends Command ? Omit<T, "key"> : never;
 type Choice = { id: string; name: string };
 
 function useInventorySave() {
-  const router = useRouter();
   const key = useRef("");
   const sending = useRef(false);
   const [pending, setPending] = useState(false);
@@ -115,7 +125,6 @@ function useInventorySave() {
       }
       key.current = "";
       notify.success("Inventory saved");
-      router.refresh();
       return result.result;
     } catch {
       setError("Could not confirm the response. Retry the same submission.");
@@ -132,33 +141,14 @@ export function InventoryStatistics({
   children,
   toolbar,
   trailing,
-  filters,
 }: {
   children: ReactNode;
   toolbar: ReactNode;
   trailing: ReactNode;
-  filters: DataTableFilter[];
 }) {
   const [visible, setVisible] = useState(true);
   return (
     <>
-      <DataTableToolbar
-        standalone
-        searchPlaceholder="Product, brand, category or ID"
-        filters={filters}
-        actions={
-          <>
-            {toolbar}
-            <div className="ml-auto flex shrink-0 items-center gap-1.5">
-              {trailing}
-              <PageStatsToolbarToggle
-                visible={visible}
-                onVisibleChange={setVisible}
-              />
-            </div>
-          </>
-        }
-      />
       {visible && (
         <div className="[&>section>div]:grid-cols-2 xl:[&>section>div]:grid-cols-4">
           <PageStats showToggle={false} visible={visible}>
@@ -166,6 +156,23 @@ export function InventoryStatistics({
           </PageStats>
         </div>
       )}
+      <DataTableToolbar
+        standalone
+        searchPlaceholder="Product, brand, category or ID"
+        actions={
+          <>
+            {toolbar}
+            <div className="ml-auto flex shrink-0 items-center gap-1.5">
+              {trailing}
+              <PageStatsToolbarToggle
+                size="icon-lg"
+                visible={visible}
+                onVisibleChange={setVisible}
+              />
+            </div>
+          </>
+        }
+      />
     </>
   );
 }
@@ -247,7 +254,14 @@ const blankVariant = (): VariantInput => ({
   threshold: "0",
 });
 const hasVariantDraft = (variant: VariantInput) =>
-  Boolean(variant.brandId || variant.price || variant.buyingPrice || variant.salesCommission || variant.quantity || variant.threshold !== "0");
+  Boolean(
+    variant.brandId ||
+    variant.price ||
+    variant.buyingPrice ||
+    variant.salesCommission ||
+    variant.quantity ||
+    variant.threshold !== "0",
+  );
 function VariantFields({
   row,
   index,
@@ -268,7 +282,7 @@ function VariantFields({
   unavailable?: string[];
 }) {
   return (
-    <div className="grid items-end gap-3 sm:grid-cols-2 xl:grid-cols-3">
+    <div className="grid items-start gap-3 sm:grid-cols-2 xl:grid-cols-3">
       {branded && (
         <FormField label="Brand" htmlFor={`inventory-brand-${index}`} required>
           <OptionSearch
@@ -301,7 +315,9 @@ function VariantFields({
           <AppInput
             id={`${field}-${index}`}
             inputMode={
-              field === "price" || field === "buyingPrice" || field === "salesCommission"
+              field === "price" ||
+              field === "buyingPrice" ||
+              field === "salesCommission"
                 ? "decimal"
                 : "numeric"
             }
@@ -310,11 +326,17 @@ function VariantFields({
               onChange({ ...row, [field]: event.target.value })
             }
             required={field === "price"}
-            placeholder={field === "quantity" || field === "buyingPrice" ? "Not recorded" : undefined}
+            placeholder={
+              field === "quantity" || field === "buyingPrice"
+                ? "Not recorded"
+                : undefined
+            }
           />
-          {field === "buyingPrice" && <p className="text-xs text-muted-foreground">Leave blank if the buying price is not available.</p>}
-          {field === "salesCommission" && <p className="text-xs text-muted-foreground">Leave blank if unknown. Enter 0 for no commission.</p>}
-          {field === "quantity" && <p className="text-xs text-muted-foreground">Leave blank if the actual stock quantity is not available.</p>}
+          {field === "salesCommission" && (
+            <p className="text-xs text-muted-foreground">
+              Leave blank if unknown. Enter 0 for no commission.
+            </p>
+          )}
         </FormField>
       ))}
     </div>
@@ -353,18 +375,43 @@ function SectionBack({
     </HeaderBackLink>
   );
 }
+export type ProductEditorData = {
+  initial: { id: string; name: string; version: string; category?: Choice };
+  initialVariants: {
+    id: string;
+    version: string;
+    brandId: string;
+    brand: Choice;
+    canReassign: boolean;
+  }[];
+};
+
 export function ProductEditor({
   initial,
   initialBrand,
   initialVariants = [],
   backHref,
   backLabel,
+  modal = false,
+  registrationWorkspace = false,
+  onCancel,
+  onSaved,
 }: {
   initial?: { id: string; name: string; version: string; category?: Choice };
   initialBrand?: Choice;
-  initialVariants?: { id: string; version: string; brandId: string; brand: Choice; canReassign: boolean }[];
+  initialVariants?: {
+    id: string;
+    version: string;
+    brandId: string;
+    brand: Choice;
+    canReassign: boolean;
+  }[];
   backHref?: string;
   backLabel?: string;
+  modal?: boolean;
+  registrationWorkspace?: boolean;
+  onCancel?: () => void;
+  onSaved?: (productId: string) => void;
 }) {
   const formId = useId();
   const [name, setName] = useState(initial?.name ?? "");
@@ -374,14 +421,27 @@ export function ProductEditor({
   );
   const [brandAssignments, setBrandAssignments] = useState(initialVariants);
   const [brandReason, setBrandReason] = useState("");
-  const hasBrandChanges = brandAssignments.some(row => row.brandId !== initialVariants.find(original => original.id === row.id)?.brandId);
+  const hasBrandChanges = brandAssignments.some(
+    (row) =>
+      row.brandId !==
+      initialVariants.find((original) => original.id === row.id)?.brandId,
+  );
   const [branded, setBranded] = useState(Boolean(initialBrand));
   const [unbranded, setUnbranded] = useState(blankVariant);
   const [variants, setVariants] = useState<
     { key: number; value: VariantInput; brand?: Choice }[]
-  >([{ key: 0, value: initialBrand ? { ...blankVariant(), brandId: initialBrand.id } : blankVariant(), brand: initialBrand }]);
+  >([
+    {
+      key: 0,
+      value: initialBrand
+        ? { ...blankVariant(), brandId: initialBrand.id }
+        : blankVariant(),
+      brand: initialBrand,
+    },
+  ]);
   const nextRow = useRef(1);
   const router = useRouter();
+  const { requestNavigation } = useUnsavedChangesGuard();
   const [saved, setSaved] = useState(false);
   const { save, pending, error } = useInventorySave();
   const selectedRows: typeof variants = branded
@@ -395,7 +455,15 @@ export function ProductEditor({
     setBrandReason("");
     setBranded(Boolean(initialBrand));
     setUnbranded(blankVariant());
-    setVariants([{ key: 0, value: initialBrand ? { ...blankVariant(), brandId: initialBrand.id } : blankVariant(), brand: initialBrand }]);
+    setVariants([
+      {
+        key: 0,
+        value: initialBrand
+          ? { ...blankVariant(), brandId: initialBrand.id }
+          : blankVariant(),
+        brand: initialBrand,
+      },
+    ]);
     nextRow.current = 1;
   }
   useUnsavedChanges(
@@ -410,7 +478,7 @@ export function ProductEditor({
   );
   return (
     <form
-      className="mx-auto"
+      className={`mx-auto ${registrationWorkspace ? "lg:flex lg:h-full lg:min-h-0 lg:w-full lg:flex-col" : ""}`}
       onSubmit={async (event) => {
         event.preventDefault();
         const result = await save(
@@ -421,8 +489,19 @@ export function ProductEditor({
                 version: initial.version,
                 name,
                 categoryId,
-                variantChanges: brandAssignments.flatMap(row => row.brandId !== initialVariants.find(original => original.id === row.id)?.brandId
-                  ? [{ variantId: row.id, version: row.version, brandId: row.brandId }] : []),
+                variantChanges: brandAssignments.flatMap((row) =>
+                  row.brandId !==
+                  initialVariants.find((original) => original.id === row.id)
+                    ?.brandId
+                    ? [
+                        {
+                          variantId: row.id,
+                          version: row.version,
+                          brandId: row.brandId,
+                        },
+                      ]
+                    : [],
+                ),
                 reason: brandReason,
               }
             : {
@@ -437,25 +516,38 @@ export function ProductEditor({
         if (result?.productId) {
           setSaved(true);
           if (!initial) resetDraft();
-          router.push(
-            backHref ?? "/products/" + result.productId,
-          );
+          if (onSaved) onSaved(result.productId);
+          else router.push(backHref ?? "/products/" + result.productId);
         }
       }}
     >
       <fieldset
         disabled={pending}
-        className="grid min-w-0 items-start gap-3 lg:grid-cols-[minmax(0,1fr)_16rem]"
+        className={
+          modal
+            ? "min-w-0"
+            : registrationWorkspace
+              ? "grid min-w-0 gap-3 lg:h-full lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(0,1fr)_16rem] lg:grid-rows-1 lg:items-stretch lg:overflow-hidden"
+              : "grid min-w-0 items-start gap-3 lg:grid-cols-[minmax(0,1fr)_16rem]"
+        }
       >
-        <div className="min-w-0 space-y-3">
-          <section className="space-y-3 rounded-xl border bg-card p-4">
-            <SectionHeading
-              title="Product information"
-              backHref={
-                backHref ?? (initial ? "/products/" + initial.id : "/products")
-              }
-              backLabel={backLabel ?? (initial ? "Product details" : "Products directory")}
-            />
+        <div data-product-form-scroll={registrationWorkspace ? "" : undefined} className={`min-w-0 space-y-3 ${registrationWorkspace ? "lg:min-h-0 lg:overflow-y-auto lg:overscroll-contain lg:pr-1" : ""}`}>
+          <section className="space-y-3 rounded-xl border bg-card p-3 sm:p-4">
+            {modal ? (
+              <h2 className="text-sm font-semibold">Product information</h2>
+            ) : (
+              <SectionHeading
+                title="Product information"
+                backHref={
+                  backHref ??
+                  (initial ? "/products/" + initial.id : "/products")
+                }
+                backLabel={
+                  backLabel ??
+                  (initial ? "Product details" : "Products directory")
+                }
+              />
+            )}
             <div className="grid items-start gap-3 sm:grid-cols-2">
               <FormField
                 label="Product name"
@@ -484,37 +576,135 @@ export function ProductEditor({
                 />
               </FormField>
             </div>
-            {initial && <section className="space-y-3 rounded-lg border bg-muted/15 p-3">
-              <div><h3 className="text-sm font-semibold">{initialVariants.length > 1 ? "Associated Brands" : initialVariants.length === 1 ? "Brand" : "Product structure"}</h3>
-                <p className="mt-0.5 text-xs text-muted-foreground">{initialVariants.length ? "Each brand identifies a separate inventory variant." : "This product currently has one unbranded inventory item."}</p></div>
-              {!initialVariants.length ? <div className="rounded-md bg-background px-3 py-2 text-sm font-medium">Unbranded
-                <p className="mt-1 text-xs font-normal text-muted-foreground">This product remains unbranded. Products with existing stock or history are not converted into variants.</p>
-              </div> : <div className="max-h-72 space-y-3 overflow-y-auto pr-1">{brandAssignments.map((row, index) => <div key={row.id} className="grid gap-2 rounded-md border bg-background p-3 sm:grid-cols-[minmax(0,1fr)_minmax(13rem,1fr)] sm:items-end">
-                <div className="min-w-0"><p className="text-xs font-medium text-muted-foreground">{initialVariants.length > 1 ? `Variant ${index + 1}` : "Assigned brand"}</p><p className="truncate text-sm font-semibold">{row.brand.name}</p></div>
-                <FormField label={initialVariants.length > 1 ? `Brand for ${row.brand.name}` : "Brand"} htmlFor={`${formId}-brand-${row.id}`}>
-                  <OptionSearch kind="brand" id={`${formId}-brand-${row.id}`} value={row.brandId} initial={row.brand}
-                    disabled={!row.canReassign} unavailable={brandAssignments.filter(other => other.id !== row.id).map(other => other.brandId)}
-                    onSelection={choice => { if (choice) setBrandAssignments(current => current.map(other => other.id === row.id ? { ...other, brand: choice } : other)); }}
-                    onChange={brandId => setBrandAssignments(current => current.map(other => other.id === row.id ? { ...other, brandId } : other))} />
-                </FormField>
-                {!row.canReassign && <p className="text-xs text-muted-foreground sm:col-span-2">This variant has stock or operational history, so its brand identity is locked. Add another brand variant separately.</p>}
-              </div>)}</div>}
-              {initialVariants.length > 0 && <AddInventoryBrand productId={initial.id} productName={initial.name} />}
-              {hasBrandChanges && <FormField label="Reason for brand reassignment" htmlFor={formId + "-brand-reason"} required>
-                <AppInput id={formId + "-brand-reason"} value={brandReason} minLength={5} maxLength={1000} placeholder="Explain the brand correction" onChange={event => setBrandReason(event.target.value)} required />
-              </FormField>}
-            </section>}
-            <Link
-              href="/products/categories"
-              target="_blank"
-              className="inline-flex text-xs font-medium text-primary hover:underline"
-            >
-              Manage categories in a new tab
-            </Link>
+            {initial && (
+              <section className="space-y-3 rounded-lg border bg-muted/15 p-3">
+                <div>
+                  <h3 className="text-sm font-semibold">
+                    {initialVariants.length > 1
+                      ? "Associated Brands"
+                      : initialVariants.length === 1
+                        ? "Brand"
+                        : "Product structure"}
+                  </h3>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    {initialVariants.length
+                      ? "Each brand identifies a separate inventory variant."
+                      : "This product currently has one unbranded inventory item."}
+                  </p>
+                </div>
+                {!initialVariants.length ? (
+                  <div className="rounded-md bg-background px-3 py-2 text-sm font-medium">
+                    Unbranded
+                    <p className="mt-1 text-xs font-normal text-muted-foreground">
+                      This product remains unbranded. Products with existing
+                      stock or history are not converted into variants.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="max-h-72 space-y-3 overflow-y-auto pr-1">
+                    {brandAssignments.map((row, index) => (
+                      <div
+                        key={row.id}
+                        className="grid gap-2 rounded-md border bg-background p-3 sm:grid-cols-[minmax(0,1fr)_minmax(13rem,1fr)]"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-medium text-muted-foreground">
+                            {initialVariants.length > 1
+                              ? `Variant ${index + 1}`
+                              : "Assigned brand"}
+                          </p>
+                          <p className="truncate text-sm font-semibold">
+                            {row.brand.name}
+                          </p>
+                        </div>
+                        <FormField
+                          label={
+                            initialVariants.length > 1
+                              ? `Brand for ${row.brand.name}`
+                              : "Brand"
+                          }
+                          htmlFor={`${formId}-brand-${row.id}`}
+                        >
+                          <OptionSearch
+                            kind="brand"
+                            id={`${formId}-brand-${row.id}`}
+                            value={row.brandId}
+                            initial={row.brand}
+                            disabled={!row.canReassign}
+                            unavailable={brandAssignments
+                              .filter((other) => other.id !== row.id)
+                              .map((other) => other.brandId)}
+                            onSelection={(choice) => {
+                              if (choice)
+                                setBrandAssignments((current) =>
+                                  current.map((other) =>
+                                    other.id === row.id
+                                      ? { ...other, brand: choice }
+                                      : other,
+                                  ),
+                                );
+                            }}
+                            onChange={(brandId) =>
+                              setBrandAssignments((current) =>
+                                current.map((other) =>
+                                  other.id === row.id
+                                    ? { ...other, brandId }
+                                    : other,
+                                ),
+                              )
+                            }
+                          />
+                        </FormField>
+                        {!row.canReassign && (
+                          <p className="text-xs text-muted-foreground sm:col-span-2">
+                            This variant has stock or operational history, so
+                            its brand identity is locked. Add another brand
+                            variant separately.
+                          </p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {initialVariants.length > 0 && !modal && (
+                  <AddInventoryBrand
+                    productId={initial.id}
+                    productName={initial.name}
+                  />
+                )}
+                {hasBrandChanges && (
+                  <FormField
+                    label="Reason for brand reassignment"
+                    htmlFor={formId + "-brand-reason"}
+                    required
+                  >
+                    <AppInput
+                      id={formId + "-brand-reason"}
+                      value={brandReason}
+                      minLength={5}
+                      maxLength={1000}
+                      placeholder="Explain the brand correction"
+                      onChange={(event) => setBrandReason(event.target.value)}
+                      required
+                    />
+                  </FormField>
+                )}
+              </section>
+            )}
+            {!modal && (
+              <Link
+                href="/products/categories"
+                target="_blank"
+                className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 underline underline-offset-4 hover:text-blue-800 dark:text-blue-300 dark:hover:text-blue-200"
+              >
+                Manage categories in a new tab
+                <ExternalLink className="size-3" aria-hidden="true" />
+              </Link>
+            )}
           </section>
           {!initial && (
             <>
-              <section className="space-y-2 rounded-xl border bg-card p-4">
+              <section className="space-y-2 rounded-xl border bg-card p-3 sm:p-4">
                 <h2 className="text-sm font-semibold">Product structure</h2>
                 <RadioGroup
                   aria-label="Product structure"
@@ -567,14 +757,18 @@ export function ProductEditor({
                   ))}
                 </RadioGroup>
               </section>
-              <section className="space-y-3 rounded-xl border bg-card p-4">
-                <h2 className="text-sm font-semibold">
+              <section className="space-y-3 rounded-xl border bg-card p-3 sm:p-4">
+                <h2 className="flex items-center gap-2 text-sm font-semibold">
+                  <BadgeDollarSign
+                    className="size-4 text-primary"
+                    aria-hidden="true"
+                  />
                   Pricing &amp; inventory
                 </h2>
                 {selectedRows.map(({ key, value, brand }) => (
                   <div
                     key={key}
-                    className={`grid min-w-0 items-end gap-2 rounded-lg border bg-muted/15 p-3 ${branded && variants.length > 1 ? "xl:grid-cols-[minmax(0,1fr)_auto]" : ""}`}
+                    className={`grid min-w-0 items-start gap-2 rounded-lg border bg-muted/15 p-3 ${branded && variants.length > 1 ? "xl:grid-cols-[minmax(0,1fr)_auto]" : ""}`}
                   >
                     <VariantFields
                       row={value}
@@ -645,9 +839,10 @@ export function ProductEditor({
                     <Link
                       href="/products/brands"
                       target="_blank"
-                      className="text-sm text-primary underline"
+                      className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 underline underline-offset-4 hover:text-blue-800 dark:text-blue-300 dark:hover:text-blue-200"
                     >
                       Manage brands in a new tab
+                      <ExternalLink className="size-3" aria-hidden="true" />
                     </Link>
                   </div>
                 )}
@@ -655,83 +850,273 @@ export function ProductEditor({
             </>
           )}
         </div>
-        <aside className="min-w-0 space-y-3 rounded-xl border bg-card p-4 lg:sticky lg:top-21">
-          <h2 className="flex items-center gap-2 text-sm font-semibold">
-            <Package className="size-4 text-primary" aria-hidden="true" />
-            {initial ? "Edit summary" : "Registration summary"}
-          </h2>
-          <dl className="space-y-2 rounded-lg bg-muted/45 p-3 text-xs">
-            <div>
-              <dt className="text-muted-foreground">Product</dt>
-              <dd className="wrap-anywhere font-medium">
-                {name.trim() || "â€”"}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-muted-foreground">Category</dt>
-              <dd className="wrap-anywhere font-medium">
-                {categoryName || "None"}
-              </dd>
-            </div>
-            {!initial && (
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <dt className="text-muted-foreground">Variants</dt>
-                  <dd className="font-semibold tabular-nums">
-                    {branded ? variants.length : 0}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-muted-foreground">Recorded opening units</dt>
-                  <dd className="font-semibold tabular-nums">
-                    {selectedRows.every(row => !row.value.quantity) ? "Not recorded" : selectedRows
-                      .reduce(
-                        (sum, row) =>
-                          sum +
-                          (/^\d{1,10}$/.test(row.value.quantity)
-                            ? Number(row.value.quantity)
-                            : 0),
-                        0,
-                      )
-                      .toLocaleString()}
-                    {selectedRows.some(row => row.value.quantity) && selectedRows.some(row => !row.value.quantity) && " (partial)"}
-                  </dd>
-                </div>
+        {!modal && (
+          <aside data-product-summary-scroll={registrationWorkspace ? "" : undefined} className={`min-w-0 space-y-3 rounded-xl border bg-card p-3 sm:p-4 ${registrationWorkspace ? "lg:sticky lg:top-0 lg:max-h-full lg:min-h-0 lg:self-start lg:overflow-y-auto lg:overscroll-contain" : "lg:sticky lg:top-21"}`}>
+            <h2 className="flex items-center gap-2 text-sm font-semibold">
+              <Package className="size-4 text-primary" aria-hidden="true" />
+              {initial ? "Edit summary" : "Registration summary"}
+            </h2>
+            <dl className="space-y-2 rounded-lg bg-muted/45 p-3 text-xs">
+              <div>
+                <dt className="text-muted-foreground">Product</dt>
+                <dd className="wrap-anywhere font-medium">
+                  {name.trim() || "-"}
+                </dd>
               </div>
+              <div>
+                <dt className="text-muted-foreground">Category</dt>
+                <dd className="wrap-anywhere font-medium">
+                  {categoryName || "None"}
+                </dd>
+              </div>
+              {!initial && (
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <dt className="text-muted-foreground">Variants</dt>
+                    <dd className="font-semibold tabular-nums">
+                      {branded ? variants.length : 0}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">
+                      Recorded opening units
+                    </dt>
+                    <dd className="font-semibold tabular-nums">
+                      {selectedRows.every((row) => !row.value.quantity)
+                        ? "Not recorded"
+                        : selectedRows
+                            .reduce(
+                              (sum, row) =>
+                                sum +
+                                (/^\d{1,10}$/.test(row.value.quantity)
+                                  ? Number(row.value.quantity)
+                                  : 0),
+                              0,
+                            )
+                            .toLocaleString()}
+                      {selectedRows.some((row) => row.value.quantity) &&
+                        selectedRows.some((row) => !row.value.quantity) &&
+                        " (partial)"}
+                    </dd>
+                  </div>
+                </div>
+              )}
+            </dl>
+            {!initial && (
+              <RegistrationValuation
+                rows={selectedRows.map((row) => row.value)}
+              />
             )}
-          </dl>
-          {!initial && (
-            <RegistrationValuation
-              rows={selectedRows.map((row) => row.value)}
-            />
-          )}
-          {initial && (
-            <p className="text-xs text-muted-foreground">
-              Stock changes and price updates are recorded separately from
-              product details.
-            </p>
-          )}
+            {initial && (
+              <p className="text-xs text-muted-foreground">
+                Stock changes and price updates are recorded separately from
+                product details.
+              </p>
+            )}
+            {error && (
+              <p role="alert" className="text-sm text-destructive">
+                {error}
+              </p>
+            )}
+            <Button
+              className="w-full"
+              type="submit"
+              disabled={
+                pending ||
+                (branded && variants.some((row) => !row.value.brandId)) ||
+                (hasBrandChanges && brandReason.trim().length < 5)
+              }
+            >
+              {!pending && !initial && (
+                <PackagePlus className="size-4" aria-hidden="true" />
+              )}
+              {pending
+                ? "Savingâ€¦"
+                : initial
+                  ? "Save product details"
+                  : "Register product"}
+            </Button>
+          </aside>
+        )}
+      </fieldset>
+      {modal && (
+        <>
           {error && (
-            <p role="alert" className="text-sm text-destructive">
+            <p role="alert" className="mt-3 text-sm text-destructive">
               {error}
             </p>
           )}
-          <Button
-            className="w-full"
-            type="submit"
-            disabled={pending || (branded && variants.some((row) => !row.value.brandId)) || (hasBrandChanges && brandReason.trim().length < 5)}
-          >
-            {pending
-              ? "Savingâ€¦"
-              : initial
-                ? "Save product details"
-                : "Register product"}
-          </Button>
-        </aside>
-      </fieldset>
+          <footer className="mt-3 flex flex-wrap justify-end gap-2 border-t pt-3">
+            <Button
+              type="button"
+              size="lg"
+              variant="outline"
+              disabled={pending}
+              onClick={() => onCancel && requestNavigation(onCancel)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              size="lg"
+              disabled={
+                pending || (hasBrandChanges && brandReason.trim().length < 5)
+              }
+            >
+              {pending ? "Savingâ€¦" : "Save Changes"}
+            </Button>
+          </footer>
+        </>
+      )}
     </form>
   );
 }
+
+export function ProductEditDialog({
+  productId,
+  productName,
+  triggerLabel = "Edit Product",
+  contextual = false,
+  initial,
+}: {
+  productId: string;
+  productName?: string;
+  triggerLabel?: string;
+  contextual?: boolean;
+  initial?: ProductEditorData;
+}) {
+  const { requestNavigation } = useUnsavedChangesGuard();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const [loaded, setLoaded] = useState<ProductEditorData>();
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const loadingRef = useRef(false);
+  const data = initial ?? loaded;
+
+  async function openEditor() {
+    setOpen(true);
+    setLoadError("");
+    if (initial || loaded || loadingRef.current) return;
+    loadingRef.current = true;
+    setLoading(true);
+    try {
+      const result = await readProductForEdit(productId);
+      if (result) setLoaded(result);
+      else
+        setLoadError(
+          "This product is unavailable. Refresh the directory and try again.",
+        );
+    } catch {
+      setLoadError(
+        "Could not load this product. Your directory remains unchanged.",
+      );
+    } finally {
+      loadingRef.current = false;
+      setLoading(false);
+    }
+  }
+
+  function closeEditor() {
+    setOpen(false);
+    setLoaded(undefined);
+    setLoadError("");
+  }
+
+  return (
+    <Dialog.Root
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (nextOpen) void openEditor();
+        else requestNavigation(closeEditor);
+      }}
+    >
+      <Dialog.Trigger
+        render={
+          <Button
+            ref={trigger}
+            type="button"
+            variant="outline"
+            size={contextual ? "sm" : "default"}
+            className="border-emerald-700/25 bg-emerald-500/5 text-emerald-800 hover:bg-emerald-500/10 dark:border-emerald-300/25 dark:text-emerald-200"
+            aria-label={
+              contextual
+                ? triggerLabel
+                : `${triggerLabel}: ${productName ?? "product"}`
+            }
+          >
+            <Pencil aria-hidden="true" />
+            {triggerLabel}
+          </Button>
+        }
+      />
+      {open && (
+        <Dialog.Portal>
+          <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] data-closed:animate-out data-closed:fade-out-0 data-open:animate-in data-open:fade-in-0 motion-reduce:animate-none" />
+          <Dialog.Viewport className="fixed inset-0 z-50 grid place-items-center overflow-y-auto p-3">
+            <Dialog.Popup
+              finalFocus={trigger}
+              className="flex max-h-[calc(100dvh-1.5rem)] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-border bg-background shadow-2xl outline-none data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 motion-reduce:animate-none"
+            >
+              <header className="flex shrink-0 items-start justify-between gap-3 border-b p-4">
+                <div className="min-w-0">
+                  <Dialog.Title className="text-base font-semibold">
+                    Edit Product
+                  </Dialog.Title>
+                  <Dialog.Description className="mt-1 truncate text-xs text-muted-foreground">
+                    {data?.initial.name ?? productName}
+                  </Dialog.Description>
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Close dialog"
+                  disabled={loading}
+                  onClick={() => requestNavigation(closeEditor)}
+                >
+                  <X aria-hidden="true" />
+                </Button>
+              </header>
+              <div className="min-h-0 overflow-y-auto overscroll-contain p-3 sm:p-4">
+                {loading && (
+                  <div
+                    role="status"
+                    aria-label="Loading product details"
+                    aria-busy="true"
+                    className="space-y-2 py-4"
+                  >
+                    <Skeleton className="h-6 w-52 max-w-full" />
+                    <Skeleton className="h-10 w-full" />
+                    <Skeleton className="h-10 w-full" />
+                  </div>
+                )}
+                {loadError && (
+                  <p role="alert" className="py-3 text-sm text-destructive">
+                    {loadError}
+                  </p>
+                )}
+                {data && (
+                  <ProductEditor
+                    key={data.initial.version}
+                    initial={data.initial}
+                    initialVariants={data.initialVariants}
+                    modal
+                    onCancel={closeEditor}
+                    onSaved={() => {
+                      closeEditor();
+                    }}
+                  />
+                )}
+              </div>
+            </Dialog.Popup>
+          </Dialog.Viewport>
+        </Dialog.Portal>
+      )}
+    </Dialog.Root>
+  );
+}
+
 export function CatalogRegistration({ kind }: { kind: "BRAND" | "CATEGORY" }) {
   const [open, setOpen] = useState(false);
   const label = kind === "BRAND" ? "Add Brand" : "Add Category";
@@ -739,7 +1124,7 @@ export function CatalogRegistration({ kind }: { kind: "BRAND" | "CATEGORY" }) {
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
         render={
-          <Button type="button" size="sm">
+          <Button type="button" size="lg">
             <Plus aria-hidden="true" />
             {label}
           </Button>
@@ -759,6 +1144,8 @@ export function CatalogEditor({
   onSaved,
   lifecycleOnly = false,
   contextual = false,
+  modal = false,
+  onCancel,
 }: {
   kind: "BRAND" | "CATEGORY";
   initial?: {
@@ -771,7 +1158,10 @@ export function CatalogEditor({
   onSaved?: () => void;
   lifecycleOnly?: boolean;
   contextual?: boolean;
+  modal?: boolean;
+  onCancel?: () => void;
 }) {
+  const formId = useId();
   const [name, setName] = useState(initial?.name ?? "");
   const [active, setActive] = useState(initial?.active ?? true);
   const [reason, setReason] = useState("");
@@ -814,17 +1204,33 @@ export function CatalogEditor({
         else void submit();
       }}
     >
-      {!lifecycleOnly && (
-        <AppInput
-          aria-label={label + " name"}
-          placeholder={label + " name"}
-          value={name}
-          onChange={(event) => setName(event.target.value)}
-          required
-          maxLength={150}
-        />
-      )}
-      {initial && !lifecycleOnly && (
+      {!lifecycleOnly &&
+        (modal ? (
+          <FormField
+            label={label + " name"}
+            htmlFor={formId + "-name"}
+            required
+          >
+            <AppInput
+              id={formId + "-name"}
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              required
+              maxLength={150}
+              disabled={pending}
+            />
+          </FormField>
+        ) : (
+          <AppInput
+            aria-label={label + " name"}
+            placeholder={label + " name"}
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            required
+            maxLength={150}
+          />
+        ))}
+      {initial && !lifecycleOnly && !modal && (
         <label className="flex items-center gap-2 text-sm">
           <Checkbox checked={active} onCheckedChange={setActive} />
           Active
@@ -837,17 +1243,15 @@ export function CatalogEditor({
       )}
       {lifecycleOnly ? (
         <Button
-          size="sm"
+          size={contextual ? "sm" : "default"}
           variant="outline"
           type="button"
           disabled={pending}
           className={
-            contextual
-              ? selectionActionClass +
-                (initial?.active
-                  ? " text-destructive hover:text-destructive"
-                  : "")
-              : undefined
+            (contextual ? selectionActionClass : "") +
+            (initial?.active
+              ? " border-amber-700/25 bg-amber-500/5 text-amber-900 hover:bg-amber-500/10 hover:text-amber-900 dark:border-amber-300/25 dark:text-amber-200"
+              : " text-emerald-800 hover:text-emerald-900 dark:text-emerald-300 dark:hover:text-emerald-200")
           }
           onClick={() => {
             setActive(!initial?.active);
@@ -862,6 +1266,21 @@ export function CatalogEditor({
           )}
           {initial?.active ? "Deactivate" : "Reactivate"}
         </Button>
+      ) : modal ? (
+        <footer className="flex justify-end gap-2 border-t pt-3">
+          <Button
+            type="button"
+            size="lg"
+            variant="outline"
+            disabled={pending}
+            onClick={() => onCancel?.()}
+          >
+            Cancel
+          </Button>
+          <Button type="submit" size="lg" disabled={pending}>
+            {pending ? "Savingâ€¦" : "Save Changes"}
+          </Button>
+        </footer>
       ) : (
         <Button disabled={pending} size="sm" type="submit">
           {initial ? "Save changes" : "Register " + label.toLowerCase()}
@@ -895,6 +1314,351 @@ export function CatalogEditor({
   );
 }
 
+export type CatalogEditorData = {
+  id: string;
+  name: string;
+  active: boolean;
+  version: string;
+  impact: string;
+};
+
+export function CatalogEditDialog({
+  id,
+  kind,
+  initial,
+  initialOpen = false,
+  contextual = false,
+  onClose,
+  dismissHref,
+}: {
+  id: string;
+  kind: "BRAND" | "CATEGORY";
+  initial?: CatalogEditorData;
+  initialOpen?: boolean;
+  contextual?: boolean;
+  onClose?: () => void;
+  dismissHref?: string;
+}) {
+  const router = useRouter();
+  const { requestNavigation } = useUnsavedChangesGuard();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(initialOpen);
+  const [loaded, setLoaded] = useState<CatalogEditorData>();
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const loadingRef = useRef(false);
+  const loadRequest = useRef(0);
+  const data = initial ?? loaded;
+  const label = kind === "BRAND" ? "Brand" : "Category";
+
+  useEffect(
+    () => () => {
+      loadRequest.current += 1;
+    },
+    [],
+  );
+
+  async function openEditor() {
+    setOpen(true);
+    setLoadError("");
+    if (initial || loaded || loadingRef.current) return;
+    loadingRef.current = true;
+    const request = ++loadRequest.current;
+    setLoading(true);
+    try {
+      const result = await readCatalogLifecycle(
+        kind === "BRAND" ? "brands" : "categories",
+        id,
+      );
+      if (request === loadRequest.current) {
+        if (result) setLoaded(result);
+        else
+          setLoadError(
+            `This ${label.toLowerCase()} is unavailable. Refresh the directory and try again.`,
+          );
+      }
+    } catch {
+      if (request === loadRequest.current)
+        setLoadError(
+          `Could not load this ${label.toLowerCase()}. Your current page remains unchanged.`,
+        );
+    } finally {
+      if (request === loadRequest.current) {
+        loadingRef.current = false;
+        setLoading(false);
+      }
+    }
+  }
+
+  function closeEditor() {
+    loadRequest.current += 1;
+    loadingRef.current = false;
+    setOpen(false);
+    setLoaded(undefined);
+    setLoading(false);
+    setLoadError("");
+    onClose?.();
+    if (dismissHref) router.replace(dismissHref, { scroll: false });
+  }
+
+  return (
+    <Dialog.Root
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (nextOpen) void openEditor();
+        else requestNavigation(closeEditor);
+      }}
+    >
+      {!initialOpen && (
+        <Dialog.Trigger
+          render={
+            <Button
+              ref={trigger}
+              type="button"
+              variant="outline"
+              size={contextual ? "sm" : "default"}
+              className={`${contextual ? selectionActionClass + " " : ""}border-emerald-700/25 bg-emerald-500/5 text-emerald-800 hover:bg-emerald-500/10 dark:border-emerald-300/25 dark:text-emerald-200`}
+              aria-label={
+                contextual
+                  ? "Edit"
+                  : `Edit ${label.toLowerCase()}: ${data?.name ?? "record"}`
+              }
+            >
+              <Pencil aria-hidden="true" />
+              {contextual ? "Edit" : `Edit ${label}`}
+            </Button>
+          }
+        />
+      )}
+      {open && (
+        <Dialog.Portal>
+          <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] data-closed:animate-out data-closed:fade-out-0 data-open:animate-in data-open:fade-in-0 motion-reduce:animate-none" />
+          <Dialog.Viewport className="fixed inset-0 z-50 grid place-items-center overflow-y-auto p-3">
+            <Dialog.Popup
+              finalFocus={trigger}
+              className="flex max-h-[calc(100dvh-1.5rem)] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-border bg-background shadow-2xl outline-none data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 motion-reduce:animate-none"
+            >
+              <header className="flex shrink-0 items-start justify-between gap-3 border-b p-4">
+                <div className="min-w-0">
+                  <Dialog.Title className="text-base font-semibold">
+                    Edit {label}
+                  </Dialog.Title>
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Close dialog"
+                  disabled={loading}
+                  onClick={() => requestNavigation(closeEditor)}
+                >
+                  <X aria-hidden="true" />
+                </Button>
+              </header>
+              <div className="p-4">
+                {loading && (
+                  <div
+                    role="status"
+                    aria-label={`Loading ${label.toLowerCase()} details`}
+                    aria-busy="true"
+                    className="space-y-2 py-4"
+                  >
+                    <Skeleton className="h-6 w-52 max-w-full" />
+                    <Skeleton className="h-10 w-full" />
+                  </div>
+                )}
+                {loadError && (
+                  <p role="alert" className="py-3 text-sm text-destructive">
+                    {loadError}
+                  </p>
+                )}
+                {data && (
+                  <CatalogEditor
+                    key={data.version}
+                    kind={kind}
+                    initial={data}
+                    modal
+                    onCancel={() => requestNavigation(closeEditor)}
+                    onSaved={() => {
+                      closeEditor();
+                    }}
+                  />
+                )}
+              </div>
+            </Dialog.Popup>
+          </Dialog.Viewport>
+        </Dialog.Portal>
+      )}
+    </Dialog.Root>
+  );
+}
+
+type CatalogDeletionReviewData = Extract<
+  Awaited<ReturnType<typeof reviewCatalogDeletion>>,
+  { success: true }
+>["review"];
+
+export function CatalogDeleteDialog({
+  kind,
+  id,
+  initialName,
+  contextual = false,
+  returnHref,
+  onDeleted,
+}: {
+  kind: CatalogDeletionKind;
+  id: string;
+  initialName?: string;
+  contextual?: boolean;
+  returnHref?: string;
+  onDeleted?: () => void;
+}) {
+  const router = useRouter();
+  const [open, setOpen] = useState(false);
+  const [review, setReview] = useState<CatalogDeletionReviewData>();
+  const [loading, setLoading] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const requestKey = useRef("");
+  const label =
+    kind === "PRODUCT" ? "Product" : kind === "BRAND" ? "Brand" : "Category";
+
+  async function openReview() {
+    if (loading || pending) return;
+    requestKey.current = crypto.randomUUID();
+    setOpen(true);
+    setReview(undefined);
+    setError("");
+    setLoading(true);
+    try {
+      const result = await reviewCatalogDeletion(kind, id);
+      if (result.success) setReview(result.review);
+      else setError(result.error);
+    } catch {
+      setError("Could not check this record. Refresh and try again.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function closeReview() {
+    if (pending) return;
+    setOpen(false);
+    setReview(undefined);
+    setError("");
+    requestKey.current = "";
+  }
+
+  async function confirmDelete() {
+    if (!review || review.restrictions.length || pending || !requestKey.current)
+      return;
+    setPending(true);
+    setError("");
+    try {
+      const result = await deleteCatalogPermanently(
+        kind,
+        id,
+        requestKey.current,
+      );
+      if (!result.success) {
+        setError(result.error);
+        return;
+      }
+      setOpen(false);
+      requestKey.current = "";
+      onDeleted?.();
+      if (returnHref) router.push(returnHref);
+    } catch {
+      setError(
+        "Deletion could not be confirmed. Retry this request or refresh to check the record.",
+      );
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <>
+      <Button
+        type="button"
+        size={contextual ? "sm" : "default"}
+        variant="outline"
+        className={`${contextual ? selectionActionClass + " " : ""}border-destructive/35 bg-destructive/5 text-destructive hover:bg-destructive/10 hover:text-destructive`}
+        aria-label={
+          contextual
+            ? "Delete"
+            : `Delete ${label.toLowerCase()}${initialName ? `: ${initialName}` : ""}`
+        }
+        onClick={() => void openReview()}
+      >
+        <Trash2 aria-hidden="true" />
+        Delete
+      </Button>
+      {open && (
+        <ConfirmationDialog
+          open
+          compact
+          tone="destructive"
+          title={`Delete ${label.toLowerCase()} permanently?`}
+          description="This action permanently removes the catalogue record and cannot be undone. Historical sales, stock movements, price history, and audit records are preserved and block deletion when linked."
+          confirmLabel="Delete Permanently"
+          pending={pending}
+          confirmDisabled={
+            loading || pending || !review || review.restrictions.length > 0
+          }
+          onCancel={closeReview}
+          onConfirm={confirmDelete}
+        >
+          <div className="space-y-2 rounded-lg border bg-card p-3 text-sm">
+            <p className="text-xs text-muted-foreground">{label}</p>
+            <p className="wrap-anywhere font-semibold">
+              {review?.name ??
+                initialName ??
+                (loading
+                  ? `Checking ${label.toLowerCase()}â€¦`
+                  : "Record unavailable")}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              Deactivate preserves the record and is the available option when
+              deletion is restricted.
+            </p>
+            {review?.restrictions.length ? (
+              <ul
+                role="alert"
+                className="space-y-1 rounded-md border border-amber-500/25 bg-amber-500/10 p-2 text-xs text-amber-900 dark:text-amber-200"
+              >
+                {review.restrictions.map((restriction) => (
+                  <li key={restriction}>{restriction}</li>
+                ))}
+                <li className="font-medium">
+                  Deletion is blocked. Deactivate this record instead.
+                </li>
+              </ul>
+            ) : (
+              review && (
+                <p className="text-xs text-emerald-800 dark:text-emerald-300">
+                  No protected linked records were found in the current review.
+                  Eligibility will be checked again atomically when confirmed.
+                </p>
+              )
+            )}
+            {loading && (
+              <p role="status" className="text-xs text-muted-foreground">
+                Checking linked recordsâ€¦
+              </p>
+            )}
+            {error && (
+              <p role="alert" className="text-xs text-destructive">
+                {error}
+              </p>
+            )}
+          </div>
+        </ConfirmationDialog>
+      )}
+    </>
+  );
+}
+
 export function ProductLifecycle({
   product,
   onSaved,
@@ -917,14 +1681,12 @@ export function ProductLifecycle({
     <>
       <Button
         variant="outline"
-        size="sm"
+        size={contextual ? "sm" : "default"}
         className={
-          contextual
-            ? selectionActionClass +
-              (product.isActive
-                ? " text-destructive hover:text-destructive"
-                : "")
-            : undefined
+          (contextual ? selectionActionClass : "") +
+          (product.isActive
+            ? " border-amber-700/25 bg-amber-500/5 text-amber-900 hover:bg-amber-500/10 hover:text-amber-900 dark:border-amber-300/25 dark:text-amber-200"
+            : " text-emerald-800 hover:text-emerald-900 dark:text-emerald-300 dark:hover:text-emerald-200")
         }
         onClick={() => setReview(true)}
       >
@@ -982,8 +1744,16 @@ export function ProductLifecycle({
 
 type ItemOperation = "edit" | "cost" | "status";
 
-export function InventoryItemActions({ item, today, brandCorrection, unavailableBrands }: {
-  item: StockItem; today: string; brandCorrection: boolean; unavailableBrands: string[];
+export function InventoryItemActions({
+  item,
+  today,
+  brandCorrection,
+  unavailableBrands,
+}: {
+  item: StockItem;
+  today: string;
+  brandCorrection: boolean;
+  unavailableBrands: string[];
 }) {
   const [operation, setOperation] = useState<ItemOperation>();
   const [initializingStock, setInitializingStock] = useState(false);
@@ -1008,34 +1778,50 @@ export function InventoryItemActions({ item, today, brandCorrection, unavailable
             </Button>
           }
         />
-        <DropdownMenuContent align="end">
-          <DropdownMenuItem onClick={() => setOperation("edit")}>
+        <DropdownMenuContent align="end" className="w-64">
+          <DropdownMenuItem
+            className="whitespace-nowrap"
+            onClick={() => setOperation("edit")}
+          >
             <Pencil />
             {item.id ? "Edit variant" : "Edit stock item"}
           </DropdownMenuItem>
-          {!item.stockInitialized && <DropdownMenuItem onClick={() => setInitializingStock(true)}>
-            <Boxes />Initialize Stock
-          </DropdownMenuItem>}
+          {!item.stockInitialized && (
+            <DropdownMenuItem
+              className="whitespace-nowrap"
+              onClick={() => setInitializingStock(true)}
+            >
+              <Boxes />
+              Initialize Stock
+            </DropdownMenuItem>
+          )}
           {item.active && item.stockInitialized && (
             <DropdownMenuItem
+              className="whitespace-nowrap"
               render={<UnsavedChangesLink href={"/products/stock?" + params} />}
             >
               <Package />
               Receive stock
             </DropdownMenuItem>
           )}
-          {item.stockInitialized && <DropdownMenuItem
-            render={
-              <UnsavedChangesLink
-                href={"/products/stock?mode=adjust&" + params}
-              />
-            }
-          >
-            <Boxes />
-            Adjust stock
-          </DropdownMenuItem>}
+          {item.stockInitialized && (
+            <DropdownMenuItem
+              className="whitespace-nowrap"
+              render={
+                <UnsavedChangesLink
+                  href={"/products/stock?mode=adjust&" + params}
+                />
+              }
+            >
+              <Boxes />
+              Adjust stock
+            </DropdownMenuItem>
+          )}
           {!item.inventoryCostKnown && item.stock > 0 && (
-            <DropdownMenuItem onClick={() => setOperation("cost")}>
+            <DropdownMenuItem
+              className="whitespace-nowrap"
+              onClick={() => setOperation("cost")}
+            >
               <Check />
               {priceCents(item.knownInventoryCost)
                 ? "Resolve inventory cost"
@@ -1045,6 +1831,7 @@ export function InventoryItemActions({ item, today, brandCorrection, unavailable
           <DropdownMenuSeparator />
           <DropdownMenuItem
             variant={item.ownActive ? "destructive" : "default"}
+            className="whitespace-nowrap"
             onClick={() => setOperation("status")}
           >
             {item.ownActive ? <Archive /> : <RotateCcw />}
@@ -1052,10 +1839,16 @@ export function InventoryItemActions({ item, today, brandCorrection, unavailable
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-      {initializingStock && <InitializeStockDialog item={item} today={today} onClose={() => {
-        setInitializingStock(false);
-        requestAnimationFrame(() => trigger.current?.focus());
-      }} />}
+      {initializingStock && (
+        <InitializeStockDialog
+          item={item}
+          today={today}
+          onClose={() => {
+            setInitializingStock(false);
+            requestAnimationFrame(() => trigger.current?.focus());
+          }}
+        />
+      )}
       {operation && (
         <InventoryItemDialog
           item={item}
@@ -1070,7 +1863,15 @@ export function InventoryItemActions({ item, today, brandCorrection, unavailable
   );
 }
 
-function InitializeStockDialog({ item, today, onClose }: { item: StockItem; today: string; onClose: () => void }) {
+function InitializeStockDialog({
+  item,
+  today,
+  onClose,
+}: {
+  item: StockItem;
+  today: string;
+  onClose: () => void;
+}) {
   const [quantity, setQuantity] = useState("");
   const [unitCost, setUnitCost] = useState("");
   const [day, setDay] = useState(today);
@@ -1078,36 +1879,100 @@ function InitializeStockDialog({ item, today, onClose }: { item: StockItem; toda
   const [reference, setReference] = useState("");
   const { save, pending, error } = useInventorySave();
   const guard = useUnsavedChangesGuard();
-  const dirty = Boolean(quantity || unitCost || reason || reference || day !== today);
+  const dirty = Boolean(
+    quantity || unitCost || reason || reference || day !== today,
+  );
   useUnsavedChanges(dirty && !pending, { onDiscard: onClose });
-  return <ConfirmationDialog open title="Initialize Stock" compact tone="neutral"
-    description="Enter the physical quantity currently on hand, including any returns already counted. Earlier sales will not be deducted again."
-    confirmLabel="Initialize Stock" pending={pending}
-    confirmDisabled={!/^\d{1,10}$/.test(quantity) || reason.trim().length < 5 || !day || (Number(quantity) === 0 && !!unitCost)}
-    onCancel={() => { if (!pending) guard.requestNavigation(onClose); }}
-    onConfirm={async () => {
-      if (await save({ kind: "STOCK_INITIALIZATION", productId: item.productId, variantId: item.id, version: item.version,
-        quantity, unitCost, day, reason, reference })) onClose();
-    }}>
-    <div className="grid gap-3 sm:grid-cols-2">
-      <FormField label="Actual quantity" htmlFor="initial-stock-quantity" required>
-        <AppInput id="initial-stock-quantity" inputMode="numeric" value={quantity} onChange={event => setQuantity(event.target.value)} />
-      </FormField>
-      <FormField label="Inventory cost per unit" htmlFor="initial-stock-cost">
-        <AppInput id="initial-stock-cost" inputMode="decimal" placeholder="Not recorded" value={unitCost} onChange={event => setUnitCost(event.target.value)} />
-      </FormField>
-      <FormField label="Effective date" htmlFor="initial-stock-day" required>
-        <AppDatePicker id="initial-stock-day" value={day} onChange={setDay} max={today} allowTyping />
-      </FormField>
-      <FormField label="Reference" htmlFor="initial-stock-reference">
-        <AppInput id="initial-stock-reference" maxLength={200} value={reference} onChange={event => setReference(event.target.value)} />
-      </FormField>
-      <FormField label="Reason" htmlFor="initial-stock-reason" required>
-        <AppInput id="initial-stock-reason" maxLength={1000} value={reason} onChange={event => setReason(event.target.value)} />
-      </FormField>
-    </div>
-    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-  </ConfirmationDialog>;
+  return (
+    <ConfirmationDialog
+      open
+      title="Initialize Stock"
+      compact
+      tone="neutral"
+      description="Enter the physical quantity currently on hand, including any returns already counted. Earlier sales will not be deducted again."
+      confirmLabel="Initialize Stock"
+      pending={pending}
+      confirmDisabled={
+        !/^\d{1,10}$/.test(quantity) ||
+        reason.trim().length < 5 ||
+        !day ||
+        (Number(quantity) === 0 && !!unitCost)
+      }
+      onCancel={() => {
+        if (!pending) guard.requestNavigation(onClose);
+      }}
+      onConfirm={async () => {
+        if (
+          await save({
+            kind: "STOCK_INITIALIZATION",
+            productId: item.productId,
+            variantId: item.id,
+            version: item.version,
+            quantity,
+            unitCost,
+            day,
+            reason,
+            reference,
+          })
+        )
+          onClose();
+      }}
+    >
+      <div className="grid gap-3 sm:grid-cols-2">
+        <FormField
+          label="Actual quantity"
+          htmlFor="initial-stock-quantity"
+          required
+        >
+          <AppInput
+            id="initial-stock-quantity"
+            inputMode="numeric"
+            value={quantity}
+            onChange={(event) => setQuantity(event.target.value)}
+          />
+        </FormField>
+        <FormField label="Inventory cost per unit" htmlFor="initial-stock-cost">
+          <AppInput
+            id="initial-stock-cost"
+            inputMode="decimal"
+            placeholder="Not recorded"
+            value={unitCost}
+            onChange={(event) => setUnitCost(event.target.value)}
+          />
+        </FormField>
+        <FormField label="Effective date" htmlFor="initial-stock-day" required>
+          <AppDatePicker
+            id="initial-stock-day"
+            value={day}
+            onChange={setDay}
+            max={today}
+            allowTyping
+          />
+        </FormField>
+        <FormField label="Reference" htmlFor="initial-stock-reference">
+          <AppInput
+            id="initial-stock-reference"
+            maxLength={200}
+            value={reference}
+            onChange={(event) => setReference(event.target.value)}
+          />
+        </FormField>
+        <FormField label="Reason" htmlFor="initial-stock-reason" required>
+          <AppInput
+            id="initial-stock-reason"
+            maxLength={1000}
+            value={reason}
+            onChange={(event) => setReason(event.target.value)}
+          />
+        </FormField>
+      </div>
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      )}
+    </ConfirmationDialog>
+  );
 }
 
 function InventoryItemDialog({
@@ -1144,7 +2009,8 @@ function InventoryItemDialog({
   const { requestNavigation } = useUnsavedChangesGuard();
   const cost = operation === "cost";
   const status = operation === "status";
-  const changedBrand = operation === "edit" && brandId !== current.brandId && !!brandId;
+  const changedBrand =
+    operation === "edit" && brandId !== current.brandId && !!brandId;
   const nextActive = !item.ownActive;
   const known = priceCents(current.knownInventoryCost) ?? BigInt(0);
   const mixed = known > BigInt(0);
@@ -1362,16 +2228,42 @@ function InventoryItemDialog({
                     </>
                   ) : (
                     <>
-                      {current.brandId && <div className="space-y-1 sm:col-span-2">
-                        {brandCorrection ? <FormField label="Assigned Brand" htmlFor={formId + "-brand"}>
-                          <OptionSearch kind="brand" label="Assigned Brand" id={formId + "-brand"} value={brandId}
-                            initial={{ id: current.brandId, name: current.brandName }}
-                            unavailable={unavailableBrands} onChange={setBrandId} onSelection={setChosenBrand} />
-                        </FormField> : <>
-                          <p className="text-xs">Assigned Brand <strong>{current.brandName}</strong></p>
-                          <p className="text-xs text-muted-foreground">This variant has stock or operational history. Add a new variant and manage this one separately.</p>
-                        </>}
-                      </div>}
+                      {current.brandId && (
+                        <div className="space-y-1 sm:col-span-2">
+                          {brandCorrection ? (
+                            <FormField
+                              label="Assigned Brand"
+                              htmlFor={formId + "-brand"}
+                            >
+                              <OptionSearch
+                                kind="brand"
+                                label="Assigned Brand"
+                                id={formId + "-brand"}
+                                value={brandId}
+                                initial={{
+                                  id: current.brandId,
+                                  name: current.brandName,
+                                }}
+                                unavailable={unavailableBrands}
+                                onChange={setBrandId}
+                                onSelection={setChosenBrand}
+                              />
+                            </FormField>
+                          ) : (
+                            <>
+                              <p className="text-xs">
+                                Assigned Brand{" "}
+                                <strong>{current.brandName}</strong>
+                              </p>
+                              <p className="text-xs text-muted-foreground">
+                                This variant has stock or operational history.
+                                Add a new variant and manage this one
+                                separately.
+                              </p>
+                            </>
+                          )}
+                        </div>
+                      )}
                       <p className="text-xs text-muted-foreground sm:col-span-2">
                         Latest buying price{" "}
                         {current.buyingPrice
@@ -1422,7 +2314,11 @@ function InventoryItemDialog({
                 )}
               {review && !cost && (
                 <>
-                  {changedBrand && <p className="text-xs">Assigned brand {current.brandName} â†’ {chosenBrand?.name}</p>}
+                  {changedBrand && (
+                    <p className="text-xs">
+                      Assigned brand {current.brandName} â†’ {chosenBrand?.name}
+                    </p>
+                  )}
                   <p className="text-xs text-muted-foreground">
                     {status
                       ? "Stock and historical records are preserved. Status affects availability for new sales."
@@ -1521,78 +2417,343 @@ function InventoryItemDialog({
   );
 }
 
-function InventoryVariantRegistrationForm({ productId, productName, initialBrand, onCancel, onSaved }: {
-  productId: string; productName: string; initialBrand?: Choice; onCancel: () => void; onSaved: () => void;
+function InventoryVariantRegistrationForm({
+  productId,
+  productName,
+  initialBrand,
+  onCancel,
+  onSaved,
+}: {
+  productId: string;
+  productName: string;
+  initialBrand?: Choice;
+  onCancel: () => void;
+  onSaved: () => void;
 }) {
-  const [row, setRow] = useState<VariantInput>(() => initialBrand ? { ...blankVariant(), brandId: initialBrand.id } : blankVariant());
+  const [row, setRow] = useState<VariantInput>(() =>
+    initialBrand
+      ? { ...blankVariant(), brandId: initialBrand.id }
+      : blankVariant(),
+  );
   const { save, pending, error } = useInventorySave();
   const { requestNavigation } = useUnsavedChangesGuard();
-  const dirty = Boolean(row.price || row.buyingPrice || row.quantity || row.salesCommission);
+  const dirty = Boolean(
+    row.price || row.buyingPrice || row.quantity || row.salesCommission,
+  );
   useUnsavedChanges(dirty, { onDiscard: onCancel });
-  return <form className="space-y-4" onSubmit={async event => {
-    event.preventDefault();
-    if (await save({ kind: "VARIANT", productId, value: row })) onSaved();
-  }}>
-    <div className="rounded-md bg-muted/50 px-3 py-2 text-sm"><span className="text-muted-foreground">Product · </span><strong>{productName}</strong><span className="mx-2 text-muted-foreground">|</span><span className="text-muted-foreground">Brand · </span><strong>{initialBrand?.name}</strong></div>
-    <VariantFields row={row} index={-1} branded brand={initialBrand} brandDisabled={Boolean(initialBrand)} onChange={setRow} />
-    <p className="text-xs text-muted-foreground">Leave opening stock or buying price blank when it is not known. A blank commission remains unknown.</p>
-    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-    <footer className="flex justify-end gap-2 border-t pt-3">
-      <Button type="button" variant="outline" disabled={pending} onClick={() => requestNavigation(onCancel)}>Cancel</Button>
-      <Button type="submit" disabled={pending || !row.brandId || !row.price}>{pending ? "Adding…" : "Add brand variant"}</Button>
-    </footer>
-  </form>;
+  return (
+    <form
+      className="space-y-4"
+      onSubmit={async (event) => {
+        event.preventDefault();
+        if (await save({ kind: "VARIANT", productId, value: row })) onSaved();
+      }}
+    >
+      <div className="rounded-md bg-muted/50 px-3 py-2 text-sm">
+        <span className="text-muted-foreground">Product Â· </span>
+        <strong>{productName}</strong>
+        <span className="mx-2 text-muted-foreground">|</span>
+        <span className="text-muted-foreground">Brand Â· </span>
+        <strong>{initialBrand?.name}</strong>
+      </div>
+      <VariantFields
+        row={row}
+        index={-1}
+        branded
+        brand={initialBrand}
+        brandDisabled={Boolean(initialBrand)}
+        onChange={setRow}
+      />
+      <p className="text-xs text-muted-foreground">
+        Leave opening stock or buying price blank when it is not known. A blank
+        commission remains unknown.
+      </p>
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      )}
+      <footer className="flex justify-end gap-2 border-t pt-3">
+        <Button
+          type="button"
+          variant="outline"
+          disabled={pending}
+          onClick={() => requestNavigation(onCancel)}
+        >
+          Cancel
+        </Button>
+        <Button type="submit" disabled={pending || !row.brandId || !row.price}>
+          {pending ? "Addingâ€¦" : "Add brand variant"}
+        </Button>
+      </footer>
+    </form>
+  );
 }
 
-export function AddInventoryBrand({ productId, initialBrand, productName = "this product", onSaved }: { productId: string; initialBrand?: Choice; productName?: string; onSaved?: () => void }) {
+export function AddInventoryBrand({
+  productId,
+  initialBrand,
+  productName = "this product",
+  onSaved,
+}: {
+  productId: string;
+  initialBrand?: Choice;
+  productName?: string;
+  onSaved?: () => void;
+}) {
   const [open, setOpen] = useState(false);
-  return <>
-    <Button type="button" size="sm" variant="outline" onClick={() => setOpen(true)}><Plus aria-hidden="true" />Add Brand</Button>
-    {open && <Dialog.Root open onOpenChange={value => { if (!value) setOpen(false); }}>
-      <Dialog.Portal><Dialog.Backdrop className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px]" />
-        <Dialog.Viewport className="fixed inset-0 z-50 grid place-items-center overflow-y-auto p-3">
-          <Dialog.Popup className="flex max-h-[calc(100dvh-1.5rem)] w-full max-w-3xl flex-col overflow-hidden rounded-xl border bg-background shadow-lg outline-none">
-            <header className="flex items-start justify-between gap-3 border-b p-4"><div><Dialog.Title className="text-base font-semibold">Add brand variant</Dialog.Title><Dialog.Description className="mt-1 text-xs text-muted-foreground">Add a separate inventory identity to {productName}.</Dialog.Description></div><Button type="button" variant="ghost" size="icon" aria-label="Close dialog" onClick={() => setOpen(false)}><X aria-hidden="true" /></Button></header>
-            <div className="min-h-0 overflow-y-auto p-4"><InventoryVariantRegistrationForm productId={productId} productName={productName} initialBrand={initialBrand} onCancel={() => setOpen(false)} onSaved={() => { setOpen(false); onSaved?.(); }} /></div>
-          </Dialog.Popup>
-        </Dialog.Viewport>
-      </Dialog.Portal>
-    </Dialog.Root>}
-  </>;
+  return (
+    <>
+      <Button
+        type="button"
+        size="lg"
+        variant="outline"
+        onClick={() => setOpen(true)}
+      >
+        <Plus aria-hidden="true" />
+        Add Brand
+      </Button>
+      {open && (
+        <Dialog.Root
+          open
+          onOpenChange={(value) => {
+            if (!value) setOpen(false);
+          }}
+        >
+          <Dialog.Portal>
+            <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px]" />
+            <Dialog.Viewport className="fixed inset-0 z-50 grid place-items-center overflow-y-auto p-3">
+              <Dialog.Popup className="flex max-h-[calc(100dvh-1.5rem)] w-full max-w-3xl flex-col overflow-hidden rounded-xl border bg-background shadow-lg outline-none">
+                <header className="flex items-start justify-between gap-3 border-b p-4">
+                  <div>
+                    <Dialog.Title className="text-base font-semibold">
+                      Add brand variant
+                    </Dialog.Title>
+                    <Dialog.Description className="mt-1 text-xs text-muted-foreground">
+                      Add a separate inventory identity to {productName}.
+                    </Dialog.Description>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label="Close dialog"
+                    onClick={() => setOpen(false)}
+                  >
+                    <X aria-hidden="true" />
+                  </Button>
+                </header>
+                <div className="min-h-0 overflow-y-auto p-4">
+                  <InventoryVariantRegistrationForm
+                    productId={productId}
+                    productName={productName}
+                    initialBrand={initialBrand}
+                    onCancel={() => setOpen(false)}
+                    onSaved={() => {
+                      setOpen(false);
+                      onSaved?.();
+                    }}
+                  />
+                </div>
+              </Dialog.Popup>
+            </Dialog.Viewport>
+          </Dialog.Portal>
+        </Dialog.Root>
+      )}
+    </>
+  );
 }
 
-export function AddProductForBrand({ brand, returnTo }: { brand: Choice; returnTo: string }) {
+export function AddProductForBrand({
+  brand,
+  returnTo,
+}: {
+  brand: Choice;
+  returnTo: string;
+}) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [choice, setChoice] = useState<"new" | "existing">("new");
   const [target, setTarget] = useState<Choice>();
   const [variantStep, setVariantStep] = useState(false);
-  const search = useCallback(async (query: string) => query.trim().length < 2 ? [] :
-    (await searchProductsForBrandVariant(brand.id, query)).map(product => ({ value: product.id, label: product.name })), [brand.id]);
-  function close() { setOpen(false); setTarget(undefined); setVariantStep(false); setChoice("new"); }
-  return <>
-    <Button type="button" size="sm" onClick={() => setOpen(true)}><Plus aria-hidden="true" />Add Product</Button>
-    {open && <Dialog.Root open onOpenChange={value => { if (!value) close(); }}>
-      <Dialog.Portal><Dialog.Backdrop className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px]" />
-        <Dialog.Viewport className="fixed inset-0 z-50 grid place-items-center overflow-y-auto p-3">
-          <Dialog.Popup className="flex max-h-[calc(100dvh-1.5rem)] w-full max-w-2xl flex-col overflow-hidden rounded-xl border bg-background shadow-lg outline-none">
-            <header className="flex items-start justify-between gap-3 border-b p-4"><div><Dialog.Title className="text-base font-semibold">Add Product</Dialog.Title><Dialog.Description className="mt-1 text-sm text-muted-foreground">For brand <strong className="text-foreground">{brand.name}</strong></Dialog.Description></div><Button type="button" variant="ghost" size="icon" aria-label="Close dialog" onClick={close}><X aria-hidden="true" /></Button></header>
-            {!variantStep ? <>
-              <div className="min-h-0 space-y-4 overflow-y-auto p-4">
-                <RadioGroup aria-label="Product registration type" value={choice} onValueChange={value => setChoice(value as "new" | "existing")} className="grid gap-3 sm:grid-cols-2">
-                  {[{ value:"new", title:"New Product", description:"Register a new product under this brand." },{ value:"existing", title:"Existing Product", description:"Add this brand to an existing eligible product." }].map(option => <Radio.Root key={option.value} value={option.value} className="flex min-h-24 cursor-pointer items-start gap-3 rounded-lg border p-3 text-left outline-none data-checked:border-primary data-checked:bg-primary/5 focus-visible:ring-2 focus-visible:ring-ring"><span className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full border"><Radio.Indicator><span className="block size-2 rounded-full bg-primary" /></Radio.Indicator></span><span><span className="block text-sm font-semibold">{option.title}</span><span className="mt-1 block text-xs text-muted-foreground">{option.description}</span></span></Radio.Root>)}
-                </RadioGroup>
-                {choice === "existing" && <div className="space-y-2"><FormField label="Eligible product" htmlFor="brand-existing-product"><AppSearchSelect id="brand-existing-product" label="Eligible product" value={target ? { value:target.id,label:target.name } : null} placeholder="Search products" searchPlaceholder="Search products" search={search} onChange={option => setTarget(option ? { id:option.value,name:option.label } : undefined)} /></FormField><p className="text-xs text-muted-foreground">Active branded products without {brand.name} are listed. Unbranded products cannot be converted.</p></div>}
-              </div>
-              <footer className="flex justify-end gap-2 border-t p-4"><Button type="button" variant="outline" onClick={close}>Cancel</Button>{choice === "new" ? <Button type="button" onClick={() => { close(); router.push(`/products/new?brand=${encodeURIComponent(brand.id)}&returnTo=${encodeURIComponent(returnTo)}`); }}>Continue</Button> : <Button type="button" disabled={!target} onClick={() => setVariantStep(true)}>Continue</Button>}</footer>
-            </> : <>
-              <div className="min-h-0 overflow-y-auto p-4"><InventoryVariantRegistrationForm key={target?.id} productId={target!.id} productName={target!.name} initialBrand={brand} onCancel={() => setVariantStep(false)} onSaved={() => { close(); router.push(returnTo); }} /></div>
-            </>}
-          </Dialog.Popup>
-        </Dialog.Viewport>
-      </Dialog.Portal>
-    </Dialog.Root>}
-  </>;
+  const searchPage = useCallback(
+    (query: string, cursor?: string) =>
+      searchProductsForBrandVariant(brand.id, query, cursor),
+    [brand.id],
+  );
+  function close() {
+    setOpen(false);
+    setTarget(undefined);
+    setVariantStep(false);
+    setChoice("new");
+  }
+  return (
+    <>
+      <Button type="button" size="default" onClick={() => setOpen(true)}>
+        <Plus aria-hidden="true" />
+        Add Product
+      </Button>
+      {open && (
+        <Dialog.Root
+          open
+          onOpenChange={(value) => {
+            if (!value) close();
+          }}
+        >
+          <Dialog.Portal>
+            <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px]" />
+            <Dialog.Viewport className="fixed inset-0 z-50 grid place-items-center overflow-y-auto p-3">
+              <Dialog.Popup className="flex max-h-[calc(100dvh-1.5rem)] w-full max-w-2xl flex-col overflow-hidden rounded-xl border bg-background shadow-lg outline-none">
+                <header className="flex items-start justify-between gap-3 border-b p-4">
+                  <div>
+                    <Dialog.Title className="text-base font-semibold">
+                      Add Product
+                    </Dialog.Title>
+                    <Dialog.Description className="mt-1 text-sm text-muted-foreground">
+                      For brand{" "}
+                      <strong className="text-foreground">{brand.name}</strong>
+                    </Dialog.Description>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label="Close dialog"
+                    onClick={close}
+                  >
+                    <X aria-hidden="true" />
+                  </Button>
+                </header>
+                {!variantStep ? (
+                  <>
+                    <div className="min-h-0 space-y-4 overflow-y-auto p-4">
+                      <RadioGroup
+                        aria-label="Product registration type"
+                        value={choice}
+                        onValueChange={(value) =>
+                          setChoice(value as "new" | "existing")
+                        }
+                        className="grid gap-3 sm:grid-cols-2"
+                      >
+                        {[
+                          {
+                            value: "new",
+                            title: "New Product",
+                            description:
+                              "Register a new product under this brand.",
+                          },
+                          {
+                            value: "existing",
+                            title: "Existing Product",
+                            description:
+                              "Add this brand to an existing eligible product.",
+                          },
+                        ].map((option) => (
+                          <Radio.Root
+                            key={option.value}
+                            value={option.value}
+                            className="flex min-h-24 cursor-pointer items-start gap-3 rounded-lg border p-3 text-left outline-none data-checked:border-primary data-checked:bg-primary/5 focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            <span className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full border">
+                              <Radio.Indicator>
+                                <span className="block size-2 rounded-full bg-primary" />
+                              </Radio.Indicator>
+                            </span>
+                            <span>
+                              <span className="block text-sm font-semibold">
+                                {option.title}
+                              </span>
+                              <span className="mt-1 block text-xs text-muted-foreground">
+                                {option.description}
+                              </span>
+                            </span>
+                          </Radio.Root>
+                        ))}
+                      </RadioGroup>
+                      {choice === "existing" && (
+                        <div className="space-y-2">
+                          <FormField
+                            label="Eligible product"
+                            htmlFor="brand-existing-product"
+                          >
+                            <AppSearchSelect
+                              id="brand-existing-product"
+                              label="Eligible product"
+                              value={
+                                target
+                                  ? { value: target.id, label: target.name }
+                                  : null
+                              }
+                              placeholder="Search products"
+                              searchPlaceholder="Search products"
+                              searchPage={searchPage}
+                              onChange={(option) =>
+                                setTarget(
+                                  option
+                                    ? { id: option.value, name: option.label }
+                                    : undefined,
+                                )
+                              }
+                            />
+                          </FormField>
+                          <p className="text-xs text-muted-foreground">
+                            Active branded products without {brand.name} are
+                            listed. Unbranded products cannot be converted.
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                    <footer className="flex justify-end gap-2 border-t p-4">
+                      <Button type="button" variant="outline" onClick={close}>
+                        Cancel
+                      </Button>
+                      {choice === "new" ? (
+                        <Button
+                          type="button"
+                          onClick={() => {
+                            close();
+                            router.push(
+                              `/products/new?brand=${encodeURIComponent(brand.id)}&returnTo=${encodeURIComponent(returnTo)}`,
+                            );
+                          }}
+                        >
+                          Continue
+                        </Button>
+                      ) : (
+                        <Button
+                          type="button"
+                          disabled={!target}
+                          onClick={() => setVariantStep(true)}
+                        >
+                          Continue
+                        </Button>
+                      )}
+                    </footer>
+                  </>
+                ) : (
+                  <>
+                    <div className="min-h-0 overflow-y-auto p-4">
+                      <InventoryVariantRegistrationForm
+                        key={target?.id}
+                        productId={target!.id}
+                        productName={target!.name}
+                        initialBrand={brand}
+                        onCancel={() => setVariantStep(false)}
+                        onSaved={() => {
+                          close();
+                          router.push(returnTo);
+                        }}
+                      />
+                    </div>
+                  </>
+                )}
+              </Dialog.Popup>
+            </Dialog.Viewport>
+          </Dialog.Portal>
+        </Dialog.Root>
+      )}
+    </>
+  );
 }
 function RegistrationValuation({ rows }: { rows: VariantInput[] }) {
   const amounts = rows.map((row) => {
@@ -1601,16 +2762,34 @@ function RegistrationValuation({ rows }: { rows: VariantInput[] }) {
     const units = /^\d{1,10}$/.test(row.quantity) ? BigInt(row.quantity) : null;
     return { buying, selling, units };
   });
-  if (!amounts.length || amounts.some(row => !row.selling)) return null;
-  const completeCost = amounts.every(row => row.units === BigInt(0) || (row.units !== null && row.buying));
-  const completeStock = amounts.every(row => row.units !== null);
-  const cost = amounts.reduce((sum, row) => sum + (row.buying ?? BigInt(0)) * (row.units ?? BigInt(0)), BigInt(0));
-  const price = amounts.reduce((sum, row) => sum + (row.selling ?? BigInt(0)) * (row.units ?? BigInt(0)), BigInt(0));
+  if (!amounts.length || amounts.some((row) => !row.selling)) return null;
+  const completeCost = amounts.every(
+    (row) => row.units === BigInt(0) || (row.units !== null && row.buying),
+  );
+  const completeStock = amounts.every((row) => row.units !== null);
+  const cost = amounts.reduce(
+    (sum, row) => sum + (row.buying ?? BigInt(0)) * (row.units ?? BigInt(0)),
+    BigInt(0),
+  );
+  const price = amounts.reduce(
+    (sum, row) => sum + (row.selling ?? BigInt(0)) * (row.units ?? BigInt(0)),
+    BigInt(0),
+  );
   return (
     <div className="space-y-1 text-xs tabular-nums">
-      <p>Opening inventory cost: {completeCost ? "LKR " + amountFromCents(cost) : "Not fully recorded"}</p>
-      <p>Potential sales value: {completeStock ? "LKR " + amountFromCents(price) : "Stock not fully recorded"}</p>
-      {amounts.some(row => row.selling && row.buying && row.selling < row.buying) && (
+      <p>
+        Opening inventory cost:{" "}
+        {completeCost ? "LKR " + amountFromCents(cost) : "Not fully recorded"}
+      </p>
+      <p>
+        Potential sales value:{" "}
+        {completeStock
+          ? "LKR " + amountFromCents(price)
+          : "Stock not fully recorded"}
+      </p>
+      {amounts.some(
+        (row) => row.selling && row.buying && row.selling < row.buying,
+      ) && (
         <p className="text-amber-700 dark:text-amber-300">
           Selling price is below buying price.
         </p>
@@ -1748,8 +2927,7 @@ export function StockEditor({
   const [newSellingPrice, setNewSellingPrice] = useState("");
   const [correctionBasis, setCorrectionBasis] =
     useState<Draft["correctionBasis"]>();
-  const [query, setQuery] = useState("");
-  const [options, setOptions] = useState<StockItem[]>([]);
+  const stockOptions = useRef(new Map<string, StockItem>());
   const [day, setDay] = useState(today);
   const [reference, setReference] = useState("");
   const [notes, setNotes] = useState("");
@@ -1758,10 +2936,25 @@ export function StockEditor({
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [review, setReview] = useState(false);
   const [entryError, setEntryError] = useState("");
-  const [focusIndex, setFocusIndex] = useState(-1);
-  const search = useRef<HTMLInputElement>(null);
+  const search = useRef<HTMLDivElement>(null);
   const quantityInput = useRef<HTMLInputElement>(null);
   const { save, pending, error } = useInventorySave();
+  const searchPage = useCallback(
+    async (term: string, cursor?: string) => {
+      const page = await searchInventoryPage(term, adjustment, cursor);
+      const options = page.items.map((stockItem) => {
+        const value = `${stockItem.productId}:${stockItem.id ?? "unbranded"}`;
+        stockOptions.current.set(value, stockItem);
+        return {
+          value,
+          label: stockItem.productName,
+          description: `${stockItem.brandName ?? "Unbranded"} Â· ${stockItem.stockInitialized ? `${stockItem.stock.toLocaleString()} units` : "Stock not recorded"}${stockItem.active ? "" : " Â· Inactive"}`,
+        };
+      });
+      return { options, nextCursor: page.nextCursor };
+    },
+    [adjustment],
+  );
   useUnsavedChanges(
     Boolean(
       drafts.length ||
@@ -1782,7 +2975,6 @@ export function StockEditor({
         setBuyingPrice("");
         setNewSellingPrice("");
         setCorrectionBasis(undefined);
-        setQuery("");
         setDay(today);
         setReference("");
         setNotes("");
@@ -1793,37 +2985,18 @@ export function StockEditor({
       },
     },
   );
-  useEffect(() => {
-    if (item) return;
-    let live = true;
-    const timer = setTimeout(
-      () =>
-        void searchInventory(query, adjustment)
-          .then((items) => {
-            if (live) setOptions(items);
-          })
-          .catch(() => {}),
-      220,
-    );
-    return () => {
-      live = false;
-      clearTimeout(timer);
-    };
-  }, [adjustment, item, query]);
   const selected = (entry: StockItem) => {
     setItem(entry);
     setBuyingPrice("");
     setNewSellingPrice("");
     setCorrectionBasis(undefined);
-    setQuery("");
-    setOptions([]);
-    setFocusIndex(-1);
     requestAnimationFrame(() => quantityInput.current?.focus());
   };
   const resulting = (draft: Draft) =>
     draft.item.stock + (direction === "OUT" ? -1 : 1) * Number(draft.quantity);
   const validQuantity = (draft: Draft) =>
-    draft.item.stockInitialized && /^\d{1,10}$/.test(draft.quantity) &&
+    draft.item.stockInitialized &&
+    /^\d{1,10}$/.test(draft.quantity) &&
     Number(draft.quantity) > 0 &&
     resulting(draft) >= 0 &&
     resulting(draft) <= 2147483647;
@@ -1845,7 +3018,9 @@ export function StockEditor({
   const valid = (draft: Draft) => validQuantity(draft) && validCost(draft);
   function addEntry() {
     if (item && !item.stockInitialized) {
-      setEntryError("Initialize physical stock in Product Details before changing quantities.");
+      setEntryError(
+        "Initialize physical stock in Product Details before changing quantities.",
+      );
       return;
     }
     if (!item || !validQuantity({ item, quantity })) {
@@ -1888,7 +3063,7 @@ export function StockEditor({
       setNewSellingPrice("");
       setCorrectionBasis(undefined);
       requestAnimationFrame(() =>
-        search.current?.focus({ preventScroll: true }),
+        search.current?.querySelector("button")?.focus({ preventScroll: true }),
       );
     }
   }
@@ -1992,46 +3167,53 @@ export function StockEditor({
   const previewQuantity =
     quantity && /^\d{1,10}$/.test(quantity) ? Number(quantity) : null;
   return (
-    <div className="space-y-3">
+    <div className="space-y-4">
       {batch && (
-        <div className="sticky top-18 z-20 flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-card px-3 py-2.5">
-          <div className="flex items-center gap-2.5">
-            <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary">
-              <Boxes className="size-4" aria-hidden="true" />
-            </span>
-            <div>
-              <h2 className="text-sm font-semibold">Batch Stock In</h2>
-              <p className="text-xs text-muted-foreground tabular-nums">
-                {count} {count === 1 ? "stock item" : "stock items"} Â· {units}{" "}
-                {units === 1 ? "unit" : "units"}
-              </p>
-              {count > 0 && (
-                <p className="text-xs tabular-nums">
-                  Purchase total: LKR {amountFromCents(purchaseTotal)}
-                </p>
-              )}
+        <dl className="grid gap-2 sm:grid-cols-3">
+          {[
+            {
+              label: "Stock items",
+              value: count.toLocaleString(),
+              Icon: Boxes,
+              tone: "bg-blue-500/10 text-blue-800 dark:text-blue-200",
+            },
+            {
+              label: "Incoming units",
+              value: units.toLocaleString(),
+              Icon: Package,
+              tone: "bg-emerald-500/10 text-emerald-800 dark:text-emerald-200",
+            },
+            {
+              label: "Purchase cost",
+              value: "LKR " + amountFromCents(purchaseTotal),
+              Icon: BadgeDollarSign,
+              tone: "bg-amber-500/10 text-amber-800 dark:text-amber-200",
+            },
+          ].map(({ label, value, Icon, tone }) => (
+            <div
+              key={label}
+              className="flex min-h-18 min-w-0 items-center gap-2 rounded-xl border bg-card p-3"
+            >
+              <span
+                className={`grid size-8 shrink-0 place-items-center rounded-lg ${tone}`}
+              >
+                <Icon className="size-4" aria-hidden="true" />
+              </span>
+              <div className="min-w-0">
+                <dt className="text-xs text-muted-foreground">{label}</dt>
+                <dd className="wrap-anywhere text-base font-semibold tabular-nums">
+                  {value}
+                </dd>
+              </div>
             </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Button size="sm" disabled={!ready} onClick={() => setReview(true)}>
-              Review batch
-              <ArrowRight aria-hidden="true" />
-            </Button>
-            <SectionBack
-              href={backHref}
-              label={
-                backHref === "/products"
-                  ? "Products directory"
-                  : "Product details"
-              }
-              compact
-            />
-          </div>
-        </div>
+          ))}
+        </dl>
       )}
-      <div className="grid items-start gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.35fr)]">
+      <div
+        className={`grid items-start gap-4 ${batch ? "lg:grid-cols-[minmax(0,1fr)_minmax(0,1.35fr)]" : "lg:grid-cols-[minmax(0,1fr)_minmax(0,0.9fr)]"}`}
+      >
         <form
-          className={`space-y-3 rounded-xl border bg-card p-4 ${batch ? "lg:sticky lg:top-34" : ""}`}
+          className={`space-y-4 rounded-xl border bg-card p-4 ${batch ? "lg:sticky lg:top-34" : ""}`}
           onSubmit={(event) => {
             event.preventDefault();
             addEntry();
@@ -2039,7 +3221,7 @@ export function StockEditor({
         >
           <div className="border-b pb-2">
             {batch ? (
-              <h2 className="text-sm font-semibold">Receipt details</h2>
+              <h2 className="text-sm font-semibold">Add stock item</h2>
             ) : (
               <SectionHeading
                 title={adjustment ? "Adjustment details" : "Receipt details"}
@@ -2052,35 +3234,70 @@ export function StockEditor({
               />
             )}
           </div>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <FormField label="Business date" htmlFor="inventory-date" required>
-              <AppDatePicker
-                id="inventory-date"
-                value={day}
-                onChange={setDay}
-                max={today}
-                allowTyping
-                disabled={drafts.length > 0}
-              />
-            </FormField>
-            <label className="block text-sm">
-              Reference{" "}
-              <AppInput
-                value={reference}
-                onChange={(event) => setReference(event.target.value)}
-                maxLength={200}
-                disabled={drafts.length > 0}
-              />
-            </label>
+          <div ref={search}>
+            {!item ? (
+              <FormField label="Find stock item" htmlFor="inventory-search">
+                <AppSearchSelect
+                  id="inventory-search"
+                  label="Find stock item"
+                  value={null}
+                  onChange={(option) => {
+                    const selectedItem = option
+                      ? stockOptions.current.get(option.value)
+                      : undefined;
+                    if (selectedItem) selected(selectedItem);
+                  }}
+                  searchPage={searchPage}
+                  searchPlaceholder="Search products and brands"
+                  placeholder="Browse or search eligible stock items"
+                  emptyMessage="No eligible stock items found"
+                />
+              </FormField>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-muted/25 p-3 text-sm">
+                <div className="flex min-w-0 items-start gap-2.5">
+                  <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary">
+                    <Package className="size-4" aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-medium text-muted-foreground">
+                      Selected inventory item
+                    </p>
+                    <strong className="block wrap-anywhere">
+                      {item.productName}
+                      {item.brandName ? ` Â· ${item.brandName}` : ""}
+                    </strong>
+                    <p className="text-xs text-muted-foreground">
+                      {!item.stockInitialized && (
+                        <>
+                          Initialize physical stock in Product Details before
+                          changing quantities.
+                          <br />
+                        </>
+                      )}
+                      LKR {item.price} Â· Low-stock threshold {item.threshold}
+                      {!item.active && " Â· Inactive inventory"}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      {item.buyingPrice
+                        ? `Latest buying price: LKR ${item.buyingPrice}`
+                        : item.buyingReference
+                          ? `Buying reference: LKR ${item.buyingReference}`
+                          : "Buying price not recorded"}
+                    </p>
+                  </div>
+                </div>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  type="button"
+                  onClick={() => setItem(undefined)}
+                >
+                  Change item
+                </Button>
+              </div>
+            )}
           </div>
-          <label className="block text-sm">
-            Notes {adjustment && "(required)"}{" "}
-            <AppInput
-              value={notes}
-              onChange={(event) => setNotes(event.target.value)}
-              maxLength={1000}
-            />
-          </label>
           {adjustment && (
             <div className="grid gap-2 sm:grid-cols-2">
               <FormField
@@ -2120,83 +3337,27 @@ export function StockEditor({
               </FormField>
             </div>
           )}
-          {!item ? (
-            <>
-              <FormField label="Find stock item" htmlFor="inventory-search">
-                <AppInput
-                  id="inventory-search"
-                  ref={search}
-                  value={query}
-                  onChange={(event) => {
-                    setQuery(event.target.value);
-                    setFocusIndex(-1);
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key === "ArrowDown" && options.length) {
-                      event.preventDefault();
-                      setFocusIndex((index) =>
-                        Math.min(index + 1, options.length - 1),
-                      );
-                    }
-                    if (event.key === "ArrowUp" && options.length) {
-                      event.preventDefault();
-                      setFocusIndex((index) => Math.max(index - 1, 0));
-                    }
-                    if (event.key === "Enter") {
-                      event.preventDefault();
-                      if (options[focusIndex]) selected(options[focusIndex]);
-                    }
-                  }}
-                />
-              </FormField>
-              {options.length > 0 && (
-                <ul className="max-h-48 divide-y overflow-auto rounded-lg border">
-                  {options.map((option, index) => (
-                    <li key={option.id ?? option.productId}>
-                      <Button
-                        type="button"
-                        variant={index === focusIndex ? "secondary" : "ghost"}
-                        className="w-full justify-start"
-                        onClick={() => selected(option)}
-                      >
-                        {option.productName}
-                        {option.brandName && " Â· " + option.brandName} Â·{" "}
-                        {option.stockInitialized ? `${option.stock} units` : "Stock not recorded"}
-                      </Button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </>
-          ) : (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/25 p-2.5 text-sm">
-              <div>
-                <strong>
-                  {item.productName} {item.brandName}
-                </strong>
-                <p className="text-xs text-muted-foreground">
-                  {!item.stockInitialized && <>Initialize physical stock in Product Details before changing quantities.<br /></>}
-                  LKR {item.price} Â· Low-stock threshold {item.threshold}
-                  {!item.active && " Â· Inactive inventory"}
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  {item.buyingPrice
-                    ? `Latest buying price: LKR ${item.buyingPrice}`
-                    : item.buyingReference
-                      ? `Buying reference: LKR ${item.buyingReference}`
-                      : "Buying price not recorded"}
-                </p>
-              </div>
-              <Button
-                variant="ghost"
-                size="sm"
-                type="button"
-                onClick={() => setItem(undefined)}
-              >
-                Change item
-              </Button>
-            </div>
-          )}
+          <div className="grid gap-3 sm:grid-cols-2">
+            <FormField label="Business date" htmlFor="inventory-date" required>
+              <AppDatePicker
+                id="inventory-date"
+                value={day}
+                onChange={setDay}
+                max={today}
+                allowTyping
+                disabled={drafts.length > 0}
+              />
+            </FormField>
+            <FormField label="Reference" htmlFor="inventory-reference">
+              <AppInput
+                id="inventory-reference"
+                value={reference}
+                onChange={(event) => setReference(event.target.value)}
+                maxLength={200}
+                disabled={drafts.length > 0}
+              />
+            </FormField>
+          </div>
           <FormField label="Quantity" htmlFor="stock-quantity" required>
             <AppInput
               ref={quantityInput}
@@ -2208,26 +3369,30 @@ export function StockEditor({
             />
           </FormField>
           {item && adjustment && direction === "IN" && (
-            <label className="block text-sm">
-              Cost basis
-              <select
-                className="block w-full rounded-md border bg-background p-2"
-                required
+            <FormField
+              label="Cost basis"
+              htmlFor="inventory-cost-basis"
+              required
+            >
+              <AppSelect
+                id="inventory-cost-basis"
+                placeholder="Choose a cost basis"
                 value={correctionBasis ?? ""}
-                onChange={(event) =>
-                  setCorrectionBasis(
-                    event.target.value as Draft["correctionBasis"],
-                  )
+                onValueChange={(value) =>
+                  setCorrectionBasis(value as Draft["correctionBasis"])
                 }
-              >
-                <option value="">Choose a cost basis</option>
-                <option value="AVERAGE" disabled={!item.averageInventoryCost}>
-                  Current average
-                </option>
-                <option value="DECLARED">Declared purchase cost</option>
-                <option value="UNKNOWN">Unknown cost</option>
-              </select>
-            </label>
+                options={[
+                  {
+                    value: "AVERAGE",
+                    label: "Current average",
+                    disabled: !item.averageInventoryCost,
+                  },
+                  { value: "DECLARED", label: "Declared purchase cost" },
+                  { value: "UNKNOWN", label: "Unknown cost" },
+                ]}
+                required
+              />
+            </FormField>
           )}
           {item &&
             (!adjustment ||
@@ -2260,6 +3425,18 @@ export function StockEditor({
               />
             </FormField>
           )}
+          <FormField
+            label={adjustment ? "Notes (required)" : "Notes"}
+            htmlFor="inventory-notes"
+            required={adjustment}
+          >
+            <AppInput
+              id="inventory-notes"
+              value={notes}
+              onChange={(event) => setNotes(event.target.value)}
+              maxLength={1000}
+            />
+          </FormField>
           {entryError && (
             <p role="alert" className="text-sm text-destructive">
               {entryError}
@@ -2267,6 +3444,12 @@ export function StockEditor({
           )}
           <Button
             type="submit"
+            size="lg"
+            className={
+              !batch && !adjustment
+                ? "bg-emerald-700 text-white hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-700"
+                : undefined
+            }
             disabled={
               !item ||
               (!adjustment && !item.inventoryCostKnown) ||
@@ -2274,24 +3457,67 @@ export function StockEditor({
               (adjustment && (!reason || notes.trim().length < 5))
             }
           >
-            {batch ? "Add to batch" : "Review stock change"}
+            {batch
+              ? "Add to batch"
+              : adjustment
+                ? "Review adjustment"
+                : "Review Stock In"}
           </Button>
         </form>
         {batch ? (
-          <section className="min-w-0 rounded-xl border bg-card">
-            <h2 className="border-b px-4 py-3 text-sm font-semibold">
-              Batch preview
-            </h2>
+          <section className="flex min-w-0 flex-col overflow-hidden rounded-xl border bg-card lg:sticky lg:top-34 lg:max-h-[calc(100dvh-10rem)]">
+            <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b p-3 sm:p-4">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary">
+                  <Boxes className="size-4" aria-hidden="true" />
+                </span>
+                <div>
+                  <h2 className="text-sm font-semibold">
+                    Unsaved stock entries
+                  </h2>
+                  <p className="text-xs text-muted-foreground">
+                    {count} {count === 1 ? "item" : "items"} Â· {units}{" "}
+                    {units === 1 ? "unit" : "units"}
+                  </p>
+                </div>
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                <UnsavedChangesLink
+                  href={backHref}
+                  aria-label={
+                    backHref === "/products"
+                      ? "Products directory"
+                      : "Product details"
+                  }
+                  className={buttonVariants({
+                    size: "default",
+                    variant: "outline",
+                  })}
+                >
+                  <ArrowLeft aria-hidden="true" />
+                  Back
+                </UnsavedChangesLink>
+                <Button
+                  size="default"
+                  className="bg-emerald-700 text-white hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-700"
+                  disabled={!ready}
+                  onClick={() => setReview(true)}
+                >
+                  <CircleCheck aria-hidden="true" />
+                  Review Batch
+                </Button>
+              </div>
+            </header>
             {count ? (
-              <div className="overflow-x-auto">
+              <div className="min-h-0 flex-1 overflow-auto overscroll-contain">
                 <table className="w-full text-left">
-                  <thead>
+                  <thead className="sticky top-0 z-10 bg-muted text-[11px]">
                     <tr>
                       <th>Item</th>
-                      <th>Current</th>
-                      <th>Quantity</th>
-                      <th>Result</th>
-                      <th>Buying / new selling price</th>
+                      <th>Current quantity</th>
+                      <th>Incoming</th>
+                      <th>Resulting quantity</th>
+                      <th>Cost and selling price</th>
                       <th>Actions</th>
                     </tr>
                   </thead>
@@ -2301,10 +3527,17 @@ export function StockEditor({
                         className="border-t"
                         key={draft.item.id ?? draft.item.productId}
                       >
-                        <td>
-                          {draft.item.productName} {draft.item.brandName}
+                        <td className="min-w-40 font-medium">
+                          {draft.item.productName}
+                          {draft.item.brandName ? (
+                            <span className="block text-xs font-normal text-muted-foreground">
+                              {draft.item.brandName}
+                            </span>
+                          ) : null}
                         </td>
-                        <td>{draft.item.stock}</td>
+                        <td className="tabular-nums">
+                          {draft.item.stock.toLocaleString()}
+                        </td>
                         <td>
                           <AppInput
                             aria-label={
@@ -2327,7 +3560,9 @@ export function StockEditor({
                             }
                           />
                         </td>
-                        <td>{resulting(draft)}</td>
+                        <td className="font-semibold tabular-nums">
+                          {resulting(draft).toLocaleString()}
+                        </td>
                         <td>
                           <div className="grid min-w-48 grid-cols-2 gap-1 py-1">
                             <AppInput
@@ -2372,6 +3607,8 @@ export function StockEditor({
                           <Button
                             size="sm"
                             variant="ghost"
+                            aria-label={`Remove ${draft.item.productName}${draft.item.brandName ? ` ${draft.item.brandName}` : ""} from batch`}
+                            className="text-destructive hover:bg-destructive/10 hover:text-destructive"
                             onClick={() =>
                               setDrafts((rows) =>
                                 rows.filter(
@@ -2380,6 +3617,7 @@ export function StockEditor({
                               )
                             }
                           >
+                            <Trash2 aria-hidden="true" />
                             Remove
                           </Button>
                         </td>
@@ -2390,48 +3628,60 @@ export function StockEditor({
               </div>
             ) : (
               <div className="grid min-h-36 place-content-center gap-1 p-4 text-center">
-                <Boxes
-                  className="mx-auto size-5 text-muted-foreground"
+                <PackagePlus
+                  className="mx-auto size-6 text-muted-foreground"
                   aria-hidden="true"
                 />
                 <p className="text-sm font-medium">No stock items added</p>
                 <p className="text-xs text-muted-foreground">
-                  Search for an item and enter the quantity received.
+                  Search for an inventory item and add its received quantity.
                 </p>
               </div>
             )}
           </section>
         ) : (
           <section className="min-w-0 space-y-3 rounded-xl border bg-card p-4 lg:sticky lg:top-21">
-            <h2 className="text-sm font-semibold">Stock preview</h2>
-            <dl className="grid grid-cols-3 gap-1.5">
+            <h2 className="text-sm font-semibold">
+              {adjustment ? "Adjustment preview" : "Stock In preview"}
+            </h2>
+            <dl className="grid gap-2 sm:grid-cols-3">
               {[
-                ["Current stock", item?.stock],
+                [
+                  "Current quantity",
+                  item
+                    ? item.stockInitialized
+                      ? item.stock
+                      : "Not recorded"
+                    : "-",
+                ],
                 [
                   adjustment
                     ? direction === "OUT"
-                      ? "Subtract"
+                      ? "Decrease"
                       : "Increase"
-                    : "Received",
-                  previewQuantity,
+                    : "Incoming",
+                  previewQuantity === null
+                    ? "-"
+                    : `${direction === "OUT" ? "âˆ’" : "+"}${previewQuantity.toLocaleString()}`,
                 ],
                 [
-                  "Resulting stock",
+                  "Resulting quantity",
                   previewQuantity !== null &&
+                  item?.stockInitialized &&
                   typeof result === "number" &&
                   result >= 0 &&
                   result <= 2147483647
-                    ? result
-                    : null,
+                    ? result.toLocaleString()
+                    : "-",
                 ],
               ].map(([label, value], index) => (
                 <div
                   key={label}
-                  className={`rounded-lg p-2.5 ${index === 2 ? "bg-primary/10" : "bg-muted/55"}`}
+                  className={`min-w-0 rounded-lg border p-3 ${index === 2 ? "border-primary/20 bg-primary/10" : index === 1 ? (adjustment && direction === "OUT" ? "border-destructive/20 bg-destructive/5" : "border-emerald-500/20 bg-emerald-500/5") : "bg-muted/45"}`}
                 >
                   <dt className="text-xs text-muted-foreground">{label}</dt>
-                  <dd className="mt-1 text-lg font-semibold tracking-tight tabular-nums">
-                    {typeof value === "number" ? value.toLocaleString() : "â€”"}
+                  <dd className="mt-1 wrap-anywhere text-base font-semibold tracking-tight tabular-nums">
+                    {value}
                   </dd>
                 </div>
               ))}
@@ -2443,6 +3693,18 @@ export function StockEditor({
                 buyingPrice={buyingPrice}
                 newSellingPrice={newSellingPrice}
               />
+            )}
+            {item && adjustment && direction === "IN" && correctionBasis && (
+              <p className="rounded-lg border bg-muted/30 p-3 text-xs text-muted-foreground">
+                Cost basis:{" "}
+                <strong className="text-foreground">
+                  {correctionBasis === "AVERAGE"
+                    ? "Current average"
+                    : correctionBasis === "DECLARED"
+                      ? `Declared purchase cost Â· LKR ${buyingPrice || "-"} per unit`
+                      : "Unknown cost"}
+                </strong>
+              </p>
             )}
             {item &&
               previewQuantity !== null &&
@@ -2473,9 +3735,13 @@ export function StockEditor({
           compact
           tone={adjustment && direction === "OUT" ? "destructive" : "neutral"}
           title={
-            adjustment ? "Confirm stock adjustment" : "Confirm stock receipt"
+            adjustment
+              ? "Confirm stock adjustment"
+              : batch
+                ? "Confirm batch stock receipt"
+                : "Confirm Stock In"
           }
-          description={`${drafts.length} stock items Â· ${day}. Changes post together.`}
+          description={`${drafts.length} ${drafts.length === 1 ? "inventory item" : "inventory items"} Â· Business date ${day}. ${batch ? "All entries post together." : "Review the quantity and cost effect before posting."}`}
           confirmLabel="Post stock"
           pending={pending}
           confirmDisabled={!drafts.every(valid)}
@@ -2485,17 +3751,82 @@ export function StockEditor({
           }}
           onConfirm={post}
         >
-          {!adjustment && drafts.length === 1 && (
-            <ReceiptCostPreview
-              item={drafts[0].item}
-              quantity={drafts[0].quantity}
-              buyingPrice={drafts[0].buyingPrice ?? ""}
-              newSellingPrice={drafts[0].newSellingPrice ?? ""}
-            />
+          <div className="space-y-2">
+            {drafts.map((draft) => (
+              <section
+                key={draft.item.id ?? draft.item.productId}
+                className="space-y-2 rounded-lg border bg-card p-3"
+              >
+                <h3 className="text-sm font-semibold">
+                  {draft.item.productName}
+                  {draft.item.brandName ? ` Â· ${draft.item.brandName}` : ""}
+                </h3>
+                <dl className="grid grid-cols-3 gap-2 text-xs tabular-nums">
+                  <div>
+                    <dt className="text-muted-foreground">Current</dt>
+                    <dd className="mt-0.5 font-semibold">
+                      {draft.item.stockInitialized
+                        ? draft.item.stock.toLocaleString()
+                        : "Not recorded"}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">
+                      {adjustment
+                        ? direction === "OUT"
+                          ? "Decrease"
+                          : "Increase"
+                        : "Incoming"}
+                    </dt>
+                    <dd
+                      className={`mt-0.5 font-semibold ${adjustment && direction === "OUT" ? "text-destructive" : "text-emerald-800 dark:text-emerald-300"}`}
+                    >
+                      {adjustment && direction === "OUT" ? "âˆ’" : "+"}
+                      {/^\d{1,10}$/.test(draft.quantity)
+                        ? Number(draft.quantity).toLocaleString()
+                        : draft.quantity || "-"}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">Resulting</dt>
+                    <dd className="mt-0.5 font-semibold">
+                      {Number.isFinite(resulting(draft))
+                        ? resulting(draft).toLocaleString()
+                        : "-"}
+                    </dd>
+                  </div>
+                </dl>
+                {!adjustment && (
+                  <ReceiptCostPreview
+                    item={draft.item}
+                    quantity={draft.quantity}
+                    buyingPrice={draft.buyingPrice ?? ""}
+                    newSellingPrice={draft.newSellingPrice ?? ""}
+                  />
+                )}
+                {adjustment && direction === "IN" && (
+                  <p className="text-xs text-muted-foreground">
+                    Cost basis:{" "}
+                    <strong className="text-foreground">
+                      {draft.correctionBasis === "AVERAGE"
+                        ? "Current average"
+                        : draft.correctionBasis === "DECLARED"
+                          ? `Declared cost Â· LKR ${draft.buyingPrice ?? "-"} per unit`
+                          : "Unknown cost"}
+                    </strong>
+                  </p>
+                )}
+              </section>
+            ))}
+          </div>
+          {!drafts.every(valid) && (
+            <p role="alert" className="text-xs text-destructive">
+              Correct the invalid quantity or cost details before posting.
+            </p>
           )}
-          {drafts.length === 1 && (
-            <p>
-              Current {drafts[0].item.stock} Â· Result {resulting(drafts[0])}
+          {entryError && (
+            <p role="alert" className="text-sm text-destructive">
+              {entryError}
             </p>
           )}
           {error && (
@@ -2522,10 +3853,16 @@ export function InventoryImportForm({
   kind,
   today,
   headers,
+  modal = false,
+  onCancel,
+  onPreviewReady,
 }: {
   kind: InventoryImportKind;
   today: string;
   headers: string[];
+  modal?: boolean;
+  onCancel?: () => void;
+  onPreviewReady?: (ready: boolean) => void;
 }) {
   const [day, setDay] = useState(today);
   const [input, setInput] = useState<InventoryImport>();
@@ -2534,7 +3871,7 @@ export function InventoryImportForm({
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const [confirm, setConfirm] = useState(false);
-  const [result, setResult] = useState("");
+  const [result, setResult] = useState<{ id: string; result: InventoryResult }>();
   const [fileInfo, setFileInfo] = useState<{ name: string; size: number }>();
   const [errorsOnly, setErrorsOnly] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -2545,10 +3882,11 @@ export function InventoryImportForm({
     setInput(undefined);
     setReview(undefined);
     setError("");
-    setResult("");
+    setResult(undefined);
     setFileInfo(undefined);
     setErrorsOnly(false);
     key.current = "";
+    onPreviewReady?.(false);
     if (fileInput.current) fileInput.current.value = "";
   }
   async function load(file: File) {
@@ -2559,16 +3897,23 @@ export function InventoryImportForm({
     setFileInfo({ name: file.name, size: file.size });
     try {
       const parsed = await parseInventoryWorkbook(file);
-      if (parsed.headers.length !== headers.length &&
-        !(kind === "PRODUCT_IMPORT" && parsed.headers.length === headers.length - 1))
+      if (
+        parsed.headers.length !== headers.length &&
+        !(
+          kind === "PRODUCT_IMPORT" &&
+          parsed.headers.length === headers.length - 1
+        )
+      )
         throw new Error(
           `Row 1 must contain exactly ${headers.length} columns from the Excel template. Keep the Inventory worksheet first.`,
         );
-      const mismatch = parsed.headers.findIndex((value, index) =>
-        value.toLowerCase() !== headers[index].toLowerCase(),
+      const mismatch = parsed.headers.findIndex(
+        (value, index) => value.toLowerCase() !== headers[index].toLowerCase(),
       );
       if (mismatch !== -1) {
-        throw new Error(`Row 1, column ${mismatch + 1}: expected â€œ${headers[mismatch]}â€. Keep the template headings in their original order.`);
+        throw new Error(
+          `Row 1, column ${mismatch + 1}: expected "${headers[mismatch]}". Keep the template headings in their original order.`,
+        );
       }
       const candidate = {
         kind,
@@ -2597,16 +3942,20 @@ export function InventoryImportForm({
     setPending(true);
     setError("");
     try {
-      setReview(await previewProductImport({ ...input, day }));
+      const nextReview = await previewProductImport({ ...input, day });
+      setReview(nextReview);
+      onPreviewReady?.(nextReview.success);
     } catch {
-      setError("The preview request did not complete. Reload this page, upload the workbook again, and retry. If it still fails, ask an administrator to check the server log.");
+      setError(
+        "The preview request did not complete. Reload this page, upload the workbook again, and retry. If it still fails, ask an administrator to check the server log.",
+      );
     } finally {
       busy.current = false;
       setPending(false);
     }
   }
   async function post() {
-    if (!input || !review?.success || busy.current) return;
+    if (result || !input || !review?.success || busy.current) return;
     busy.current = true;
     setPending(true);
     setError("");
@@ -2617,7 +3966,7 @@ export function InventoryImportForm({
         (key.current ||= crypto.randomUUID()),
       );
       if (saved.success) {
-        setResult(saved.id);
+        setResult({ id: saved.id, result: saved.result });
         setConfirm(false);
         notify.success("Inventory import completed");
       } else setError(saved.error);
@@ -2630,19 +3979,81 @@ export function InventoryImportForm({
   }
   const rows = review?.success ? review.rows : [];
   const blocking = rows.filter((row) => "error" in row).length;
-  const stage = result ? 3 : rows.length ? 2 : input ? 1 : 0;
+  const stage = result ? 3 : confirm || rows.length ? 2 : input ? 1 : 0;
+  const validRows = rows.length - blocking;
+  const warningRows = rows.filter((row) => {
+    if ("error" in row) return false;
+    if ("belowCost" in row) return row.belowCost;
+    return (
+      "buyingPrice" in row &&
+      "price" in row &&
+      Boolean(row.buyingPrice) &&
+      Number(row.price) < Number(row.buyingPrice)
+    );
+  }).length;
+  if (modal && result) {
+    const resultMetrics = kind === "STOCK_IMPORT"
+      ? [
+          { label: "Items", value: result.result.items },
+          { label: "Received units", value: result.result.units },
+          { label: "Rows imported", value: result.result.rows },
+        ]
+      : [
+          { label: "Products", value: result.result.products },
+          { label: "Variants", value: result.result.variants },
+          { label: "Recorded units", value: result.result.units },
+          { label: "Uninitialized items", value: result.result.deferred },
+          { label: "Rows imported", value: result.result.rows },
+        ];
+    return (
+      <div className="space-y-3">
+        <ol aria-label="Import progress" className="grid grid-cols-2 gap-1.5 rounded-xl border bg-card p-1.5 sm:grid-cols-4">
+          {["Upload", "Validate", "Review", "Complete"].map((step, index) => (
+            <li key={step} aria-current={index === 3 ? "step" : undefined} className={`flex min-h-8 items-center gap-2 rounded-md px-2 py-1 text-xs font-medium ${index === 3 ? "bg-primary/10 text-primary" : "text-muted-foreground"}`}>
+              <span className="grid size-5 shrink-0 place-items-center rounded-full border" aria-hidden="true">{index < 3 ? <Check className="size-3" /> : index + 1}</span>
+              {step}
+            </li>
+          ))}
+        </ol>
+        <section className="space-y-3 rounded-xl border bg-card p-4 sm:p-5">
+          <div className="flex items-start gap-3">
+            <span className="grid size-10 shrink-0 place-items-center rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
+              <CircleCheck className="size-5" aria-hidden="true" />
+            </span>
+            <div>
+              <h2 className="text-base font-semibold">Import completed</h2>
+              <p className="mt-0.5 text-sm text-muted-foreground">The {kind === "STOCK_IMPORT" ? "stock receipt" : "product"} import was committed successfully.</p>
+            </div>
+          </div>
+          <dl className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {resultMetrics.filter((metric): metric is { label: string; value: number } => metric.value !== undefined).map((metric) => (
+              <div key={metric.label} className="rounded-lg border bg-background px-3 py-2">
+                <dt className="text-xs text-muted-foreground">{metric.label}</dt>
+                <dd className="mt-0.5 text-base font-semibold tabular-nums">{metric.value.toLocaleString("en-LK")}</dd>
+              </div>
+            ))}
+          </dl>
+          <p className="wrap-anywhere border-t pt-3 text-xs text-muted-foreground">Import reference: <span className="font-mono text-foreground">{result.id}</span></p>
+          <div className="flex flex-wrap justify-end gap-2 border-t pt-3">
+            <Button type="button" size="lg" variant="outline" onClick={clearUpload}>Import Another</Button>
+            <Button type="button" size="lg" onClick={onCancel}>Done</Button>
+          </div>
+        </section>
+      </div>
+    );
+  }
   return (
     <div className="mx-auto space-y-3">
       <ol
         aria-label="Import progress"
-        className="grid grid-cols-2 gap-2 rounded-xl border bg-card p-2 sm:grid-cols-4"
+        className="grid grid-cols-2 gap-1.5 rounded-xl border bg-card p-1.5 sm:grid-cols-4"
       >
-        {["Upload", "Validate", "Review", result ? "Complete" : "Confirm"].map(
+        {["Upload", "Validate", "Review", "Confirm"].map(
           (step, index) => (
             <li
               key={index}
               aria-current={index === stage ? "step" : undefined}
-              className={`flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs font-medium ${index === stage ? "bg-primary/10 text-primary" : "text-muted-foreground"}`}
+              className={`flex min-h-8 items-center gap-2 rounded-md px-2 py-1 text-xs font-medium ${index === stage ? "bg-primary/10 text-primary" : "text-muted-foreground"}`}
             >
               <span
                 className="grid size-5 shrink-0 place-items-center rounded-full border"
@@ -2655,21 +4066,28 @@ export function InventoryImportForm({
           ),
         )}
       </ol>
-      <section className="space-y-3 rounded-xl border bg-card p-4">
+      <section className="space-y-3 rounded-xl border bg-card p-3 sm:p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="flex items-center gap-2 text-sm font-semibold">
-            <FileSpreadsheet
-              className="size-4 text-primary"
-              aria-hidden="true"
-            />
-            Excel workbook
-          </h2>
+          <div>
+            <h2 className="flex items-center gap-2 text-sm font-semibold">
+              <FileSpreadsheet
+                className="size-4 text-primary"
+                aria-hidden="true"
+              />
+              Select workbook
+            </h2>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              {kind === "STOCK_IMPORT" ? "Stock receipt" : "Product"} workbook
+              template. Keep the Inventory sheet first and preserve column
+              order; formulas are unsupported.
+            </p>
+          </div>
           <Button
             render={
               <Link href={`/products/export?scope=template&kind=${kind}`} />
             }
             nativeButton={false}
-            size="sm"
+            size="lg"
             variant="outline"
           >
             <ArrowDownToLine aria-hidden="true" />
@@ -2677,7 +4095,7 @@ export function InventoryImportForm({
           </Button>
         </div>
         <div
-          className="flex flex-wrap items-center gap-3 rounded-lg border border-dashed bg-muted/20 p-3 sm:p-4"
+          className="flex flex-wrap items-center gap-3 rounded-lg border border-dashed bg-muted/20 p-3"
           onDragOver={(event) => {
             event.preventDefault();
             event.dataTransfer.dropEffect = pending ? "none" : "copy";
@@ -2698,7 +4116,7 @@ export function InventoryImportForm({
             <p className="text-xs text-muted-foreground">
               {fileInfo
                 ? `${Math.max(1, Math.round(fileInfo.size / 1024)).toLocaleString()} KB`
-                : ".xlsx only Â· Up to 5 MB and 2,000 data rows"}
+                : ".xlsx only · Up to 5 MB and 2,000 data rows"}
             </p>
           </div>
           <input
@@ -2714,7 +4132,7 @@ export function InventoryImportForm({
           />
           <Button
             type="button"
-            size="sm"
+            size="lg"
             variant="outline"
             disabled={pending}
             onClick={() => fileInput.current?.click()}
@@ -2724,7 +4142,7 @@ export function InventoryImportForm({
           {fileInfo && (
             <Button
               type="button"
-              size="sm"
+              size="lg"
               variant="ghost"
               disabled={pending}
               onClick={clearUpload}
@@ -2733,7 +4151,15 @@ export function InventoryImportForm({
             </Button>
           )}
         </div>
-        {(kind === "STOCK_IMPORT" || (input && !result)) && (
+      </section>
+      {(kind === "STOCK_IMPORT" || (input && !result)) && (
+        <section className="space-y-3 rounded-xl border bg-card p-3 sm:p-4">
+          <div>
+            <h2 className="text-sm font-semibold">Validate workbook</h2>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              Validate against current inventory rules before review.
+            </p>
+          </div>
           <div className="flex flex-wrap items-end gap-3">
             {kind === "STOCK_IMPORT" && (
               <FormField
@@ -2753,35 +4179,42 @@ export function InventoryImportForm({
               </FormField>
             )}
             {input && !result && (
-              <Button type="button" onClick={validate} disabled={pending}>
-                Validate &amp; preview
-              </Button>
+              !modal && (
+                <Button
+                  type="button"
+                  size="lg"
+                  onClick={validate}
+                  disabled={pending}
+                >
+                  Validate &amp; preview
+                </Button>
+              )
             )}
           </div>
-        )}
-        {pending && (
-          <p role="status" className="text-xs text-muted-foreground">
-            Processing workbookâ€¦
-          </p>
-        )}
-        {review && !review.success && (
-          <p role="alert" className="text-sm text-destructive">
-            {review.error}
-          </p>
-        )}
-        {!confirm && error && (
-          <p role="alert" className="text-sm text-destructive">
-            {error}
-          </p>
-        )}
-      </section>
+            {pending && (
+            <p role="status" className="text-xs text-muted-foreground">
+              Processing workbook…
+            </p>
+          )}
+          {review && !review.success && (
+            <p role="alert" className="text-sm text-destructive">
+              {review.error}
+            </p>
+          )}
+          {!confirm && error && (
+            <p role="alert" className="text-sm text-destructive">
+              {error}
+            </p>
+          )}
+        </section>
+      )}
       {rows.length > 0 && !result && (
         <section className="min-w-0 overflow-hidden rounded-xl border bg-card">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3">
             <div>
-              <h2 className="text-sm font-semibold">Import preview</h2>
+              <h2 className="text-sm font-semibold">Review results</h2>
               <p className="text-xs text-muted-foreground">
-                {rows.length} rows Â· {blocking} with errors
+                Validated rows and any issues that need attention.
               </p>
               {rows.some((row) => !("error" in row)) &&
                 (kind === "PRODUCT_IMPORT" ? (
@@ -2824,18 +4257,69 @@ export function InventoryImportForm({
                 Show errors only
               </label>
             )}
-            <Button
-              type="button"
-              size="sm"
-              disabled={pending || blocking > 0}
-              onClick={() => setConfirm(true)}
-            >
-              Review and import
-            </Button>
+            {!modal && (
+              <Button
+                type="button"
+                size="lg"
+                disabled={pending || blocking > 0}
+                onClick={() => setConfirm(true)}
+              >
+                Review and import
+              </Button>
+            )}
           </div>
-          <div className="overflow-auto">
+          <dl className="grid gap-2 border-b px-4 py-3 sm:grid-cols-2 lg:grid-cols-4">
+            {[
+              {
+                label: "Rows checked",
+                value: rows.length,
+                tone: "bg-blue-500/10 text-blue-800 dark:text-blue-200",
+                Icon: FileSpreadsheet,
+              },
+              {
+                label: "Ready to import",
+                value: validRows,
+                tone: "bg-emerald-500/10 text-emerald-800 dark:text-emerald-200",
+                Icon: Check,
+              },
+              {
+                label: "Rows with errors",
+                value: blocking,
+                tone: blocking
+                  ? "bg-destructive/10 text-destructive"
+                  : "bg-muted text-muted-foreground",
+                Icon: CircleAlert,
+              },
+              {
+                label: "Cost warnings",
+                value: warningRows,
+                tone: warningRows
+                  ? "bg-amber-500/10 text-amber-800 dark:text-amber-200"
+                  : "bg-muted text-muted-foreground",
+                Icon: BadgeDollarSign,
+              },
+            ].map(({ label, value, tone, Icon }) => (
+              <div
+                key={label}
+                className="flex min-h-16 items-center gap-2 rounded-lg border bg-card px-3 py-2"
+              >
+                <span
+                  className={`grid size-8 shrink-0 place-items-center rounded-lg ${tone}`}
+                >
+                  <Icon className="size-4" aria-hidden="true" />
+                </span>
+                <div>
+                  <dt className="text-xs text-muted-foreground">{label}</dt>
+                  <dd className="text-base font-semibold tabular-nums">
+                    {value.toLocaleString("en-LK")}
+                  </dd>
+                </div>
+              </div>
+            ))}
+          </dl>
+          <div className="max-h-[min(55vh,36rem)] overflow-auto">
             <table className="w-full text-left">
-              <thead>
+              <thead className="sticky top-0 z-10 bg-muted">
                 <tr>
                   <th>Row</th>
                   <th>Product / brand</th>
@@ -2846,36 +4330,52 @@ export function InventoryImportForm({
                 {rows.map(
                   (row, index) =>
                     (!errorsOnly || "error" in row) && (
-                      <tr key={row.row} className="border-t">
+                      <tr
+                        key={row.row}
+                        className={`border-t ${"error" in row ? "bg-destructive/5" : ""}`}
+                      >
                         <td>{row.row}</td>
                         <td>
                           {"error" in row
                             ? input?.rows[index]?.values
                                 .slice(0, 2)
                                 .filter(Boolean)
-                                .join(" Â· ")
-                            : [row.name, row.brand].filter(Boolean).join(" Â· ")}
+                                .join(" · ")
+                            : [row.name, row.brand].filter(Boolean).join(" · ")}
                         </td>
                         <td>
                           {"error" in row ? (
-                            <span className="text-destructive">
+                            <span className="flex items-start gap-1.5 text-destructive">
+                              <CircleAlert
+                                className="mt-0.5 size-3.5 shrink-0"
+                                aria-hidden="true"
+                              />
                               {row.error}
                             </span>
                           ) : "stock" in row ? (
-                            `${row.stock} + ${row.quantity} = ${row.stock + Number(row.quantity)} ? Purchase total LKR ${row.purchaseTotal} ? Projected average LKR ${row.projectedAverage ?? "Unknown"}${row.belowCost ? " ? Selling price below cost" : ""}`
+                            `${row.stock} + ${row.quantity} = ${row.stock + Number(row.quantity)} · Purchase total LKR ${row.purchaseTotal} · Projected average LKR ${row.projectedAverage ?? "Unknown"}${row.belowCost ? " · Selling price below cost" : ""}`
                           ) : (
                             [
-                              row.buyingPrice ? `Buying LKR ${row.buyingPrice}` : "Buying price not recorded",
+                              row.buyingPrice
+                                ? `Buying LKR ${row.buyingPrice}`
+                                : "Buying price not recorded",
                               `Selling LKR ${row.price}`,
-                              row.salesCommission ? `Commission LKR ${row.salesCommission}` : "Commission not configured",
-                              row.buyingPrice && Number(row.price) < Number(row.buyingPrice) &&
+                              row.salesCommission
+                                ? `Commission LKR ${row.salesCommission}`
+                                : "Commission not configured",
+                              row.buyingPrice &&
+                                Number(row.price) < Number(row.buyingPrice) &&
                                 "Selling price below cost",
-                              row.quantity === "" ? "Stock not initialized" : row.quantity === "0" ? "Confirmed zero stock" : `${row.quantity} opening units`,
+                              row.quantity === ""
+                                ? "Stock not initialized"
+                                : row.quantity === "0"
+                                  ? "Confirmed zero stock"
+                                  : `${row.quantity} opening units`,
                               row.createBrand && "New brand",
                               row.createCategory && "New category",
                             ]
                               .filter(Boolean)
-                              .join(" Â· ")
+                              .join(" · ")
                           )}
                         </td>
                       </tr>
@@ -2894,7 +4394,7 @@ export function InventoryImportForm({
           </p>
           <Link
             className="text-sm font-medium text-primary hover:underline"
-            href={"/products/import/history?id=" + result}
+            href={"/products/import/history?id=" + result.id}
           >
             View committed import
           </Link>
@@ -2917,8 +4417,158 @@ export function InventoryImportForm({
               {error}
             </p>
           )}
+          <div className="space-y-2 text-sm">
+            <div className="rounded-lg border bg-muted/20 p-3">
+              <dl className="grid gap-2 sm:grid-cols-2">
+                <div>
+                  <dt className="text-xs text-muted-foreground">Import type</dt>
+                  <dd className="font-medium">
+                    {kind === "STOCK_IMPORT" ? "Stock receipts" : "Products"}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-xs text-muted-foreground">Workbook</dt>
+                  <dd className="wrap-anywhere font-medium">
+                    {fileInfo?.name ?? input?.filename}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-xs text-muted-foreground">
+                    Validated rows
+                  </dt>
+                  <dd className="font-semibold tabular-nums">
+                    {rows.length.toLocaleString("en-LK")}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-xs text-muted-foreground">
+                    Import effects
+                  </dt>
+                  <dd className="font-medium">
+                    {kind === "STOCK_IMPORT"
+                      ? `${rows.length.toLocaleString("en-LK")} stock receipt rows`
+                      : `${new Set(rows.flatMap((row) => ("name" in row ? [row.name.toLowerCase()] : []))).size.toLocaleString("en-LK")} products across ${rows.length.toLocaleString("en-LK")} rows`}
+                  </dd>
+                </div>
+              </dl>
+              {kind === "STOCK_IMPORT" && (
+                <p className="mt-2 text-xs text-muted-foreground">
+                  Receipt date:{" "}
+                  <span className="font-medium text-foreground">{day}</span>
+                </p>
+              )}
+              {kind === "STOCK_IMPORT" && (
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Purchase total:{" "}
+                  <span className="font-semibold tabular-nums text-foreground">
+                    LKR{" "}
+                    {amountFromCents(
+                      rows.reduce(
+                        (sum, row) =>
+                          "purchaseTotal" in row
+                            ? sum + (priceCents(row.purchaseTotal) ?? BigInt(0))
+                            : sum,
+                        BigInt(0),
+                      ),
+                    )}
+                  </span>
+                </p>
+              )}
+            </div>
+            {warningRows > 0 && (
+              <p className="flex items-start gap-2 rounded-lg border border-amber-500/25 bg-amber-500/10 p-2.5 text-xs text-amber-900 dark:text-amber-200">
+                <CircleAlert className="size-4 shrink-0" aria-hidden="true" />
+                {warningRows.toLocaleString("en-LK")} validated row(s) have a
+                selling price below recorded purchase cost. Review the row
+                details before confirming.
+              </p>
+            )}
+          </div>
         </ConfirmationDialog>
       )}
+      {modal && (
+        <footer className="sticky bottom-0 z-10 -mx-3 mt-3 flex shrink-0 flex-wrap items-center justify-end gap-2 border-t bg-background/95 px-3 py-3 backdrop-blur sm:-mx-4 sm:px-4">
+          <Button
+            type="button"
+            size="lg"
+            variant="outline"
+            disabled={pending}
+            onClick={onCancel}
+          >
+            Cancel
+          </Button>
+          {!confirm && input && rows.length === 0 && !result && (
+            <Button type="button" size="lg" disabled={pending} onClick={validate}>
+              {pending ? "Validating…" : "Validate & preview"}
+            </Button>
+          )}
+          {!confirm && rows.length > 0 && !result && (
+            <Button
+              type="button"
+              size="lg"
+              disabled={pending || blocking > 0}
+              onClick={() => setConfirm(true)}
+            >
+              Review and import
+            </Button>
+          )}
+        </footer>
+      )}
     </div>
+  );
+}
+
+export function InventoryImportModal({
+  kind,
+  today,
+  headers,
+}: {
+  kind: InventoryImportKind;
+  today: string;
+  headers: string[];
+}) {
+  const router = useRouter();
+  const { requestNavigation } = useUnsavedChangesGuard();
+  const [wide, setWide] = useState(false);
+  const title = kind === "STOCK_IMPORT" ? "Import Stock Receipts" : "Import Products";
+  function close() {
+    requestNavigation(() => router.back());
+  }
+  return (
+    <Dialog.Root open onOpenChange={(open) => { if (!open) close(); }}>
+      <Dialog.Portal>
+        <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[3px] data-closed:animate-out data-closed:fade-out-0 data-open:animate-in data-open:fade-in-0 motion-reduce:animate-none" />
+        <Dialog.Viewport className="fixed inset-0 z-50 grid place-items-center overflow-y-auto p-3 sm:p-6">
+          <Dialog.Popup className={`flex max-h-[calc(100dvh-1.5rem)] w-full flex-col overflow-hidden rounded-xl border border-border bg-background shadow-2xl outline-none data-closed:animate-out data-closed:zoom-out-95 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 motion-reduce:animate-none ${wide ? "max-w-5xl" : "max-w-2xl"}`}>
+            <header className="flex shrink-0 items-center justify-between gap-3 border-b px-4 py-3 sm:px-5">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary">
+                  <FileSpreadsheet className="size-5" aria-hidden="true" />
+                </span>
+                <div className="min-w-0">
+                  <Dialog.Title className="text-base font-semibold">{title}</Dialog.Title>
+                  <Dialog.Description className="text-xs text-muted-foreground">
+                    Upload, validate, and review the workbook before importing.
+                  </Dialog.Description>
+                </div>
+              </div>
+              <Button type="button" size="icon" variant="ghost" aria-label="Close import dialog" onClick={close}>
+                <X aria-hidden="true" />
+              </Button>
+            </header>
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-3 sm:px-4">
+              <InventoryImportForm
+                kind={kind}
+                today={today}
+                headers={headers}
+                modal
+                onCancel={close}
+                onPreviewReady={setWide}
+              />
+            </div>
+          </Dialog.Popup>
+        </Dialog.Viewport>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }

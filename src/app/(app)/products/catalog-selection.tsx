@@ -4,14 +4,15 @@ import type { ReactNode } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 import { RecordSelectionProvider, useRecordSelection } from "@/components/common/record-selection-provider";
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 import { notify } from "@/lib/notify";
 import { useEffect, useState } from "react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { UnsavedChangesLink } from "@/components/common/unsaved-changes-guard";
-import { ChevronDown, Download, Eye, Pencil } from "lucide-react";
+import { ChevronDown, Download, Eye } from "lucide-react";
 import { readCatalogLifecycle } from "./actions";
 import { selectionActionClass } from "@/components/common/data-table-selection-toolbar";
-import { ProductLifecycle, CatalogEditor } from "./product-forms";
+import { CatalogDeleteDialog, CatalogEditDialog, ProductEditDialog, ProductLifecycle, CatalogEditor } from "./product-forms";
 
 export type CatalogScope = "products" | "brands" | "categories";
 
@@ -22,7 +23,7 @@ export function CatalogSelectionBoundary({ children }: { children: ReactNode }) 
 }
 
 export function CatalogSelectionActions({ scope }: { scope: CatalogScope }) {
-  const { selectedIds } = useRecordSelection();
+  const { selectedIds, clearSelection } = useRecordSelection();
   const [exporting, setExporting] = useState(false);
   const query = useSearchParams();
   if (!selectedIds.length) return null;
@@ -34,7 +35,6 @@ export function CatalogSelectionActions({ scope }: { scope: CatalogScope }) {
   taxonomy.delete("productsPage");
   const back = new URLSearchParams({ returnTo: query.size ? "/products?" + query.toString() : "/products" });
   const href = scope === "products" ? path + "?" + back : "/products/" + scope + "?" + taxonomy;
-  const editHref = scope === "products" ? path + "/edit?" + back : href + "&edit=1";
   async function download(format: string) {
     setExporting(true);
     try {
@@ -57,9 +57,17 @@ export function CatalogSelectionActions({ scope }: { scope: CatalogScope }) {
   }
   return <>
     {id && <>
-      <UnsavedChangesLink href={href} className={selectionActionClass}><Eye aria-hidden="true" />View</UnsavedChangesLink>
-      <UnsavedChangesLink href={editHref} className={selectionActionClass}><Pencil aria-hidden="true" />Edit</UnsavedChangesLink>
-      <CatalogLifecycle key={id} scope={scope} id={id} />
+      <UnsavedChangesLink href={href} className={selectionActionClass + " border-blue-700/25 bg-blue-500/5 text-blue-800 hover:bg-blue-500/10 dark:border-blue-300/25 dark:text-blue-200"}><Eye aria-hidden="true" />View</UnsavedChangesLink>
+      {scope === "products" ? <ProductEditDialog key={`product-edit-${id}`} productId={id} triggerLabel="Edit" contextual /> :
+        <CatalogEditDialog key={`catalog-edit-${scope}-${id}`} id={id} kind={scope === "brands" ? "BRAND" : "CATEGORY"} contextual />}
+      <CatalogDeleteDialog
+        key={`catalog-delete-${scope}-${id}`}
+        kind={scope === "products" ? "PRODUCT" : scope === "brands" ? "BRAND" : "CATEGORY"}
+        id={id}
+        contextual
+        onDeleted={clearSelection}
+      />
+      <CatalogLifecycle key={`catalog-lifecycle-${scope}-${id}`} scope={scope} id={id} />
     </>}
     <DropdownMenu>
       <DropdownMenuTrigger render={<button type="button" className={selectionActionClass} disabled={exporting}><Download aria-hidden="true" />Export Selected<ChevronDown aria-hidden="true" /></button>} />
@@ -81,7 +89,8 @@ function CatalogLifecycle({ scope, id }: { scope: CatalogScope; id: string }) {
       .catch(() => { if (current) setRecord(null); });
     return () => { current = false; };
   }, [scope, id, version]);
-  if (!record) return <Button type="button" size="sm" variant="outline" disabled>{record === null ? "Status unavailable" : "Loading status…"}</Button>;
+  if (record === null) return <Button type="button" size="sm" variant="outline" disabled>Status unavailable</Button>;
+  if (!record) return <span role="status" aria-label="Loading record status" aria-busy="true" className="inline-flex h-8 items-center"><Skeleton className="h-8 w-28" /></span>;
   return scope === "products" ? <ProductLifecycle key={record.version} product={{ ...record, isActive:record.active }} contextual onSaved={reload} /> :
     <CatalogEditor key={record.version} kind={scope === "brands" ? "BRAND" : "CATEGORY"} initial={record} lifecycleOnly contextual onSaved={reload} />;
 }

@@ -63,15 +63,19 @@ function Calendar({
   locale,
   formatters,
   components,
+  style,
   ...props
 }: React.ComponentProps<typeof DayPicker> & {
   buttonVariant?: React.ComponentProps<typeof Button>["variant"]
 }) {
   const defaultClassNames = getDefaultClassNames()
+  const monthCount = typeof props.numberOfMonths === "number" ? props.numberOfMonths : 1
+  const calendarWidth = `${17.5 * monthCount + 0.5 * (monthCount - 1)}rem`
 
   return (
     <DayPicker
       showOutsideDays={showOutsideDays}
+      fixedWeeks={props.fixedWeeks ?? true}
       navLayout="after"
       className={cn(
         "group/calendar bg-background p-2 [--cell-radius:var(--radius-md)] [--cell-size:--spacing(7)] in-data-[slot=card-content]:bg-transparent in-data-[slot=popover-content]:bg-transparent",
@@ -81,18 +85,19 @@ function Calendar({
       )}
       captionLayout={captionLayout}
       locale={locale}
+      style={{ ...style, width: calendarWidth }}
       formatters={{
         formatMonthDropdown: (date) =>
           date.toLocaleString(locale?.code, { month: "short" }),
         ...formatters,
       }}
       classNames={{
-        root: cn("w-fit", defaultClassNames.root),
+        root: cn("w-max", defaultClassNames.root),
         months: cn(
-          "relative flex flex-col gap-2 md:flex-row",
+          "relative flex w-max flex-col gap-2 md:flex-row",
           defaultClassNames.months
         ),
-        month: cn("flex w-full flex-col gap-2", defaultClassNames.month),
+        month: cn("flex w-[17.5rem] shrink-0 flex-col gap-2", defaultClassNames.month),
         nav: cn(
           "pointer-events-none absolute inset-x-0 top-0 flex w-full items-center justify-between gap-1",
           defaultClassNames.nav
